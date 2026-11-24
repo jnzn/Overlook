@@ -49,11 +49,30 @@ Port these only with Xcode available to build and test them.
 
 ## Build
 
-Needs the full Xcode app (not only the Command Line Tools).
+Built on the Mac Studio (full Xcode) in the non-iCloud checkout `~/code/Overlook`,
+signed with the self-signed **MacParakeet PDX** identity (no Apple Team ID) and
+given its own bundle ID so it does not share Keychain items or TCC grants with
+the notarized upstream app. Signing settings go on the command line because the
+target sets `CODE_SIGN_STYLE = Automatic`, which would override an xcconfig.
 
 ```sh
-scripts/install-local.sh ~/Applications
+ssh macstudio
+cd ~/code/Overlook && git pull
+xcodebuild -project Overlook.xcodeproj -scheme Overlook \
+  -configuration Release -derivedDataPath build/release -quiet build \
+  CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=MacParakeet PDX" \
+  DEVELOPMENT_TEAM= PRODUCT_BUNDLE_IDENTIFIER=com.jnzn.Overlook \
+  CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+ditto -c -k --keepParent \
+  build/release/Build/Products/Release/Overlook.app ~/Desktop/Overlook.zip
 ```
 
-Pass `~/Applications` so the notarized upstream build in `/Applications`
-stays as a fallback.
+Then on the laptop:
+
+```sh
+scp macstudio:Desktop/Overlook.zip /tmp/
+rm -rf ~/Applications/Overlook.app
+ditto -x -k /tmp/Overlook.zip ~/Applications/
+```
+
+The notarized upstream v1.0.0 stays in `/Applications` as a fallback.
