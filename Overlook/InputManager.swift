@@ -8,13 +8,15 @@ import Carbon.HIToolbox
 @MainActor
 class InputManager: ObservableObject {
     /// The app's own chords that keyboard capture keeps rather than sends: ⇧⌘S, ⇧⌘R, ⇧⌘C for
-    /// OCR copy mode, and ⇧⌘T for copying the text in an area of the screen. Capture swallows
-    /// every key before the menus can see it, so it reproduces them itself.
+    /// OCR copy mode, ⇧⌘T for copying the text in an area of the screen, and ⌃⌥⌘B for the
+    /// full-screen controls. Capture swallows every key before the menus can see it, so it
+    /// reproduces them itself.
     enum LocalShortcut: Equatable {
         case saveScreenshot
         case toggleRecording
         case toggleCopyMode
         case copyTextFromArea
+        case toggleFullScreenControls
     }
 
     /// Where those chords go: this input manager's own session (`ConsoleSession` sets it), never
@@ -27,9 +29,11 @@ class InputManager: ObservableObject {
     /// - ⇧⌘V types the Mac's clipboard on the target;
     /// - ⇧⌘S saves a screenshot and ⇧⌘R starts or stops a recording.
     /// - ⇧⌘T copies the text in an area of the screen (the OCR snippet).
+    /// - ⌃⌥⌘B shows or hides the full-screen controls (it does nothing outside full screen, but
+    ///   is kept from the target there too, like the others).
     /// - ⌘Q quits Overlook, as in every other Mac app.
     ///
-    /// The first five are also menu shortcuts (Edit and Capture), reproduced here because capture
+    /// The first six are also menu shortcuts (Edit, Capture and View), reproduced here because capture
     /// swallows every key event before the menus see it. Plain ⌘C and ⌘V are the target's, like
     /// any other ⌘ keystroke, so copy and paste work inside the target's own apps.
     enum InterceptedChord: Equatable, CaseIterable {
@@ -38,6 +42,7 @@ class InputManager: ObservableObject {
         case saveScreenshot
         case toggleRecording
         case copyTextFromArea
+        case toggleFullScreenControls
         case quit
 
         /// The letter the chord is on, matched against what the key types on the current layout
@@ -49,6 +54,7 @@ class InputManager: ObservableObject {
             case .saveScreenshot: return "s"
             case .toggleRecording: return "r"
             case .copyTextFromArea: return "t"
+            case .toggleFullScreenControls: return "b"
             case .quit: return "q"
             }
         }
@@ -62,6 +68,7 @@ class InputManager: ObservableObject {
             case .saveScreenshot: return 1
             case .toggleRecording: return 15
             case .copyTextFromArea: return 17
+            case .toggleFullScreenControls: return 11
             case .quit: return 12
             }
         }
@@ -72,6 +79,7 @@ class InputManager: ObservableObject {
             switch self {
             case .quit: return [.command]
             case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea: return [.command, .shift]
+            case .toggleFullScreenControls: return [.control, .option, .command]
             }
         }
     }
@@ -119,6 +127,24 @@ class InputManager: ObservableObject {
     /// Sees every key, button and scroll event this manager decides to send. Only the tests set
     /// it: with no device attached, it is the one place a send can be observed.
     var sentInputObserver: ((SentInput) -> Void)?
+
+    /// Asked about a plain Escape pressed while keys are being sent to the target, before it is
+    /// sent: true when Overlook used it (the full-screen controls were up, and are now down), and
+    /// then the target never sees that press. The session sets it.
+    var onEscape: (() -> Bool)?
+
+    /// Asked about a mouse press on the video before it is used: true when Overlook used it (the
+    /// full-screen controls were up, and are now down). Then neither the press nor its release
+    /// reaches the target, and in relative mode it does not capture the pointer. The session sets
+    /// it. The controls bar's own click catcher normally takes such a click before the video sees
+    /// it; this is for one that reaches the video all the same.
+    var onVideoMouseDown: (() -> Bool)?
+    /// Buttons whose press `onVideoMouseDown` took: their release is kept too.
+    private var suppressedButtons: Set<MouseButton> = []
+
+    /// Sees every ⌃⌥ press-and-let-go that releases a captured pointer, whether or not one is
+    /// captured. Only the tests set it.
+    var pointerReleaseChordObserver: (() -> Void)?
 
     /// Where ⇧⌘V reads the Mac's clipboard, and what ⌘Q does. Only the tests replace them, so a
     /// chord can be driven without touching the real pasteboard or quitting the test host.
@@ -191,8 +217,10 @@ class InputManager: ObservableObject {
     private var deviceEventTask: Task<Void, Never>?
     private var deviceMouseModeRefreshDebounce: Task<Void, Never>?
 
-    /// Holding exactly Control+Option releases a captured pointer (VMware / Parallels convention).
-    static let pointerReleaseChord: NSEvent.ModifierFlags = [.control, .option]
+    /// Control+Option alone releases a captured pointer (VMware / Parallels convention); see
+    /// `PointerReleaseChord` for when.
+    nonisolated static let pointerReleaseChord: NSEvent.ModifierFlags = PointerReleaseChord.modifiers
+    private var pointerRelease = PointerReleaseChord()
 
     private var pendingCommandKeyCode: UInt16?
     private var activeCommandKeyCode: UInt16?
@@ -522,6 +550,16 @@ class InputManager: ObservableObject {
         // a press made here, while this window was key; one already released when the window
         // lost key status is not sent again.
         guard focusGate.admitButton(button, isDown: isDown) else { return }
+        // A click that takes the full-screen controls down is Overlook's, press and release.
+        if isDown, onVideoMouseDown?() == true {
+            suppressedButtons.insert(button)
+            return
+        }
+        if !isDown, suppressedButtons.remove(button) != nil { return }
+        if isDown {
+            // ⌃⌥-click is the target's: letting go of ⌃⌥ after it does not release the pointer.
+            pointerRelease.otherInputPressed()
+        }
 
         if isRelativeMouseMode {
             if !isPointerLocked {
@@ -790,6 +828,9 @@ class InputManager: ObservableObject {
     /// and a captured pointer is let go.
     func windowDidResignKey() {
         focusGate.windowDidResignKey()
+        pointerRelease.reset()
+        // The gate drops the releases of presses made before this; nothing is left to keep.
+        suppressedButtons.removeAll()
         releaseRemoteHeldKeys()
         unlockPointer()
         releaseRemoteHeldButtons()
@@ -810,6 +851,21 @@ class InputManager: ObservableObject {
 
             if !isKeyDown, suppressedKeyUps.contains(keyCode) {
                 suppressedKeyUps.remove(keyCode)
+                return
+            }
+
+            if isKeyDown {
+                // A key pressed with ⌃⌥ held makes it a chord of its own (⌃⌥⌘B, ⌃⌥←): letting go
+                // of ⌃⌥ afterwards does not release the pointer.
+                pointerRelease.otherInputPressed()
+                // The repeats of a press Overlook kept are kept too, whatever is held by now.
+                if event.isARepeat, suppressedKeyUps.contains(keyCode) { return }
+            }
+
+            // Escape takes the full-screen controls down when they are up, and goes no further.
+            if isKeyDown, !event.isARepeat, keyCode == FullScreenControlsModel.escapeKeyCode,
+               modifiers.intersection(Self.chordModifiers).isEmpty, onEscape?() == true {
+                suppressedKeyUps.insert(keyCode)
                 return
             }
 
@@ -838,6 +894,8 @@ class InputManager: ObservableObject {
                         onLocalShortcut?(.toggleRecording)
                     case .copyTextFromArea:
                         onLocalShortcut?(.copyTextFromArea)
+                    case .toggleFullScreenControls:
+                        onLocalShortcut?(.toggleFullScreenControls)
                     // The termination path releases held keys and hangs up before the process
                     // exits.
                     case .quit:
@@ -878,7 +936,7 @@ class InputManager: ObservableObject {
             sendKeyEvent(keyEvent)
 
         case .flagsChanged:
-            releasePointerLockIfChordHeld(event.modifierFlags)
+            releasePointerLockIfChordCompleted(event.modifierFlags)
             let keyCode = event.keyCode
             guard let keyName = glkvmKeyForMacKeyCode(keyCode) else { return }
 
@@ -1503,6 +1561,7 @@ class InputManager: ObservableObject {
 
         relativeResidual = .zero
         pendingRelativeMouseMove = nil
+        pointerRelease.reset()
 
         _ = CGAssociateMouseAndMouseCursorPosition(0)
         if !isCursorHidden {
@@ -1514,7 +1573,7 @@ class InputManager: ObservableObject {
             NSEvent.removeMonitor(monitor)
         }
         mouseEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .flagsChanged]
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .flagsChanged, .keyDown]
         ) { [weak self] event in
             guard let self else { return event }
             return self.handlePointerLockEvent(event)
@@ -1583,10 +1642,12 @@ class InputManager: ObservableObject {
         relativeResidual = .zero
     }
 
-    private func releasePointerLockIfChordHeld(_ flags: NSEvent.ModifierFlags) {
-        guard isPointerLocked else { return }
-        let held = flags.intersection([.control, .option, .shift, .command])
-        if held == Self.pointerReleaseChord {
+    /// Both key monitors report modifier changes here, so the same change can arrive twice;
+    /// `PointerReleaseChord` ignores a report that changes nothing.
+    private func releasePointerLockIfChordCompleted(_ flags: NSEvent.ModifierFlags) {
+        guard pointerRelease.modifiersChanged(flags) else { return }
+        pointerReleaseChordObserver?()
+        if isPointerLocked {
             unlockPointer()
         }
     }
@@ -1594,7 +1655,10 @@ class InputManager: ObservableObject {
     private func handlePointerLockEvent(_ event: NSEvent) -> NSEvent? {
         switch event.type {
         case .flagsChanged:
-            releasePointerLockIfChordHeld(event.modifierFlags)
+            releasePointerLockIfChordCompleted(event.modifierFlags)
+            return event
+        case .keyDown:
+            pointerRelease.otherInputPressed()
             return event
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             guard isPointerLocked, isMouseCaptureEnabled, focusGate.admitsPointerMotion else { return event }
@@ -1845,9 +1909,13 @@ class InputManager: ObservableObject {
         return CGPoint(x: max(0, min(1, normalizedX)), y: max(0, min(1, normalizedY)))
     }
 
-    /// The letterboxed rect the video occupies inside a view of `viewSize`.
+    /// How the video surface places the picture: scaled to fit, or at exact scale for a Fit this
+    /// Mac size. The surface sets it; the mouse maps through the same rect the picture is drawn in.
+    var videoPlacement: VideoPlacement = .fit
+
+    /// The rect the video occupies inside a view of `viewSize`: letterboxed, or at exact scale.
     func videoContentRect(viewSize: CGSize, videoSize: CGSize) -> CGRect {
-        VideoSelectionGeometry.letterboxedRect(viewSize: viewSize, videoSize: videoSize)
+        VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: videoSize, placement: videoPlacement)
     }
 
     private func glkvmMouseButtonName(_ button: MouseButton) -> String? {
@@ -2133,3 +2201,46 @@ extension InputManager {
     }
 }
 
+/// When ⌃⌥ releases a captured pointer: ⌃ and ⌥ pressed, with no other modifier, and either of
+/// them let go before any other key or mouse button is pressed. It used to release the moment
+/// both were down, which made every chord that starts with ⌃⌥ release the pointer on the way:
+/// ⌃⌥⌘B (the full-screen controls) or ⌃⌥← for the target. Waiting for the let-go tells ⌃⌥ alone
+/// from the start of a longer chord.
+///
+/// Pure: `InputManager` reports every modifier change and every other key or button pressed.
+struct PointerReleaseChord: Equatable {
+    static let modifiers: NSEvent.ModifierFlags = [.control, .option]
+    /// The modifiers looked at: Caps Lock, Fn and the side bits never count.
+    private static let watched: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+
+    /// The watched modifiers as last reported.
+    private(set) var held: NSEvent.ModifierFlags = []
+    /// ⌃⌥ is down, reached by pressing them, with nothing else pressed since.
+    private(set) var isArmed = false
+
+    /// The modifiers are now `flags`. True when this completes the chord: let the pointer go.
+    mutating func modifiersChanged(_ flags: NSEvent.ModifierFlags) -> Bool {
+        let now = flags.intersection(Self.watched)
+        let before = held
+        guard now != before else { return false }
+        held = now
+        if now == Self.modifiers {
+            // Pressing ⌃ or ⌥ onto the other arms it; letting go of ⌘ or ⇧ back to ⌃⌥ does not.
+            isArmed = before.isStrictSubset(of: Self.modifiers)
+            return false
+        }
+        let completes = isArmed && now.isStrictSubset(of: Self.modifiers)
+        isArmed = false
+        return completes
+    }
+
+    /// A key or a mouse button went down: whatever is held now is part of a chord for the target.
+    mutating func otherInputPressed() {
+        isArmed = false
+    }
+
+    /// The window stopped being key: what it held is no longer known.
+    mutating func reset() {
+        self = PointerReleaseChord()
+    }
+}

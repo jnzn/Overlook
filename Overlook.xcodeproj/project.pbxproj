@@ -34,6 +34,19 @@
 		01000024 /* EDIDCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000026 /* EDIDCatalog.swift */; };
 		01000025 /* WebUISettingsPanelModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000027 /* WebUISettingsPanelModel.swift */; };
 		01000130 /* QualityPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000130 /* QualityPreset.swift */; };
+		01000150 /* EDIDGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000150 /* EDIDGenerator.swift */; };
+		01000151 /* FitThisMac.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000151 /* FitThisMac.swift */; };
+		01000152 /* EDIDGeneratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000152 /* EDIDGeneratorTests.swift */; };
+		01000153 /* FitThisMacTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000153 /* FitThisMacTests.swift */; };
+		01000154 /* FitThisMacScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000154 /* FitThisMacScreen.swift */; };
+		01000155 /* EDIDPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000155 /* EDIDPicker.swift */; };
+		01000156 /* FitThisMacUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000156 /* FitThisMacUITests.swift */; };
+		0100015B /* ConsoleWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015B /* ConsoleWindowTests.swift */; };
+		0100015A /* ConsoleWindowState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015A /* ConsoleWindowState.swift */; };
+		0100015C /* FullScreenControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015C /* FullScreenControls.swift */; };
+		0100015D /* FullScreenControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015D /* FullScreenControlsTests.swift */; };
+		01000158 /* RefitOfferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000158 /* RefitOfferTests.swift */; };
+		01000157 /* RefitOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000157 /* RefitOffer.swift */; };
 		01000026 /* WebUISettingsSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000028 /* WebUISettingsSections.swift */; };
 		01000027 /* WebUISettingsActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000029 /* WebUISettingsActions.swift */; };
 		01000028 /* DevicePasswordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002A /* DevicePasswordStore.swift */; };
@@ -158,6 +171,19 @@
 		02000026 /* EDIDCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDCatalog.swift; sourceTree = "<group>"; };
 		02000027 /* WebUISettingsPanelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsPanelModel.swift; sourceTree = "<group>"; };
 		02000130 /* QualityPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QualityPreset.swift; sourceTree = "<group>"; };
+		02000150 /* EDIDGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDGenerator.swift; sourceTree = "<group>"; };
+		02000151 /* FitThisMac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMac.swift; sourceTree = "<group>"; };
+		02000152 /* EDIDGeneratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDGeneratorTests.swift; sourceTree = "<group>"; };
+		02000153 /* FitThisMacTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMacTests.swift; sourceTree = "<group>"; };
+		02000154 /* FitThisMacScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMacScreen.swift; sourceTree = "<group>"; };
+		02000155 /* EDIDPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDPicker.swift; sourceTree = "<group>"; };
+		02000156 /* FitThisMacUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMacUITests.swift; sourceTree = "<group>"; };
+		0200015B /* ConsoleWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleWindowTests.swift; sourceTree = "<group>"; };
+		0200015A /* ConsoleWindowState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleWindowState.swift; sourceTree = "<group>"; };
+		0200015C /* FullScreenControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenControls.swift; sourceTree = "<group>"; };
+		0200015D /* FullScreenControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenControlsTests.swift; sourceTree = "<group>"; };
+		02000158 /* RefitOfferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefitOfferTests.swift; sourceTree = "<group>"; };
+		02000157 /* RefitOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefitOffer.swift; sourceTree = "<group>"; };
 		02000028 /* WebUISettingsSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsSections.swift; sourceTree = "<group>"; };
 		02000029 /* WebUISettingsActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsActions.swift; sourceTree = "<group>"; };
 		0200002A /* DevicePasswordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePasswordStore.swift; sourceTree = "<group>"; };
@@ -288,6 +314,13 @@
 				02000024 /* StreamTelemetry.swift */,
 				02000025 /* StreamTelemetryViews.swift */,
 				02000026 /* EDIDCatalog.swift */,
+				02000150 /* EDIDGenerator.swift */,
+				02000151 /* FitThisMac.swift */,
+				02000154 /* FitThisMacScreen.swift */,
+				02000155 /* EDIDPicker.swift */,
+				0200015A /* ConsoleWindowState.swift */,
+				0200015C /* FullScreenControls.swift */,
+				02000157 /* RefitOffer.swift */,
 				02000027 /* WebUISettingsPanelModel.swift */,
 				02000130 /* QualityPreset.swift */,
 				02000028 /* WebUISettingsSections.swift */,
@@ -393,6 +426,12 @@
 				02000123 /* KeyCodeTableTests.swift */,
 				02000122 /* AudioDeviceSetupTests.swift */,
 				02000131 /* QualityPresetTests.swift */,
+				02000152 /* EDIDGeneratorTests.swift */,
+				02000153 /* FitThisMacTests.swift */,
+				02000156 /* FitThisMacUITests.swift */,
+				0200015B /* ConsoleWindowTests.swift */,
+				0200015D /* FullScreenControlsTests.swift */,
+				02000158 /* RefitOfferTests.swift */,
 				02000111 /* WindowDelegateInterposerTests.swift */,
 				02000110 /* StatusMenuTests.swift */,
 				0200010F /* ConnectionLogTaggingTests.swift */,
@@ -535,6 +574,13 @@
 				01000024 /* EDIDCatalog.swift in Sources */,
 				01000025 /* WebUISettingsPanelModel.swift in Sources */,
 				01000130 /* QualityPreset.swift in Sources */,
+				01000150 /* EDIDGenerator.swift in Sources */,
+				01000151 /* FitThisMac.swift in Sources */,
+				01000154 /* FitThisMacScreen.swift in Sources */,
+				01000155 /* EDIDPicker.swift in Sources */,
+				0100015A /* ConsoleWindowState.swift in Sources */,
+				0100015C /* FullScreenControls.swift in Sources */,
+				01000157 /* RefitOffer.swift in Sources */,
 				01000026 /* WebUISettingsSections.swift in Sources */,
 				01000027 /* WebUISettingsActions.swift in Sources */,
 				01000018 /* OCRViews.swift in Sources */,
@@ -634,6 +680,12 @@
 				01000123 /* KeyCodeTableTests.swift in Sources */,
 				01000122 /* AudioDeviceSetupTests.swift in Sources */,
 				01000131 /* QualityPresetTests.swift in Sources */,
+				01000152 /* EDIDGeneratorTests.swift in Sources */,
+				01000153 /* FitThisMacTests.swift in Sources */,
+				01000156 /* FitThisMacUITests.swift in Sources */,
+				0100015B /* ConsoleWindowTests.swift in Sources */,
+				0100015D /* FullScreenControlsTests.swift in Sources */,
+				01000158 /* RefitOfferTests.swift in Sources */,
 				01000111 /* WindowDelegateInterposerTests.swift in Sources */,
 				01000110 /* StatusMenuTests.swift in Sources */,
 				0100010F /* ConnectionLogTaggingTests.swift in Sources */,

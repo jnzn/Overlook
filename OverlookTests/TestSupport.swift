@@ -191,6 +191,8 @@ final class RecordingSessionLink: ConsoleSessionLink {
     var signInError: Error?
     /// Thrown from `startStream`.
     var streamError: Error?
+    /// The client a sign-in gives the session; one for the device's own address when nil.
+    var client: (() throws -> GLKVMClient)?
     /// Runs inside `signIn`, before it returns or throws: while the connect is under way.
     var duringSignIn: (@MainActor (ConsoleSession) async -> Void)?
 
@@ -218,7 +220,7 @@ final class RecordingSessionLink: ConsoleSessionLink {
             saved.id = "saved-\(device.host)-\(device.port)"
         }
         session.connection.connectedDevice = saved
-        session.connection.glkvmClient = try GLKVMClient(device: saved)
+        session.connection.glkvmClient = try client?() ?? GLKVMClient(device: saved)
         return saved
     }
 
@@ -655,4 +657,67 @@ enum TestKeyboardLayouts {
         isASCIICapable: false,
         plain: table(["ё1234567890-=", "йцукенгшщзхъ\\", "фывапролджэ", "ячсмитьбю."])
     )
+}
+
+// MARK: - EDID decoding
+
+/// What an EDID's base block says about the monitor: the manufacturer code, the name and the
+/// preferred timing. Catalog labels are built from these facts, and the EDID generator's tests
+/// read its output back with it.
+struct DecodedEDID: Equatable {
+    /// The three-letter PNP manufacturer code from bytes 8–9 (e.g. "AOC").
+    let manufacturer: String
+    /// The monitor name descriptor (tag 0xFC), trimmed, or nil when the EDID has none.
+    let name: String?
+    /// The preferred timing: the first detailed timing descriptor.
+    let width: Int
+    let height: Int
+    let refreshHz: Double
+    let interlaced: Bool
+    /// The preferred timing's pixel clock in kHz, and its total pixels per line and lines per frame.
+    let pixelClockKHz: Int
+    let hTotal: Int
+    let vTotal: Int
+
+    /// Decodes `bytes` (at least the 128-byte base block), or nil when there is no detailed timing.
+    init?(_ bytes: [UInt8]) {
+        guard bytes.count >= 128 else { return nil }
+        let code = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
+        manufacturer = String([10, 5, 0].map { shift in
+            Character(UnicodeScalar(UInt8((code >> shift) & 0x1f) + 64))
+        })
+
+        var timing: (width: Int, height: Int, refresh: Double, interlaced: Bool, clock: Int, hTotal: Int, vTotal: Int)?
+        var name: String?
+        for offset in [54, 72, 90, 108] {
+            let d = Array(bytes[offset..<(offset + 18)]) // swiftlint:disable:this identifier_name
+            let pixelClock = Int(d[0]) | Int(d[1]) << 8 // in 10 kHz units; 0 means a text/other descriptor
+            if pixelClock != 0 {
+                guard timing == nil else { continue }
+                let hActive = Int(d[2]) | Int(d[4] & 0xf0) << 4
+                let hBlank = Int(d[3]) | Int(d[4] & 0x0f) << 8
+                let vActive = Int(d[5]) | Int(d[7] & 0xf0) << 4
+                let vBlank = Int(d[6]) | Int(d[7] & 0x0f) << 8
+                let refresh = Double(pixelClock) * 10_000 / Double((hActive + hBlank) * (vActive + vBlank))
+                timing = (hActive, vActive, refresh, d[17] & 0x80 != 0, pixelClock * 10, hActive + hBlank, vActive + vBlank)
+            } else if d[3] == 0xfc, name == nil {
+                let text = d[5..<18].prefix { $0 != 0x0a }
+                name = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard let timing else { return nil }
+        self.name = name
+        width = timing.width
+        height = timing.height
+        refreshHz = timing.refresh
+        interlaced = timing.interlaced
+        pixelClockKHz = timing.clock
+        hTotal = timing.hTotal
+        vTotal = timing.vTotal
+    }
+}
+
+/// The bytes of a hex blob in the catalog's format: two-digit hex bytes separated by whitespace.
+func edidBytes(_ blob: String) -> [UInt8] {
+    blob.split(whereSeparator: { $0.isWhitespace }).compactMap { UInt8($0, radix: 16) }
 }

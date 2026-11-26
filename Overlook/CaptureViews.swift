@@ -3,6 +3,22 @@ import AppKit
 
 // MARK: - Toolbar controls
 
+/// One size for every icon in the console's controls, in the titlebar toolbar and in the
+/// full-screen bar, so every button comes out the same width and height whatever its symbol —
+/// symbols differ by several points, and a bordered button sizes itself to its label. Wide enough
+/// for the widest symbol (OCR selection's). Anything drawn over an icon, like the log button's
+/// dot, goes in an overlay inside this size and changes nothing.
+enum ConsoleControlMetrics {
+    static let iconSize = CGSize(width: 20, height: 16)
+}
+
+extension View {
+    /// Draws a control's icon at `ConsoleControlMetrics.iconSize`.
+    func consoleControlIcon() -> some View {
+        frame(width: ConsoleControlMetrics.iconSize.width, height: ConsoleControlMetrics.iconSize.height)
+    }
+}
+
 /// Camera button: saves the frame on screen as a PNG. Greyed out unless video is showing, like
 /// Capture › Save Screenshot.
 struct ScreenshotButton: View {
@@ -11,6 +27,7 @@ struct ScreenshotButton: View {
     var body: some View {
         Button(action: { captureManager.saveScreenshot() }) {
             Image(systemName: "camera")
+                .consoleControlIcon()
         }
         .disabled(!captureManager.canSaveScreenshot)
         .help("Save Screenshot (⇧⌘S)")
@@ -27,8 +44,10 @@ struct RecordingButton: View {
             if captureManager.isRecording {
                 Image(systemName: "stop.circle.fill")
                     .foregroundStyle(.red)
+                    .consoleControlIcon()
             } else {
                 Image(systemName: "record.circle")
+                    .consoleControlIcon()
             }
         }
         .disabled(!captureManager.canToggleRecording)
@@ -88,6 +107,7 @@ struct OCRSelectionToggle: View {
     var body: some View {
         Toggle(isOn: $session.isOCRModeEnabled) {
             Image(systemName: OCRToolbarSymbols.selection)
+                .consoleControlIcon()
         }
         .toggleStyle(.button)
         .disabled(!isConnected)
@@ -109,6 +129,7 @@ struct OCRSnippetButton: View {
             set: { _ in session.toggleOCRSnippet() }
         )) {
             Image(systemName: OCRToolbarSymbols.copyTextFromArea)
+                .consoleControlIcon()
         }
         .toggleStyle(.button)
         .disabled(!ocrSnippet.isAvailable && !ocrSnippet.isSelecting)
@@ -131,6 +152,7 @@ struct CaptureRegionToggle: View {
             set: { _ in captureManager.toggleRegionSelection() }
         )) {
             Image(systemName: captureManager.captureRegion == nil ? "rectangle.dashed" : "rectangle.inset.filled")
+                .consoleControlIcon()
         }
         .toggleStyle(.button)
         // Turning a set region off must work even after a disconnect; starting one needs video.
@@ -154,7 +176,8 @@ struct CaptureRegionToggle: View {
 // MARK: - Overlays on the video
 
 /// Top-right capsule while recording: pulsing red dot, elapsed time, what is being recorded.
-/// Also the only indicator in fullscreen, where the toolbar is hidden.
+/// Also the indicator in full screen, where the toolbar is out of sight until the pointer pushes
+/// to the top.
 struct RecordingBadge: View {
     @ObservedObject var clock: RecordingClock
     let mode: RecordingMode

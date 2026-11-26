@@ -480,7 +480,7 @@ struct OverlookShortcut: Identifiable, Equatable {
     static let all: [OverlookShortcut] = InputManager.InterceptedChord.allCases.map {
         OverlookShortcut(keys: $0.keysText, action: $0.actionTitle)
     } + [
-        OverlookShortcut(keys: "⌃⌥", action: "Release the captured pointer (relative mode)"),
+        OverlookShortcut(keys: "⌃⌥", action: "Release the captured pointer (relative mode; press and let go)"),
     ]
 }
 
@@ -493,6 +493,7 @@ extension InputManager.InterceptedChord {
         case .saveScreenshot: return "⇧⌘S"
         case .toggleRecording: return "⇧⌘R"
         case .copyTextFromArea: return "⇧⌘T"
+        case .toggleFullScreenControls: return "⌃⌥⌘B"
         case .quit: return "⌘Q"
         }
     }
@@ -505,6 +506,7 @@ extension InputManager.InterceptedChord {
         case .saveScreenshot: return "Save a screenshot"
         case .toggleRecording: return "Start or stop a recording"
         case .copyTextFromArea: return "Copy text from an area of the screen"
+        case .toggleFullScreenControls: return "Show or hide the full-screen controls"
         case .quit: return "Quit Overlook"
         }
     }
@@ -538,7 +540,7 @@ private struct InputSettingsPane: View {
             } header: {
                 Text("Relative mode on this Mac")
             } footer: {
-                SettingsCaption("Applies at once in every window. Click the video to capture the pointer; press ⌃⌥ to release it.")
+                SettingsCaption("Applies at once in every window. Click the video to capture the pointer; press and let go of ⌃⌥ to release it.")
             }
 
             Section {

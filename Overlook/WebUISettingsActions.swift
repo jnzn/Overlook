@@ -22,6 +22,8 @@ struct WebUISettingsActions {
     let webRTCManager: WebRTCManager
     let inputManager: InputManager
     let connection: SessionConnection
+    /// The window's Fit this Mac sizes and mode; nil where there is no window (most tests).
+    var fitThisMac: FitThisMacModel? = nil
 
     /// Resolution presets offered by the streamer resolution picker. `static` so the binding's
     /// getter does not rebuild a `Set` on every evaluation.
@@ -232,26 +234,113 @@ extension WebUISettingsActions {
 
         let normalizedCurrent = normalizedEdid(model.currentEdid)
         if normalizedCurrent.isEmpty {
+            model.fittedElsewhere = nil
             model.selectedEdidOption = EDIDCatalog.customOptionID
             model.customEdidDraft = ""
             return
         }
 
         if let matchID = currentEdidCatalogID {
+            model.fittedElsewhere = nil
             model.selectedEdidOption = matchID
             model.customEdidDraft = model.currentEdid
             return
         }
 
+        // One of Overlook's own: the entry it fits on this screen, or "Fitted for another
+        // screen". Never Custom.
+        if let fitted = FittedEDID(hex: model.currentEdid) {
+            let selection = Self.fitSelection(
+                for: fitted,
+                fullScreen: fitThisMac?.fit(.fullScreen),
+                maximized: fitThisMac?.fit(.maximized)
+            )
+            model.fittedElsewhere = selection == FitThisMacTarget.otherScreenOptionID ? fitted : nil
+            model.selectedEdidOption = selection
+            model.customEdidDraft = model.currentEdid
+            return
+        }
+
+        model.fittedElsewhere = nil
         model.selectedEdidOption = EDIDCatalog.customOptionID
         model.customEdidDraft = model.currentEdid
     }
 
-    func applyEdid(_ value: String) async {
-        guard let client = connection.glkvmClient else { return }
+    /// The picker entry for one of Overlook's EDIDs: Full screen or Maximized window when it is
+    /// that entry's size and refresh (Full screen first when both are), otherwise the disabled
+    /// "Fitted for another screen" row.
+    static func fitSelection(for fitted: FittedEDID, fullScreen: FitThisMac.Fit?, maximized: FitThisMac.Fit?) -> String {
+        if let fullScreen, fitted.matches(fullScreen) { return FitThisMacTarget.fullScreen.optionID }
+        if let maximized, fitted.matches(maximized) { return FitThisMacTarget.maximized.optionID }
+        return FitThisMacTarget.otherScreenOptionID
+    }
+
+    /// Shows the right Fit this Mac entry again after the screen or the mode changed, when the
+    /// device's EDID is one of Overlook's. Anything else is left alone, a Custom draft included.
+    func resyncFitSelection() {
+        guard FittedEDID(hex: model.currentEdid) != nil, !model.isApplyingEdid else { return }
+        syncEdidSelectionFromCurrent()
+    }
+
+    /// What choosing an entry in the EDID menu does: a Fit this Mac entry generates and applies
+    /// its EDID, a preset applies its blob, Custom opens the text box.
+    func chooseEdidOption(_ id: String) {
+        if let target = FitThisMacTarget(optionID: id) {
+            // Kept per KVM on this Mac, for the refit offer (`RefitOffer`).
+            if let device = connection.connectedDevice, device.isSaved {
+                fitThisMac?.rememberEntry(target, forDeviceID: device.id)
+            }
+            model.selectedEdidOption = id
+            Task { await applyFit(target) }
+            return
+        }
+        if id == EDIDCatalog.customOptionID {
+            model.selectedEdidOption = id
+            return
+        }
+        guard let edid = EDIDCatalog.resolvedEdid(forID: id) else { return }
+        model.selectedEdidOption = id
+        Task { await applyEdid(edid) }
+    }
+
+    /// The hex Overlook sends for `fit`: the generator's, in the catalog's form.
+    static func edidHex(for fit: FitThisMac.Fit) throws -> String {
+        try EDIDGenerator.make(width: fit.width, height: fit.height, refreshHz: fit.refreshHz).hex
+    }
+
+    /// The refit offer's Refit for this Mac: the entry is shown as chosen and applied, as
+    /// choosing it in the EDID menu does. True when the device took it.
+    func refit(_ target: FitThisMacTarget) async -> Bool {
+        model.selectedEdidOption = target.optionID
+        return await applyFit(target)
+    }
+
+    /// Works out the entry's size for this screen and mode, generates its EDID, and applies it
+    /// the way Custom does (`api/upgrade/edid`, then read back). True when the device took it.
+    @discardableResult
+    func applyFit(_ target: FitThisMacTarget) async -> Bool {
+        fitThisMac?.recompute()
+        guard let fit = fitThisMac?.fit(target) else {
+            recordError("Fit this Mac: no \(target.label.lowercased()) size for this screen")
+            syncEdidSelectionFromCurrent()
+            return false
+        }
+        do {
+            return await applyEdid(try Self.edidHex(for: fit))
+        } catch {
+            recordError("Fit this Mac: could not generate an EDID for \(fit.detail): \(error)")
+            syncEdidSelectionFromCurrent()
+            return false
+        }
+    }
+
+    /// Sends `value` and reads the EDID back. True when both worked.
+    @discardableResult
+    func applyEdid(_ value: String) async -> Bool {
+        guard let client = connection.glkvmClient else { return false }
 
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
 
         model.isApplyingEdid = true
 
@@ -261,9 +350,11 @@ extension WebUISettingsActions {
             model.currentEdid = updated
             syncEdidSelectionFromCurrent()
             model.isApplyingEdid = false
+            return true
         } catch {
             model.isApplyingEdid = false
             recordError("Failed to apply EDID: \(error)")
+            return false
         }
     }
 }

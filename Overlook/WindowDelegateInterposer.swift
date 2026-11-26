@@ -2,7 +2,7 @@ import AppKit
 
 /// A feature of a console window that needs calls the window makes to its delegate: closing
 /// through the session (`ConsoleWindowAttachment`), and keeping the video's aspect ratio and the
-/// fullscreen chrome (`WindowAspectRatioSetter`). Each has a do-nothing default, so a participant
+/// full-screen presentation (`WindowAspectRatioSetter`). Each has a do-nothing default, so a participant
 /// implements only what it handles.
 @MainActor
 protocol WindowDelegateParticipant: AnyObject {
@@ -10,6 +10,9 @@ protocol WindowDelegateParticipant: AnyObject {
     func windowShouldClose(for window: NSWindow) -> Bool
     /// The size a resize is heading for, adjusted as this participant needs.
     func window(_ window: NSWindow, willResizeTo size: NSSize) -> NSSize
+    /// What full screen asks of macOS (menu bar, Dock, toolbar), adjusted as this participant
+    /// needs.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions
     func windowDidEnterFullScreen(for window: NSWindow)
     func windowDidExitFullScreen(for window: NSWindow)
 }
@@ -17,6 +20,7 @@ protocol WindowDelegateParticipant: AnyObject {
 extension WindowDelegateParticipant {
     func windowShouldClose(for window: NSWindow) -> Bool { true }
     func window(_ window: NSWindow, willResizeTo size: NSSize) -> NSSize { size }
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions { proposed }
     func windowDidEnterFullScreen(for window: NSWindow) {}
     func windowDidExitFullScreen(for window: NSWindow) {}
 }
@@ -131,6 +135,16 @@ final class WindowDelegateInterposer: NSObject, NSWindowDelegate {
             size = participant.window(sender, willResizeTo: size)
         }
         return forwardedDelegate?.windowWillResize?(sender, to: size) ?? size
+    }
+
+    /// SwiftUI's delegate is asked first, and the participants have the last word: the toolbar's
+    /// hiding in full screen is theirs.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions {
+        var options = forwardedDelegate?.window?(window, willUseFullScreenPresentationOptions: proposedOptions) ?? proposedOptions
+        for participant in registeredParticipants {
+            options = participant.window(window, willUseFullScreenPresentationOptions: options)
+        }
+        return options
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {

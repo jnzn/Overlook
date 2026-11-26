@@ -79,16 +79,23 @@ struct DeviceMenuTitle: Equatable {
 /// name's baseline. The placeholder, and a device shown by its address alone, are drawn as before.
 final class DevicePopUpCell: NSPopUpButtonCell {
     /// The rows after the placeholder, as the button holds them.
-    var titles: [DeviceMenuTitle] = []
+    var titles: [DeviceMenuTitle] = [] {
+        didSet {
+            titlesByItemIndex = Dictionary(uniqueKeysWithValues: titles.enumerated().map { ($0.offset + 1, $0.element) })
+        }
+    }
+
+    /// The rows by the index of their menu item, for a menu whose rows are not one run after a
+    /// placeholder (the EDID picker's). Items without an entry are drawn as plain titles.
+    var titlesByItemIndex: [Int: DeviceMenuTitle] = [:]
 
     /// Room at the right of the closed pop-up for its arrows; the address ends just left of them.
     static let arrowsWidth: CGFloat = 26
 
     /// The selected row when it has an address to put on the right.
     private var selectedRow: DeviceMenuTitle? {
-        let index = indexOfSelectedItem - 1
-        guard titles.indices.contains(index), titles[index].address != nil else { return nil }
-        return titles[index]
+        guard let row = titlesByItemIndex[indexOfSelectedItem], row.address != nil else { return nil }
+        return row
     }
 
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {

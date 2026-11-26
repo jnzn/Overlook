@@ -268,6 +268,13 @@ Once connected:
 - Keyboard is captured and forwarded.
 - Standard UX flows like fullscreen work well for “monitor replacement” usage.
 
+#### Full-screen controls
+
+In full screen the video fills the screen below the notch, and the controls are out of sight. There are two ways to reach them:
+
+- **With the pointer: push it to the top of the screen.** The menu bar, the title bar and the toolbar slide down together, over the video, as in Safari, Xcode or Finder. They stay while the pointer is on them, so the toolbar's buttons can be clicked, and slide away when it leaves. The toolbar takes no room from the video. (In relative mode, release a captured pointer with `⌃⌥` first.)
+- **With the keyboard: press `⌃⌥⌘B`**, or choose **View › Show Full-Screen Controls**. A bar with the same controls (Connections, capture, OCR, the log and Settings) appears at the top of the screen, centered, just below the notch. Moving the pointer does not bring it up or take it away. It stays until you press `⌃⌥⌘B` again, press **Esc**, click anywhere off the bar (on the video, say), or leave full screen. Neither that Esc nor that click is sent to the target. While a menu from the bar is open, such as the record button's, Esc and a click close the menu and the bar stays. If the pointer is captured in relative mode, bringing up the bar releases it, so the bar can be clicked.
+
 ### 4) More than one device
 
 Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second device. A device is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the device you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
@@ -287,7 +294,7 @@ Audio plays from the active window only (the one in front, or the one you used l
 You can enable OCR mode from:
 
 - The main toolbar button (document/text icon).
-- The fullscreen hover controls.
+- The full-screen toolbar or controls bar (see “Full-screen controls” above).
 - **Edit › Toggle OCR Selection**, or `⇧⌘C` (also while keys are being sent to the target).
 - The menu bar item's **Enable OCR**.
 
@@ -323,7 +330,7 @@ For grabbing a few lines without turning OCR mode on: drag a box, and its text g
 ### Start it
 
 - Press `⇧⌘T` (also while keys are being sent to the target).
-- Click the toolbar button with the text-viewfinder icon, next to the OCR selection button (also in the fullscreen hover controls).
+- Click the toolbar button with the text-viewfinder icon, next to the OCR selection button (also in the full-screen controls bar).
 - Choose **Capture › Copy Text from Area**.
 
 It is available while connected with video showing, and greyed out otherwise. Starting it turns OCR mode off and cancels a capture-region selection; any open side panel closes.
@@ -380,17 +387,20 @@ Overlook includes a few “quality of life” shortcuts.
 - `⇧⌘S`: saves a screenshot.
 - `⇧⌘R`: starts or stops a recording.
 - `⇧⌘T`: copies the text in an area of the screen (drag a box; see “Copy Text from Area” above).
+- `⌃⌥⌘B`: shows or hides the full-screen controls bar (see “Full-screen controls” above). Outside full screen it does nothing, but is still kept from the target.
 - `⌘Q`: quits Overlook (releases any held keys and hangs up first).
+- `Esc`, only while the full-screen controls bar is showing: hides it, and is not sent to the target. Otherwise `Esc` goes to the target as usual.
+- `⌃⌥`, only while the pointer is captured in relative mode: press and let go to release the pointer. A chord that starts with `⌃⌥`, such as `⌃⌥⌘B` or `⌃⌥←`, does not release it.
 
 The letters are the ones your keyboard layout types, as in any Mac menu: on Dvorak `⇧⌘C` is the key that types C (the key a U.S. keyboard labels I), and on AZERTY `⌘Q` is the key that types Q. On "Dvorak – QWERTY ⌘" they are on the QWERTY keys, since that layout is QWERTY while `⌘` is held. On a layout without Latin letters (Russian, Greek) they follow the Latin layout you used last, as Mac menus do. Every other key reaches the target by its position, and the target applies its own layout.
 
 Plain `⌘C` and `⌘V` are not on this list: they go to the target, so copy and paste work inside the remote machine.
 
-All six are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T and Win+Q are not reachable through Overlook. `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, and `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, so all five work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
+The first seven are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Ctrl+Alt+Win+B and Win+Q are not reachable through Overlook. (`⌃` and `⌥` of `⌃⌥⌘B` do reach the target, pressed and let go, as `⇧` does for the `⇧⌘` chords.) `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, and `⌃⌥⌘B` the **View** menu's **Show Full-Screen Controls**, so all six work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
 
 Each acts once per press: holding the keys down does not repeat it.
 
-Each one needs exactly its own modifiers. With `⌥` or `⌃` also held (`⌃⇧⌘V`, `⌥⇧⌘C`, `⌥⇧⌘S`, `⌥⇧⌘T`), or `⇧` dropped from a `⇧⌘` chord (`⌘C`, `⌘V`, `⌘S`, `⌘T`), or added to `⌘Q`, the keystroke goes to the target as usual. Caps Lock and Fn don't count either way.
+Each one needs exactly its own modifiers. With `⌥` or `⌃` also held (`⌃⇧⌘V`, `⌥⇧⌘C`, `⌥⇧⌘S`, `⌥⇧⌘T`), or `⇧` dropped from a `⇧⌘` chord (`⌘C`, `⌘V`, `⌘S`, `⌘T`), or added to `⌘Q` or `⌃⌥⌘B`, or `⌃` or `⌥` dropped from `⌃⌥⌘B` (`⌘B`, `⌥⌘B`, `⌃⌘B`), the keystroke goes to the target as usual. Caps Lock and Fn don't count either way.
 
 ### Menu bar menu
 
@@ -445,7 +455,7 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connect, whenever input capture resumes, and when the device reports a HID state change. The active mode is shown at the end of the window title.
 
 - **Absolute** (default): the remote cursor follows your local cursor's position over the video. This only works when the KVM's HDMI input is the target's *only* display — with an extended desktop, absolute coordinates span every display and the cursor lands off-screen.
-- **Relative**: works like a VM console. **Click the video to capture the pointer** — the local cursor is hidden and frozen while movement, clicks and scrolling go to the remote. **Press ⌃⌥ (Control+Option) to release.** The pointer is also released when the window loses focus or an overlay opens.
+- **Relative**: works like a VM console. **Click the video to capture the pointer** — the local cursor is hidden and frozen while movement, clicks and scrolling go to the remote. **Press and let go of ⌃⌥ (Control+Option) to release.** The release happens as you let go, so a chord that starts with ⌃⌥ (`⌃⌥⌘B`, or `⌃⌥←` for the target) does not release the pointer. The pointer is also released when the window loses focus or an overlay opens.
   - **Local sensitivity** (Settings → Remote device settings) scales movement before it is sent. At 1.00× the remote cursor travels the same on-screen distance your local cursor would have, regardless of window size.
   - **Unaccelerated input (experimental)** sends raw pointer counts instead of macOS-accelerated movement, which avoids double acceleration when the target OS also accelerates the mouse. Turn off "Enhance pointer precision" (Windows) on the target for the most predictable result.
 

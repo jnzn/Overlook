@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import MetalKit
 #if canImport(CoreVideo)
 import CoreVideo
 #endif
@@ -13,6 +14,7 @@ struct VideoSurfaceView: View {
     @EnvironmentObject var ocrManager: OCRManager
     @EnvironmentObject var captureManager: CaptureManager
     @EnvironmentObject var ocrSnippet: OCRSnippet
+    @EnvironmentObject var fitThisMac: FitThisMacModel
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
@@ -59,6 +61,7 @@ struct VideoSurfaceView: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let placement = currentPlacement(viewSize: geometry.size)
             ZStack {
                 Color.black
 
@@ -66,8 +69,13 @@ struct VideoSurfaceView: View {
                 if let videoView = webRTCManager.videoView {
                     VideoViewRepresentable(
                         videoView: videoView,
+                        videoRect: placement == .fit
+                            ? nil
+                            : VideoSelectionGeometry.contentRect(viewSize: geometry.size, videoSize: currentVideoSize(), placement: placement),
+                        scalingFilter: placement.scalingFilter,
                         onMouseMove: { pointInView, deltaInView in
                             guard isPointerForTarget else { return }
+                            inputManager.videoPlacement = placement
                             inputManager.handleVideoMouseMove(
                                 pointInView: pointInView,
                                 deltaInView: deltaInView,
@@ -77,6 +85,7 @@ struct VideoSurfaceView: View {
                         },
                         onMouseButton: { button, isDown, pointInView in
                             guard isPointerForTarget else { return }
+                            inputManager.videoPlacement = placement
                             inputManager.handleVideoMouseButton(
                                 button: button,
                                 isDown: isDown,
@@ -111,7 +120,8 @@ struct VideoSurfaceView: View {
                         regions: ocrManager.recognizedRegions,
                         selectionRectInView: ocrSelectionRect,
                         viewSize: geometry.size,
-                        videoSize: currentVideoSize()
+                        videoSize: currentVideoSize(),
+                        placement: placement
                     )
                 }
 
@@ -256,7 +266,13 @@ struct VideoSurfaceView: View {
             // move path above never runs; a window resize or a guest resolution change during a
             // capture has to push the relative-mode scale explicitly.
             .onChange(of: geometry.size) { _, size in
+                inputManager.videoPlacement = currentPlacement(viewSize: size)
                 inputManager.updateRelativeDeltaScale(viewSize: size, videoSize: currentVideoSize())
+            }
+            // The mouse maps through the rect the picture is drawn in, exact scale or not.
+            .onChange(of: placement, initial: true) { _, newPlacement in
+                inputManager.videoPlacement = newPlacement
+                inputManager.updateRelativeDeltaScale(viewSize: geometry.size, videoSize: currentVideoSize())
             }
             .onChange(of: webRTCManager.videoSize) { _, _ in
                 inputManager.updateRelativeDeltaScale(viewSize: geometry.size, videoSize: currentVideoSize())
@@ -301,6 +317,11 @@ struct VideoSurfaceView: View {
         }
     }
 
+    /// Exact scale for a Fit this Mac size that the view has room for; scaled to fit otherwise.
+    private func currentPlacement(viewSize: CGSize) -> VideoPlacement {
+        fitThisMac.placement(videoSize: currentVideoSize(), viewSize: viewSize)
+    }
+
     private func currentVideoSize() -> CGSize? {
         if let size = webRTCManager.videoSize, size.width > 0, size.height > 0 {
             return size
@@ -326,20 +347,25 @@ struct VideoSurfaceView: View {
         }
     }
 
-    /// The letterboxed rect the video occupies; the whole view until the stream's size is known.
+    /// The rect the video occupies (letterboxed, or at exact scale); the whole view until the
+    /// stream's size is known.
     private func videoContentRect(viewSize: CGSize) -> CGRect {
-        VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: currentVideoSize())
+        VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: currentVideoSize(), placement: currentPlacement(viewSize: viewSize))
     }
 
     /// The rubber band in view points, clamped to the video so the black bars cannot be selected.
     private func regionSelectionRectInView(viewSize: CGSize) -> CGRect? {
         guard let start = regionDragStart, let current = regionDragCurrent else { return nil }
-        return VideoSelectionGeometry.selectionRect(from: start, to: current, viewSize: viewSize, videoSize: currentVideoSize())
+        return VideoSelectionGeometry.selectionRect(
+            from: start, to: current, viewSize: viewSize, videoSize: currentVideoSize(), placement: currentPlacement(viewSize: viewSize)
+        )
     }
 
     /// View points → frame fractions (origin top-left, the frame's own orientation).
     private func normalizedRegion(forViewRect rect: CGRect, viewSize: CGSize) -> CGRect {
-        VideoSelectionGeometry.normalizedRegion(forViewRect: rect, viewSize: viewSize, videoSize: currentVideoSize())
+        VideoSelectionGeometry.normalizedRegion(
+            forViewRect: rect, viewSize: viewSize, videoSize: currentVideoSize(), placement: currentPlacement(viewSize: viewSize)
+        )
     }
 
     /// Frame fractions → view points, showing the region as it is actually cut (snapped to even
@@ -477,6 +503,11 @@ private struct PointerLockHint: View {
 #if canImport(WebRTC)
 struct VideoViewRepresentable: NSViewRepresentable {
     let videoView: RTCMTLNSVideoView
+    /// Where the picture goes, in the view's top-left coordinates, for exact scale; nil fills the
+    /// view (the video view scales the picture to fit inside itself).
+    let videoRect: CGRect?
+    /// Nearest neighbour at exact scale, linear when scaled to fit (`VideoPlacement.scalingFilter`).
+    let scalingFilter: CALayerContentsFilter
     let onMouseMove: (CGPoint, CGSize) -> Void
     let onMouseButton: (MouseButton, Bool, CGPoint) -> Void
     let onScrollWheel: (ScrollWheelInput) -> Void
@@ -486,6 +517,8 @@ struct VideoViewRepresentable: NSViewRepresentable {
         container.onMouseMove = onMouseMove
         container.onMouseButton = onMouseButton
         container.onScrollWheel = onScrollWheel
+        container.videoRect = videoRect
+        container.scalingFilter = scalingFilter
         container.embedVideoViewIfNeeded(videoView)
         return container
     }
@@ -494,6 +527,8 @@ struct VideoViewRepresentable: NSViewRepresentable {
         nsView.onMouseMove = onMouseMove
         nsView.onMouseButton = onMouseButton
         nsView.onScrollWheel = onScrollWheel
+        nsView.videoRect = videoRect
+        nsView.scalingFilter = scalingFilter
         nsView.embedVideoViewIfNeeded(videoView)
     }
 }
@@ -506,7 +541,53 @@ final class TrackingContainerView: NSView {
     private var trackingAreaRef: NSTrackingArea?
 
     private weak var embeddedVideoView: RTCMTLNSVideoView?
-    private var embeddedConstraints: [NSLayoutConstraint] = []
+
+    /// The picture's rect in top-left coordinates, for exact scale; nil fills the container.
+    /// The container keeps the whole area for the mouse either way.
+    var videoRect: CGRect? {
+        didSet {
+            guard videoRect != oldValue else { return }
+            needsLayout = true
+        }
+    }
+
+    /// The filter the picture is scaled with: nearest neighbour at exact scale, linear when
+    /// scaled to fit. Set on the video view's drawing layer (`drawingLayer(in:)`).
+    var scalingFilter: CALayerContentsFilter = .linear {
+        didSet {
+            guard scalingFilter != oldValue else { return }
+            applyScalingFilter()
+        }
+    }
+
+    /// The layer the picture is scaled by. `RTCMTLNSVideoView` draws each frame, at the video's
+    /// own size, into the drawable of the `MTKView` inside it (its renderer turns
+    /// `autoResizeDrawable` off and `setSize:` sets `drawableSize` to the frame's size); Core
+    /// Animation then scales that drawable to the view with the `CAMetalLayer`'s filters. The
+    /// renderer's own shader samples the frame 1:1 into the drawable, so these filters are the
+    /// ones that decide how the picture looks. Screenshots and recordings never pass through
+    /// here: they take the decoded frame (`MediaCaptureHub`).
+    static func drawingLayer(in videoView: NSView) -> CALayer? {
+        videoView.subviews.first { $0 is MTKView }?.layer
+    }
+
+    /// Sets `scalingFilter` on the drawing layer, both ways: magnification for Points (2×2
+    /// device pixels per video pixel on Retina), minification for completeness.
+    private func applyScalingFilter() {
+        guard let videoView = embeddedVideoView, let layer = Self.drawingLayer(in: videoView) else { return }
+        if layer.magnificationFilter != scalingFilter {
+            layer.magnificationFilter = scalingFilter
+        }
+        if layer.minificationFilter != scalingFilter {
+            layer.minificationFilter = scalingFilter
+        }
+    }
+
+    /// The video view's frame in this (bottom-left) view: `rect` flipped, or the whole bounds.
+    static func videoFrame(for rect: CGRect?, in bounds: CGRect) -> CGRect {
+        guard let rect else { return bounds }
+        return CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -525,6 +606,7 @@ final class TrackingContainerView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
+        applyScalingFilter()
     }
 
     override func updateTrackingAreas() {
@@ -547,25 +629,26 @@ final class TrackingContainerView: NSView {
     func embedVideoViewIfNeeded(_ videoView: RTCMTLNSVideoView) {
         guard embeddedVideoView !== videoView else { return }
 
-        if !embeddedConstraints.isEmpty {
-            NSLayoutConstraint.deactivate(embeddedConstraints)
-            embeddedConstraints.removeAll()
-        }
-
         embeddedVideoView?.removeFromSuperview()
         embeddedVideoView = videoView
 
         videoView.removeFromSuperview()
         addSubview(videoView)
 
-        videoView.translatesAutoresizingMaskIntoConstraints = false
-        embeddedConstraints = [
-            videoView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            videoView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            videoView.topAnchor.constraint(equalTo: topAnchor),
-            videoView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ]
-        NSLayoutConstraint.activate(embeddedConstraints)
+        // Laid out by frame (`layout()`), so the picture can sit at exact scale inside the
+        // container rather than always filling it.
+        videoView.translatesAutoresizingMaskIntoConstraints = true
+        videoView.autoresizingMask = []
+        needsLayout = true
+        applyScalingFilter()
+    }
+
+    override func layout() {
+        super.layout()
+        embeddedVideoView?.frame = Self.videoFrame(for: videoRect, in: bounds)
+        // Again here: the MTKView's layer is made when the view becomes layer-backed, which can
+        // be after it was embedded.
+        applyScalingFilter()
     }
 
     override func mouseMoved(with event: NSEvent) {

@@ -17,6 +17,7 @@ import AppKit
 
 struct VideoSettingsSection: View {
     @EnvironmentObject var connection: SessionConnection
+    @EnvironmentObject var fitThisMac: FitThisMacModel
     @ObservedObject var model: WebUISettingsPanelModel
 
     @Binding var isExpanded: Bool
@@ -56,18 +57,23 @@ struct VideoSettingsSection: View {
                     Task { await actions.applyVideoQualityPreset(newValue) }
                 }
 
-                Picker("EDID", selection: $model.selectedEdidOption) {
-                    ForEach(EDIDCatalog.options, id: \.id) { opt in
-                        Text(opt.label).tag(opt.id)
-                    }
+                LabeledContent("EDID") {
+                    EDIDPopUpButton(
+                        rows: EDIDPicker.rows(
+                            fullScreen: fitThisMac.fit(.fullScreen),
+                            maximized: fitThisMac.fit(.maximized),
+                            fittedElsewhere: model.fittedElsewhere
+                        ),
+                        selectedID: model.selectedEdidOption,
+                        onSelect: { id in actions.chooseEdidOption(id) }
+                    )
+                    .frame(maxWidth: .infinity)
+                    // The pop-up's own height, not whatever the section has to spare.
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .disabled(connection.glkvmClient == nil || model.isLoading || model.isApplyingEdid)
-                .onChange(of: model.selectedEdidOption) { _, newValue in
-                    guard model.isProgrammaticEdidSelectionUpdate == false else { return }
-                    guard newValue != EDIDCatalog.customOptionID else { return }
-                    guard let edid = EDIDCatalog.resolvedEdid(forID: newValue) else { return }
-                    Task { await actions.applyEdid(edid) }
-                }
+
+                FitThisMacControls(mode: $fitThisMac.mode)
 
                 if model.selectedEdidOption == EDIDCatalog.customOptionID {
                     TextEditor(text: $model.customEdidDraft)

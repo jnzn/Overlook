@@ -53,6 +53,16 @@ final class ConsoleSession: ObservableObject {
     /// The device a connect is signing in to, from the moment it starts until the device has
     /// accepted or refused it. After that `connection.connectedDevice` says where the session is.
     @Published private(set) var connectingAddress: DeviceAddress?
+    /// How many connects of this session have succeeded: one more each time `connect` signs in
+    /// and has started the stream. The stream's own automatic reconnects (a stall, the network
+    /// coming back) do not go through `connect` and leave it alone. The window offers to refit
+    /// the device's EDID once per connect (`RefitOfferModel`).
+    @Published private(set) var connectCount = 0
+    /// The refit offer this session's window shows after a connect.
+    let refitOffer = RefitOfferModel()
+    /// The window showing this session, as its `ContentView` sees it, and whether it is full
+    /// screen.
+    let windowState = ConsoleWindowState()
     /// The device a connect is signing in to, as the catalog listed it then, so that a connect to
     /// another of its addresses finds this window.
     private var connectingDevice: KVMDevice?
@@ -143,6 +153,15 @@ final class ConsoleSession: ObservableObject {
             self?.perform(shortcut)
         }
 
+        // The full-screen controls bar: Escape and a click on the video take it down before
+        // either can reach the target, and a pointer captured in relative mode is let go as it
+        // comes up, so the bar can be clicked.
+        let controls = windowState.fullScreenControls
+        let input = inputManager
+        controls.onShow = { [weak input] in input?.unlockPointer() }
+        inputManager.onEscape = { [weak controls] in controls?.escape() ?? false }
+        inputManager.onVideoMouseDown = { [weak controls] in controls?.videoClicked() ?? false }
+
         // The snippet, Save Screenshot and Start Recording are there while a device is connected
         // and its video is on screen; losing either ends a snippet in progress.
         let snippet = ocrSnippet
@@ -189,6 +208,8 @@ final class ConsoleSession: ObservableObject {
             copyModeRequests.send()
         case .copyTextFromArea:
             toggleOCRSnippet()
+        case .toggleFullScreenControls:
+            windowState.fullScreenControls.toggle()
         }
     }
 
@@ -344,8 +365,10 @@ final class ConsoleSession: ObservableObject {
         do {
             try await link.startStream(self, to: connected)
         } catch {
+            connectCount += 1
             return .connected(connected, streamError: error)
         }
+        connectCount += 1
         return .connected(connected, streamError: nil)
     }
 
@@ -621,6 +644,8 @@ extension View {
             .environmentObject(session.captureManager)
             .environmentObject(session.ocrSnippet)
             .environmentObject(session.panels)
+            .environmentObject(session.refitOffer)
+            .environmentObject(session.windowState)
             .environmentObject(session.webRTCManager.audioPreferences)
             // The log every window shares, and which session's lines are this window's.
             .environmentObject(session.log.store)
@@ -632,5 +657,7 @@ extension View {
             .focusedSceneObject(session.ocrSnippet)
             .focusedSceneObject(session)
             .focusedSceneObject(session.connection)
+            .focusedSceneObject(session.windowState)
+            .focusedSceneObject(session.windowState.fullScreenControls)
     }
 }

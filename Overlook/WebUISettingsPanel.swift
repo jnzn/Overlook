@@ -13,6 +13,7 @@ struct WebUISettingsPanel: View {
     @EnvironmentObject var webRTCManager: WebRTCManager
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var connection: SessionConnection
+    @EnvironmentObject var fitThisMac: FitThisMacModel
 
     @Binding var isPresented: Bool
 
@@ -102,7 +103,8 @@ struct WebUISettingsPanel: View {
             model: model,
             webRTCManager: webRTCManager,
             inputManager: inputManager,
-            connection: connection
+            connection: connection,
+            fitThisMac: fitThisMac
         )
     }
 
@@ -195,6 +197,17 @@ struct WebUISettingsPanel: View {
         }
         .task(id: settingsLoadID) {
             await actions.load()
+        }
+        // The Fit this Mac sizes are measured again as the panel opens, and the picker follows
+        // the window's screen, the screens' changes and the mode.
+        .onAppear {
+            fitThisMac.recompute()
+        }
+        .onChange(of: fitThisMac.areas) { _, _ in
+            actions.resyncFitSelection()
+        }
+        .onChange(of: fitThisMac.mode) { _, _ in
+            actions.resyncFitSelection()
         }
     }
 

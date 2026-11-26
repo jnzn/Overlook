@@ -106,11 +106,12 @@ struct ConnectionLogToolbarButton: View {
 
     var body: some View {
         Button(action: action) {
-            // The padding is what makes room for the dot: an overlay adds nothing to layout, and
-            // both the toolbar item and the fullscreen HUD clip their content, so a badge hung
-            // past the trailing edge would be cut in half.
+            // The dot is an overlay inside the icon's size, so the button is the size of every
+            // other: the icon size is wider than the symbol, which leaves the dot room at the
+            // top-trailing corner. Both the toolbar item and the full-screen bar clip their
+            // content, so a dot hung past that corner would be cut in half.
             Image(systemName: "doc.text")
-                .padding(2)
+                .consoleControlIcon()
                 .overlay(alignment: .topTrailing) {
                     if unseenProblemCount > 0 {
                         Circle()

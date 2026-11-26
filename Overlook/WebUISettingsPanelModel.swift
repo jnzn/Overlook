@@ -65,6 +65,9 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var selectedEdidOption: String = "CUSTOMIZE"
     @Published var customEdidDraft: String = ""
     @Published var isProgrammaticEdidSelectionUpdate: Bool = false
+    /// The device's EDID when it is one of Overlook's own that fits neither Fit this Mac entry on
+    /// this screen in this mode: the picker shows it as a disabled "Fitted for another screen" row.
+    @Published var fittedElsewhere: FittedEDID?
 
     // Video quality.
     @Published var selectedVideoQualityPreset: Int = 1

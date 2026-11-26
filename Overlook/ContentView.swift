@@ -78,11 +78,19 @@ struct ContentView: View {
     /// keymaps, streamer state, section expansion, drafts) is owned here instead.
     @StateObject private var settingsPanelModel = WebUISettingsPanelModel()
 
-    @State private var windowRef: NSWindow?
+    /// Fit this Mac for this window: the sizes on the window's screen, for the EDID picker and
+    /// for drawing a fitted stream at exact scale.
+    @StateObject private var fitThisMac = FitThisMacModel()
 
-    @State private var isFullscreen: Bool = false
-    @State private var showFullscreenControls: Bool = false
-    @State private var fullscreenHoverTask: Task<Void, Never>?
+    /// "Fitted for another screen": offered once per connect when the device's EDID is one of
+    /// Overlook's sized for another Mac. The session's, so it is this window's alone.
+    @EnvironmentObject private var refitOffer: RefitOfferModel
+
+    /// This window, and whether it is in macOS full screen. The session's, handed the window by
+    /// `ConsoleWindowHook` as soon as the view is in it.
+    @EnvironmentObject private var windowState: ConsoleWindowState
+
+    private var isFullscreen: Bool { windowState.isFullScreen }
 
     /// Chosen in Settings › General; every console window follows it.
     @AppStorage(AppAppearance.key) private var appAppearance: String = AppAppearance.system.rawValue
@@ -148,119 +156,40 @@ struct ContentView: View {
     
     var body: some View {
         ZStack(alignment: .trailing) {
-            if isFullscreen {
-                VideoSurfaceView(
-                    isOCRModeEnabled: $session.isOCRModeEnabled,
-                    selectedText: $selectedText,
-                    isShowingOCRResult: $isShowingOCRResult,
-                    onReconnect: {
-                        guard let device = connection.connectedDevice else { return }
-                        Task { @MainActor in
-                            await webRTCManager.reconnect(to: device, reason: "Reconnect button")
-                        }
+            // One video view in and out of full screen, so it keeps its state; in full screen it
+            // fills the window, to the screen's edges below the notch. The toolbar comes down
+            // over it with the menu bar and takes none of its room.
+            VideoSurfaceView(
+                isOCRModeEnabled: $session.isOCRModeEnabled,
+                selectedText: $selectedText,
+                isShowingOCRResult: $isShowingOCRResult,
+                onReconnect: {
+                    guard let device = connection.connectedDevice else { return }
+                    Task { @MainActor in
+                        await webRTCManager.reconnect(to: device, reason: "Reconnect button")
                     }
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(!panels.isAnyOpen)
-            } else {
-                VideoSurfaceView(
-                    isOCRModeEnabled: $session.isOCRModeEnabled,
-                    selectedText: $selectedText,
-                    isShowingOCRResult: $isShowingOCRResult,
-                    onReconnect: {
-                        guard let device = connection.connectedDevice else { return }
-                        Task { @MainActor in
-                            await webRTCManager.reconnect(to: device, reason: "Reconnect button")
-                        }
-                    }
-                )
-                .allowsHitTesting(!panels.isAnyOpen)
-            }
-
-            if isFullscreen && !panels.isAnyOpen {
-                VStack(spacing: 0) {
-                    Color.clear
-                        .frame(height: 28)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            fullscreenHoverTask?.cancel()
-                            if hovering {
-                                fullscreenHoverTask = Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 350_000_000)
-                                    if isFullscreen {
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            showFullscreenControls = true
-                                        }
-                                    }
-                                }
-                            } else {
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    showFullscreenControls = false
-                                }
-                            }
-                        }
-
-                    if showFullscreenControls {
-                        HStack(spacing: 10) {
-                            Button(action: { togglePanel(.connections) }) {
-                                Image(systemName: "personalhotspot")
-                            }
-                            .help("Connections")
-
-                            Button(action: { fitWindowToGuest() }) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            }
-                            .disabled(webRTCManager.videoSize == nil)
-                            .help("Fit window to guest")
-
-                            Divider()
-                                .frame(height: 18)
-
-                            CaptureRegionToggle(isConnected: isConnected)
-
-                            ScreenshotButton()
-
-                            RecordingButton()
-
-                            RecordingModePicker()
-
-                            Divider()
-                                .frame(height: 18)
-
-                            OCRSelectionToggle(isConnected: isConnected)
-
-                            OCRSnippetButton()
-
-                            Divider()
-                                .frame(height: 18)
-
-                            ConnectionLogToolbarButton(action: { togglePanel(.log) })
-
-                            Button(action: { togglePanel(.settings) }) {
-                                Image(systemName: "gearshape")
-                            }
-                            .disabled(!isConnected)
-                            .help("Settings")
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(.top, 6)
-                        .padding(.leading, 12)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .transition(.opacity)
-                    }
-
-                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            )
+            .ignoresSafeArea(.all, edges: isFullscreen ? .all : [])
+            .allowsHitTesting(!panels.isAnyOpen)
+
+            // The controls bar, for the keyboard: ⌃⌥⌘B in full screen. The pointer's way is the
+            // toolbar, which comes down with the menu bar.
+            if isFullscreen && !panels.isAnyOpen {
+                FullScreenControls(
+                    model: windowState.fullScreenControls,
+                    isConnected: isConnected,
+                    onConnections: { togglePanel(.connections) },
+                    onLog: { togglePanel(.log) },
+                    onSettings: { togglePanel(.settings) }
+                )
+                .transition(.opacity)
             }
 
             // Capture feedback over the video: a flash per screenshot, a recording badge top-right
-            // (the toolbar is hidden in fullscreen, so this is the indicator there), and the
-            // saved/failed toast bottom-right. All sit under the panels and their dimming layer.
+            // (in full screen the toolbar is out of sight until the pointer pushes to the top, so
+            // this is the indicator there), and the saved/failed toast bottom-right. All sit under
+            // the panels and their dimming layer.
             ScreenshotFlash(trigger: captureManager.screenshotFlashCount)
 
             if captureManager.isRecording, let mode = captureManager.activeRecordingMode {
@@ -271,10 +200,19 @@ struct ContentView: View {
                     .transition(.opacity)
             }
 
-            // The session's own notice (the device is open in another window) stays until
-            // dismissed; a capture notice can come and go under it.
-            if session.sessionNotice != nil || captureManager.notice != nil {
+            // The session's own notice (the device is open in another window) and the refit
+            // offer stay until answered; a capture notice can come and go under them.
+            if refitOffer.offer != nil || session.sessionNotice != nil || captureManager.notice != nil {
                 VStack(alignment: .trailing, spacing: 8) {
+                    if let offer = refitOffer.offer {
+                        RefitOfferView(
+                            offer: offer,
+                            isRefitting: refitOffer.isRefitting,
+                            onRefit: { refit() },
+                            onNotNow: { refitOffer.notNow() }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     if let notice = session.sessionNotice {
                         CaptureNoticeView(
                             notice: notice,
@@ -393,6 +331,7 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: panels.openPanel)
         .animation(.easeInOut(duration: 0.2), value: captureManager.notice)
         .animation(.easeInOut(duration: 0.2), value: session.sessionNotice)
+        .animation(.easeInOut(duration: 0.2), value: refitOffer.offer)
         .animation(.easeInOut(duration: 0.2), value: captureManager.isRecording)
         .background(
             GeometryReader { proxy in
@@ -402,9 +341,12 @@ struct ContentView: View {
         .onPreferenceChange(PanelContainerWidthKey.self) { width in
             containerWidth = width
         }
+        .environmentObject(fitThisMac)
+        // The Fit this Mac sizes need the window; this hands it over as the view goes into it.
+        .background(FitThisMacWindowHook(model: fitThisMac))
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize))
         .background(WindowTitleTelemetryHost(titlePrefix: windowTitlePrefix, titleSuffix: windowTitleSuffix, isConnected: isConnected))
-        .background(WindowReferenceSetter(window: $windowRef))
+        .background(ConsoleWindowHook(state: windowState))
         .preferredColorScheme(preferredColorScheme)
         .onAppear {
             applyAppAppearance()
@@ -416,6 +358,9 @@ struct ContentView: View {
                 didAutoOpenConnections = true
                 panels.show(.connections)
             }
+
+            // The menu-bar agent can connect a session before its window appears.
+            checkRefitOffer()
         }
         .onChange(of: panels.openPanel) { _, _ in
             updateInputCaptureForUIOverlays()
@@ -435,22 +380,6 @@ struct ContentView: View {
                 captureManager.cancelRegionSelection()
             }
         }
-        .onChange(of: windowRef) { _, newValue in
-            isFullscreen = newValue?.styleMask.contains(.fullScreen) ?? false
-            showFullscreenControls = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
-            guard let window = note.object as? NSWindow else { return }
-            guard windowRef === window else { return }
-            isFullscreen = true
-            showFullscreenControls = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-            guard let window = note.object as? NSWindow else { return }
-            guard windowRef === window else { return }
-            isFullscreen = false
-            showFullscreenControls = false
-        }
         .onReceive(connection.$glkvmClient) { client in
             inputManager.setGLKVMClient(client)
         }
@@ -461,8 +390,20 @@ struct ContentView: View {
                     isConnected = true
                 } else {
                     isConnected = false
+                    refitOffer.connectionEnded()
                 }
             }
+        }
+        // The refit offer is looked at once per connect, as soon as both the connect and this
+        // window's screen are known.
+        .onChange(of: session.connectCount) { _, _ in
+            checkRefitOffer()
+        }
+        .onChange(of: fitThisMac.areas) { _, _ in
+            checkRefitOffer()
+        }
+        .onChange(of: settingsPanelModel.currentEdid) { _, hex in
+            refitOffer.deviceEdidChanged(to: hex, fitThisMac: fitThisMac)
         }
         .onReceive(session.copyModeRequests) { _ in
             Task { @MainActor in
@@ -590,68 +531,71 @@ struct ContentView: View {
         // capture pills (buttons, mode pop-up, elapsed time) then sit closer to each other than
         // to the neighbours. OCR (OCR selection, then Copy Text from Area) is in the middle: it
         // records nothing, so it does not belong with capture, and it acts on the video rather
-        // than the app, so it does not belong with tools.
+        // than the app, so it does not belong with tools. The toolbar stays in full screen, hidden
+        // with the menu bar until the pointer pushes to the top (`FullScreenPresentation`).
         .toolbar {
-            if isFullscreen == false {
-                ToolbarItemGroup(placement: .automatic) {
-                    Button(action: { togglePanel(.connections) }) {
-                        Image(systemName: "personalhotspot")
-                    }
-                    .help("Connections")
-
-                    Button(action: { fitWindowToGuest() }) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .disabled(webRTCManager.videoSize == nil)
-                    .help("Fit window to guest")
+            ToolbarItemGroup(placement: .automatic) {
+                Button(action: { togglePanel(.connections) }) {
+                    Image(systemName: "personalhotspot")
+                        .consoleControlIcon()
                 }
+                .help("Connections")
 
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed)
+                Button(action: { fitWindowToGuest() }) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .consoleControlIcon()
                 }
+                // In full screen the screen sets the window's size.
+                .disabled(webRTCManager.videoSize == nil || isFullscreen)
+                .help("Fit window to guest")
+            }
 
-                // Region first: it frames what the next two capture; the mode pop-up belongs to
-                // the record button, so it stays next to it.
-                ToolbarItemGroup(placement: .automatic) {
-                    CaptureRegionToggle(isConnected: isConnected)
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed)
+            }
 
-                    ScreenshotButton()
+            // Region first: it frames what the next two capture; the mode pop-up belongs to
+            // the record button, so it stays next to it.
+            ToolbarItemGroup(placement: .automatic) {
+                CaptureRegionToggle(isConnected: isConnected)
 
-                    RecordingButton()
+                ScreenshotButton()
 
-                    RecordingModePicker()
+                RecordingButton()
 
-                    if captureManager.isRecording {
-                        RecordingElapsedLabel(clock: captureManager.clock)
-                    }
+                RecordingModePicker()
+
+                if captureManager.isRecording {
+                    RecordingElapsedLabel(clock: captureManager.clock)
                 }
+            }
 
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed)
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed)
+            }
+
+            // OCR gets an island of its own: OCR selection, then Copy Text from Area. It belongs
+            // to neither neighbour: it records nothing, and it acts on the video rather than on
+            // the app.
+            ToolbarItemGroup(placement: .automatic) {
+                OCRSelectionToggle(isConnected: isConnected)
+
+                OCRSnippetButton()
+            }
+
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed)
+            }
+
+            ToolbarItemGroup(placement: .automatic) {
+                ConnectionLogToolbarButton(action: { togglePanel(.log) })
+
+                Button(action: { togglePanel(.settings) }) {
+                    Image(systemName: "gearshape")
+                        .consoleControlIcon()
                 }
-
-                // OCR gets an island of its own: OCR selection, then Copy Text from Area. It belongs
-                // to neither neighbour: it records nothing, and it acts on the video rather than on
-                // the app.
-                ToolbarItemGroup(placement: .automatic) {
-                    OCRSelectionToggle(isConnected: isConnected)
-
-                    OCRSnippetButton()
-                }
-
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed)
-                }
-
-                ToolbarItemGroup(placement: .automatic) {
-                    ConnectionLogToolbarButton(action: { togglePanel(.log) })
-
-                    Button(action: { togglePanel(.settings) }) {
-                        Image(systemName: "gearshape")
-                    }
-                    .disabled(!isConnected)
-                    .help("Settings")
-                }
+                .disabled(!isConnected)
+                .help("Settings")
             }
         }
     }
@@ -740,6 +684,45 @@ struct ContentView: View {
         }
     }
     
+    /// The settings panel's behaviour, for the refit offer, which applies its EDID the way the
+    /// panel's EDID menu does.
+    private var settingsActions: WebUISettingsActions {
+        WebUISettingsActions(
+            model: settingsPanelModel,
+            webRTCManager: webRTCManager,
+            inputManager: inputManager,
+            connection: connection,
+            fitThisMac: fitThisMac
+        )
+    }
+
+    /// Reads the device's EDID for the refit offer after a connect not yet looked at.
+    private func checkRefitOffer() {
+        let connect = session.connectCount
+        guard connect > refitOffer.checkedConnect,
+              let device = connection.connectedDevice,
+              let client = connection.glkvmClient else { return }
+        let model = refitOffer
+        let fitThisMac = fitThisMac
+        Task { @MainActor in
+            await model.check(connect: connect, device: device, client: client, fitThisMac: fitThisMac)
+        }
+    }
+
+    /// Refit for this Mac. The EDID menu shows the result; when the device refused it, the
+    /// settings panel opens on the error, which is where the menu's errors are shown.
+    private func refit() {
+        let actions = settingsActions
+        Task { @MainActor in
+            let applied = await refitOffer.refit(with: actions)
+            if !applied {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    panels.show(.settings)
+                }
+            }
+        }
+    }
+
     /// Only one panel can be open at a time — `PanelPresentation` holds a single optional, so
     /// that is a property of the state rather than something each button has to arrange.
     @MainActor
@@ -749,34 +732,10 @@ struct ContentView: View {
         }
     }
 
+    /// Fit window to guest: this window, never whichever happens to be key.
     @MainActor
     private func fitWindowToGuest() {
-        guard let videoSize = webRTCManager.videoSize,
-              videoSize.width > 0,
-              videoSize.height > 0 else { return }
-        guard let window = windowRef ?? NSApp.keyWindow else { return }
-
-        let currentFrame = window.frame
-        let currentLayout = window.contentLayoutRect
-
-        let deltaW = currentFrame.size.width - currentLayout.size.width
-        let deltaH = currentFrame.size.height - currentLayout.size.height
-
-        var desiredLayoutW = CGFloat(videoSize.width)
-        var desiredLayoutH = CGFloat(videoSize.height)
-
-        if let screen = window.screen ?? NSScreen.main {
-            let maxLayoutW = max(100, screen.visibleFrame.size.width - deltaW)
-            let maxLayoutH = max(100, screen.visibleFrame.size.height - deltaH)
-            let scale = min(1.0, maxLayoutW / desiredLayoutW, maxLayoutH / desiredLayoutH)
-            desiredLayoutW = floor(desiredLayoutW * scale)
-            desiredLayoutH = floor(desiredLayoutH * scale)
-        }
-
-        var newFrame = currentFrame
-        newFrame.size = NSSize(width: desiredLayoutW + deltaW, height: desiredLayoutH + deltaH)
-        newFrame.origin.y += currentFrame.size.height - newFrame.size.height
-        window.setFrame(newFrame, display: true, animate: true)
+        windowState.fitToGuest(videoSize: webRTCManager.videoSize)
     }
 
     /// Pauses input to the target while a panel or a drag overlay covers the video; the rules are
@@ -807,50 +766,35 @@ private struct CertificateChangePrompt: Identifiable {
     }
 }
 
-private struct WindowReferenceSetter: NSViewRepresentable {
-    @Binding var window: NSWindow?
-
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let w = nsView.window else { return }
-        if window !== w {
-            DispatchQueue.main.async {
-                window = w
-            }
-        }
-    }
-}
-
-private struct WindowAspectRatioSetter: NSViewRepresentable {
+struct WindowAspectRatioSetter: NSViewRepresentable {
     let videoSize: CGSize?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
+    /// The window is configured, and the coordinator joins its delegate, as soon as the view is
+    /// in it (`viewDidMoveToWindow`). This used to wait for an `updateNSView` that found the
+    /// window, which only came once a video size arrived; until then the full-screen chrome swap
+    /// had no one to do it.
+    func makeNSView(context: Context) -> WindowHookView {
+        let view = WindowHookView(frame: .zero)
+        let coordinator = context.coordinator
+        view.onWindow = { window in
+            guard let window else { return }
+            Task { @MainActor in
+                coordinator.configure(window)
+            }
+        }
+        return view
     }
 
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: WindowHookView, coordinator: Coordinator) {
         coordinator.detach()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let window = nsView.window else { return }
-
-        if context.coordinator.didConfigureWindow == false {
-            context.coordinator.didConfigureWindow = true
-            let coordinator = context.coordinator
-            Task { @MainActor in
-                window.titlebarAppearsTransparent = false
-                window.styleMask.remove(.fullSizeContentView)
-                coordinator.attach(to: window)
-            }
-        }
+    func updateNSView(_ nsView: WindowHookView, context: Context) {
+        guard let window = nsView.window ?? context.coordinator.window else { return }
 
         guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
             if context.coordinator.lastAspect != nil {
@@ -893,37 +837,34 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
         }
     }
 
-    /// Keeps resizes to the video's aspect ratio and swaps the chrome in and out of fullscreen,
-    /// through the window's `WindowDelegateInterposer`, which `ConsoleWindowAttachment` registers
-    /// with too.
+    /// Keeps resizes to the video's aspect ratio, and asks for the full-screen presentation
+    /// (`FullScreenPresentation`), through the window's `WindowDelegateInterposer`, which
+    /// `ConsoleWindowAttachment` registers with too.
     @MainActor
     final class Coordinator: NSObject {
         var lastAspect: NSSize?
         var didInitialResizeForAspect: Bool = false
-        var didConfigureWindow: Bool = false
 
         weak var window: NSWindow?
         var videoAspect: Double?
 
-        private var storedWindowedTitlebarAppearsTransparent: Bool?
-        private var storedWindowedStyleMaskHadFullSizeContentView: Bool?
-        private var storedWindowedTitleVisibility: NSWindow.TitleVisibility?
-        private var storedWindowedToolbarIsVisible: Bool?
+        /// A plain title bar with the toolbar under it, and the delegate calls. The chrome is the
+        /// same in full screen: the toolbar stays, and hides with the menu bar there. A window
+        /// already in full screen (restored that way) gets the plain chrome when it leaves.
+        func configure(_ window: NSWindow) {
+            guard self.window !== window else { return }
+            if !window.styleMask.contains(.fullScreen) {
+                applyWindowedChrome(window: window)
+            }
+            attach(to: window)
+        }
 
         func attach(to window: NSWindow) {
             if self.window === window {
                 return
             }
-
             self.window = window
             WindowDelegateInterposer.install(on: window).register(self)
-
-            if storedWindowedTitlebarAppearsTransparent == nil {
-                storedWindowedTitlebarAppearsTransparent = window.titlebarAppearsTransparent
-                storedWindowedStyleMaskHadFullSizeContentView = window.styleMask.contains(.fullSizeContentView)
-                storedWindowedTitleVisibility = window.titleVisibility
-                storedWindowedToolbarIsVisible = window.toolbar?.isVisible
-            }
         }
 
         /// The view has gone from the window; the delegate calls stop with it.
@@ -932,36 +873,10 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
             WindowDelegateInterposer.installed(on: window)?.unregister(self)
         }
 
-        private func applyFullscreenChrome(window: NSWindow) {
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.styleMask.insert(.fullSizeContentView)
-            window.toolbar?.isVisible = false
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .none
-            }
-        }
-
-        private func restoreWindowedChrome(window: NSWindow) {
-            if let stored = storedWindowedTitlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = stored
-            }
-            if let hadFullSize = storedWindowedStyleMaskHadFullSizeContentView {
-                if hadFullSize {
-                    window.styleMask.insert(.fullSizeContentView)
-                } else {
-                    window.styleMask.remove(.fullSizeContentView)
-                }
-            }
-            if let stored = storedWindowedTitleVisibility {
-                window.titleVisibility = stored
-            }
-            if let stored = storedWindowedToolbarIsVisible {
-                window.toolbar?.isVisible = stored
-            }
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .automatic
-            }
+        /// An opaque title bar, with the content below it rather than under it.
+        func applyWindowedChrome(window: NSWindow) {
+            window.titlebarAppearsTransparent = false
+            window.styleMask.remove(.fullSizeContentView)
         }
 
         private func adjustFrameToVideoAspect(window: NSWindow) {
@@ -1016,12 +931,13 @@ extension WindowAspectRatioSetter.Coordinator: WindowDelegateParticipant {
         return constrained
     }
 
-    func windowDidEnterFullScreen(for window: NSWindow) {
-        applyFullscreenChrome(window: window)
+    /// The toolbar stays in full screen and hides with the menu bar.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions {
+        FullScreenPresentation.options(proposed: proposed)
     }
 
     func windowDidExitFullScreen(for window: NSWindow) {
-        restoreWindowedChrome(window: window)
+        applyWindowedChrome(window: window)
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1054,13 +970,44 @@ private struct WindowTitleTelemetryHost: View {
 private struct WindowTitleSetter: NSViewRepresentable {
     let title: String
 
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let window = nsView.window else { return }
+    /// The first title is set as the view goes into the window, not on a later pass that may not
+    /// come until the title changes.
+    func makeNSView(context: Context) -> WindowHookView {
+        let view = WindowHookView(frame: .zero)
+        let coordinator = context.coordinator
+        coordinator.title = title
+        view.onWindow = { window in
+            guard let window else { return }
+            DispatchQueue.main.async {
+                coordinator.window = window
+                coordinator.apply()
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowHookView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.title = title
+        if let window = nsView.window {
+            coordinator.window = window
+        }
         DispatchQueue.main.async {
+            coordinator.apply()
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var title = ""
+        weak var window: NSWindow?
+
+        func apply() {
+            guard let window else { return }
             if window.title != title {
                 window.title = title
             }

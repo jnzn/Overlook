@@ -31,6 +31,8 @@ struct OverlookApp: App {
 
             PanelCommands()
 
+            FullScreenControlsCommands()
+
             CaptureCommands()
 
             RemoteClipboardCommands()
