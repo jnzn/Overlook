@@ -292,6 +292,10 @@ class InputManager: ObservableObject {
     /// The session's handle on the connection log; every line from here names its device.
     let log: SessionLog
 
+    /// Boot-key tapping for this session (Keyboard › Tap Boot Key, and the No Signal overlay). Its
+    /// presses and releases go out through `sendKeyEvent`, in order with everything else.
+    let bootKeys: BootKeyTapper
+
     /// `defaults` is for tests, which pass a scratch suite; the app takes `AppEnvironment.defaults`,
     /// whose settings objects are the shared ones (`InputPreferences.shared`). A test that wants
     /// two input managers on one settings object passes `inputPreferences`. `log` is the
@@ -306,6 +310,10 @@ class InputManager: ObservableObject {
         self.inputPreferences = inputPreferences ?? .forDefaults(defaults)
         self.connectionPreferences = connectionPreferences ?? .forDefaults(defaults)
         self.log = log ?? SessionLog(destination: .shared)
+        bootKeys = BootKeyTapper(preferences: BootKeyPreferences(defaults: defaults), log: self.log)
+        bootKeys.send = { [weak self] key, isDown in
+            self?.sendBootKey(key, isDown: isDown)
+        }
     }
     
     func setup(with webRTCManager: WebRTCManager) {
@@ -347,6 +355,9 @@ class InputManager: ObservableObject {
         // same client must not reset what the first set up — above all the mouse mode the device
         // has since reported over the socket.
         if let client, client === glkvmClient { return }
+        // Tapping belongs to the device it was started on; its release goes out on that device's
+        // socket before the socket is let go of.
+        bootKeys.stop(.disconnected)
         // A paste belongs to the device it was started on. It must not go on typing after a
         // disconnect, or into a target this window no longer shows.
         remotePaste.cancelAll()
@@ -668,6 +679,7 @@ class InputManager: ObservableObject {
     /// frame it does not take times out (see `WebSocketClient.Timing`) and closes it, and
     /// everything queued behind fails at once.
     func shutdown() async {
+        bootKeys.stop(.disconnected)
         remotePaste.cancelAll()
         cancelDisplayWake()
         stopFullInputCapture()  // unlocks the pointer, which queues releases for held buttons
@@ -910,6 +922,9 @@ class InputManager: ObservableObject {
                    let ws = glkvmWebSocketClient,
                    let metaKey = glkvmKeyForMacKeyCode(pending),
                    let keyName = glkvmKeyForMacKeyCode(keyCode) {
+                    if !event.isARepeat {
+                        bootKeys.operatorPressedKey()
+                    }
                     activeCommandKeyCode = pending
                     pendingCommandKeyCode = nil
                     commandKeySentToRemote = true
@@ -924,6 +939,11 @@ class InputManager: ObservableObject {
                 }
 
                 flushPendingCommandKeyIfNeeded(timestamp: event.timestamp, modifiers: modifiers)
+            }
+
+            if isKeyDown, !event.isARepeat {
+                // A key of the operator's own ends boot-key tapping, which releases its key first.
+                bootKeys.operatorPressedKey()
             }
 
             let keyEvent = KeyEvent(
@@ -1238,6 +1258,16 @@ class InputManager: ObservableObject {
         }
     }
     
+    /// One press or release of a boot key, from `bootKeys`.
+    private func sendBootKey(_ key: BootKey, isDown: Bool) {
+        sendKeyEvent(KeyEvent(
+            keyCode: key.macKeyCode,
+            isKeyDown: isDown,
+            modifiers: [],
+            timestamp: CACurrentMediaTime()
+        ))
+    }
+
     private func sendKeyEvent(_ event: KeyEvent) {
         sentInputObserver?(.key(event.keyCode, isDown: event.isKeyDown))
         if transportMode == .glkvmWebSocket,

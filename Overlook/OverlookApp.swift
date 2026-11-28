@@ -35,6 +35,8 @@ struct OverlookApp: App {
 
             CaptureCommands()
 
+            KeyboardCommands()
+
             RemoteClipboardCommands()
         }
 

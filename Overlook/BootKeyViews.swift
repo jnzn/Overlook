@@ -1,0 +1,111 @@
+import SwiftUI
+
+// MARK: - The No Signal overlay's button
+
+/// "Tap Del" with an arrow, like the Connections panel's Connect: the button starts tapping the
+/// chosen key (and reads "Stop tapping Del" while it runs, stopping it when clicked); the arrow
+/// lists the keys, and picking one only chooses it.
+struct BootKeySplitButton: View {
+    @ObservedObject var tapper: BootKeyTapper
+
+    var body: some View {
+        Menu {
+            Section("Boot Key") {
+                ForEach(BootKey.allCases) { key in
+                    Toggle(isOn: Binding(
+                        get: { tapper.selectedKey == key },
+                        set: { _ in tapper.select(key) }
+                    )) {
+                        Text(key.title)
+                    }
+                }
+            }
+        } label: {
+            Text(tapper.buttonTitle)
+                .lineLimit(1)
+        } primaryAction: {
+            if tapper.isTapping {
+                tapper.stop(.operatorStopped)
+            } else {
+                tapper.start()
+            }
+        }
+        .fixedSize()
+        // A new identity whenever the label or the check mark moves: AppKit keeps the menu and
+        // title it built first otherwise.
+        .id("\(tapper.selectedKey.rawValue)-\(tapper.tappingKey?.rawValue ?? "idle")")
+    }
+}
+
+// MARK: - The countdown strip
+
+/// While boot-key tapping runs: a small flat strip at the bottom left of the video with the key,
+/// the seconds left and a Stop link. Nothing while idle.
+struct BootKeyTappingStrip: View {
+    @ObservedObject var tapper: BootKeyTapper
+
+    var body: some View {
+        if let key = tapper.tappingKey {
+            HStack(spacing: 6) {
+                Image(systemName: "keyboard")
+                Text(BootKeyTapper.stripText(key: key, secondsLeft: tapper.secondsLeft))
+                    .monospacedDigit()
+                Button {
+                    tapper.stop(.operatorStopped)
+                } label: {
+                    Text("Stop")
+                        .fontWeight(.semibold)
+                        .underline()
+                }
+                .buttonStyle(.plain)
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(Color.black.opacity(0.85))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+// MARK: - Keyboard menu (menu bar of the app)
+
+/// The Keyboard menu: Tap Boot Key lists the keys, with a check mark on the one remembered for the
+/// key window's device; choosing one chooses it and starts tapping. Stop Tapping ends a run. Both
+/// act on the key window's session and are greyed out unless it is connected. No key equivalents:
+/// every chord kept here is one the target loses.
+struct KeyboardCommands: Commands {
+    @FocusedObject private var bootKeys: BootKeyTapper?
+    @FocusedObject private var connection: SessionConnection?
+
+    private var isConnected: Bool { Self.isAvailable(hasSession: bootKeys != nil, connectedDevice: connection?.connectedDevice) }
+
+    var body: some Commands {
+        CommandMenu("Keyboard") {
+            Menu("Tap Boot Key") {
+                ForEach(BootKey.allCases) { key in
+                    Toggle(isOn: Binding(
+                        get: { bootKeys?.selectedKey == key },
+                        set: { _ in bootKeys?.start(key) }
+                    )) {
+                        Text(key.title)
+                    }
+                }
+            }
+            .disabled(!isConnected)
+
+            Button("Stop Tapping") {
+                bootKeys?.stop(.operatorStopped)
+            }
+            .disabled(!isConnected || bootKeys?.isTapping != true)
+        }
+    }
+
+    /// Whether the menu's items are enabled: the key window has a session, and it is connected.
+    static func isAvailable(hasSession: Bool, connectedDevice: KVMDevice?) -> Bool {
+        hasSession && connectedDevice != nil
+    }
+}

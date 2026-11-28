@@ -153,6 +153,15 @@ final class ConsoleSession: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // The boot key the overlay and the Keyboard menu tap is the one remembered for the
+        // connected device.
+        let bootKeys = inputManager.bootKeys
+        connection.$connectedDevice
+            .sink { [weak bootKeys] device in
+                bootKeys?.setDevice(id: device?.id, isSaved: device?.isSaved ?? false)
+            }
+            .store(in: &cancellables)
+
         // The chords keyboard capture keeps for the app act on this session. They used to be
         // posted app-wide, which every window would have answered.
         inputManager.onLocalShortcut = { [weak self] shortcut in
@@ -646,6 +655,7 @@ extension View {
             // re-evaluate when it ticks.
             .environmentObject(session.webRTCManager.telemetry)
             .environmentObject(session.inputManager)
+            .environmentObject(session.inputManager.bootKeys)
             .environmentObject(session.ocrManager)
             .environmentObject(session.captureManager)
             .environmentObject(session.ocrSnippet)
@@ -663,6 +673,7 @@ extension View {
             .focusedSceneObject(session.ocrSnippet)
             .focusedSceneObject(session)
             .focusedSceneObject(session.connection)
+            .focusedSceneObject(session.inputManager.bootKeys)
             .focusedSceneObject(session.windowState)
             .focusedSceneObject(session.windowState.fullScreenControls)
     }

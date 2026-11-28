@@ -15,6 +15,7 @@ struct VideoSurfaceView: View {
     @EnvironmentObject var captureManager: CaptureManager
     @EnvironmentObject var ocrSnippet: OCRSnippet
     @EnvironmentObject var fitThisMac: FitThisMacModel
+    @EnvironmentObject var bootKeys: BootKeyTapper
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
@@ -252,6 +253,8 @@ struct VideoSurfaceView: View {
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
+                                .frame(maxWidth: 360)
+                                .fixedSize(horizontal: false, vertical: true)
                         } else if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
                             Text(reason)
                                 .font(.subheadline)
@@ -264,11 +267,20 @@ struct VideoSurfaceView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        Button("Reconnect") {
-                            onReconnect()
+                        // One line each: the card grows to fit the buttons rather than wrap them.
+                        HStack(spacing: 8) {
+                            if isNoSignal {
+                                BootKeySplitButton(tapper: bootKeys)
+                            }
+
+                            Button("Reconnect") {
+                                onReconnect()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(webRTCManager.isConnecting)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(webRTCManager.isConnecting)
+                        .lineLimit(1)
+                        .fixedSize()
                     }
                     .padding(14)
                     .background(.ultraThinMaterial)
@@ -276,6 +288,12 @@ struct VideoSurfaceView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding()
                 }
+
+                // Boot-key tapping's countdown: up whether or not the overlay is, since the
+                // firmware wants the key once the picture is back, and in full screen too.
+                BootKeyTappingStrip(tapper: bootKeys)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
             // While the pointer is locked the lock monitor swallows mouse-moved events, so the
             // move path above never runs; a window resize or a guest resolution change during a
