@@ -1847,28 +1847,60 @@ class InputManager: ObservableObject {
     }
 
     /// `streamer` event: partial — only the keys that changed are present. `streamer` carries the
-    /// capture pipeline's own state (ustreamer's `/state`); its `source` is the HDMI input.
+    /// capture pipeline's own state (ustreamer's `/state`); its `source` is the HDMI input. A key
+    /// the event leaves out keeps the value it had; only `streamer: null` (the pipeline is not
+    /// running) clears them. Online/offline and resolution changes are logged once each, and the
+    /// source's state goes to the stream, which keeps a session whose target has no signal.
     private func applyDeviceStreamerState(_ state: JSONValue?) {
-        guard let state, let streamer = state["streamer"] else { return }
-        telemetry?.update { snapshot in
-            guard let source = streamer["source"] else {
-                // `streamer: null` — the capture pipeline is not running, so nothing is known.
+        guard let state, let streamer = state["streamer"], let telemetry else { return }
+        let before = telemetry.snapshot
+        telemetry.update { snapshot in
+            if streamer.isNull {
                 snapshot.hdmiOnline = nil
                 snapshot.hdmiResolution = nil
                 snapshot.hdmiCapturedFps = nil
                 snapshot.hdmiDesiredFps = nil
                 return
             }
-            snapshot.hdmiOnline = source["online"]?.boolValue
-            if let width = source["resolution"]?["width"]?.intValue,
-               let height = source["resolution"]?["height"]?.intValue,
-               width > 0, height > 0 {
-                snapshot.hdmiResolution = "\(width)x\(height)"
-            } else {
-                snapshot.hdmiResolution = nil
+            guard let source = streamer["source"], !source.isNull else { return }
+            if let online = source["online"]?.boolValue {
+                snapshot.hdmiOnline = online
             }
-            snapshot.hdmiCapturedFps = source["captured_fps"]?.intValue
-            snapshot.hdmiDesiredFps = source["desired_fps"]?.intValue
+            if let resolution = source["resolution"] {
+                snapshot.hdmiResolution = TargetSourceState.resolution(resolution)
+            }
+            if let capturedFps = source["captured_fps"] {
+                snapshot.hdmiCapturedFps = capturedFps.intValue
+            }
+            if let desiredFps = source["desired_fps"] {
+                snapshot.hdmiDesiredFps = desiredFps.intValue
+            }
+        }
+        let after = telemetry.snapshot
+        logHDMIChange(from: before, to: after)
+        if after.hdmiOnline != before.hdmiOnline, let online = after.hdmiOnline {
+            webRTCManager?.noteTargetSourceReport(online: online, origin: "pushed", resolution: after.hdmiResolution)
+        }
+    }
+
+    /// One line per change of the HDMI input's state; a push that repeats what is known logs
+    /// nothing.
+    private func logHDMIChange(from before: StreamTelemetry, to after: StreamTelemetry) {
+        let resolution = after.hdmiResolution.map { " at \($0)" } ?? ""
+        if after.hdmiOnline != before.hdmiOnline {
+            switch after.hdmiOnline {
+            case true?:
+                self.log.notice(.device, "Target HDMI signal online\(resolution)")
+            case false?:
+                self.log.warning(.device, "Target HDMI signal lost (source offline)")
+            case nil:
+                self.log.info(.device, "Target HDMI state unknown: the KVM's capture pipeline stopped")
+            }
+            return
+        }
+        if after.hdmiOnline == true,
+           let old = before.hdmiResolution, let new = after.hdmiResolution, old != new {
+            self.log.notice(.device, "Target HDMI resolution changed: \(old) → \(new)")
         }
     }
 

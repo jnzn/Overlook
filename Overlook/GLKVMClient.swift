@@ -256,6 +256,9 @@ struct GLKVMStreamerState: Decodable, Hashable {
     let features: Features?
     let limits: Limits?
     let params: Params?
+    /// The capture pipeline's own state (ustreamer's `/state`); its `source` is the HDMI input.
+    /// Null while the pipeline is not running. Kept as JSON: only `source` is read (`source`).
+    let streamer: JSONValue?
 }
 
 struct GLKVMMSDPartitionDevice: Decodable, Hashable {

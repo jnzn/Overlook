@@ -132,6 +132,12 @@ final class ConsoleSession: ObservableObject {
         webRTCManager.readVideoMode = { [weak connection] in
             await connection?.glkvmClient?.readVideoMode()
         }
+        // A stall asks the device whether the target's HDMI output is off before reconnecting,
+        // and polls it while it is (`TargetSignalWatch`).
+        webRTCManager.readTargetSource = { [weak connection] in
+            guard let client = connection?.glkvmClient else { throw TargetSourceReadError.noClient }
+            return try await client.getStreamerState().source
+        }
 
         // Straight off the connection, not mirrored from `ContentView`: the menu-bar agent can
         // connect a session before its window has appeared, and a view-scoped mirror would leave

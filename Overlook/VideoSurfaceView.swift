@@ -59,6 +59,10 @@ struct VideoSurfaceView: View {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
+    /// The overlay while the target has no signal (`WebRTCManager.isTargetSignalLost`).
+    static let noSignalTitle = "No Signal from Target"
+    static let noSignalDetail = "The KVM is connected. Waiting for the target's video — it may be rebooting or asleep."
+
     var body: some View {
         GeometryReader { geometry in
             let placement = currentPlacement(viewSize: geometry.size)
@@ -228,16 +232,27 @@ struct VideoSurfaceView: View {
                         )
                 }
 
-                if webRTCManager.isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) {
+                if webRTCManager.isConnecting || webRTCManager.isStreamStalled || webRTCManager.isTargetSignalLost
+                    || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) {
+                    // The target's HDMI output is off (rebooting, asleep): the session is kept,
+                    // so this says so rather than "Connection Lost".
+                    let isNoSignal = webRTCManager.isTargetSignalLost && !webRTCManager.isConnecting
                     VStack(spacing: 10) {
                         Text(webRTCManager.isConnecting
                              ? "Connecting…"
-                             : webRTCManager.lastDisconnectReason == NativeWebRTCVideoModeError.message
-                                ? "Video Mode Not Supported"
-                                : "Connection Lost")
+                             : isNoSignal
+                                ? Self.noSignalTitle
+                                : webRTCManager.lastDisconnectReason == NativeWebRTCVideoModeError.message
+                                    ? "Video Mode Not Supported"
+                                    : "Connection Lost")
                             .font(.headline)
 
-                        if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
+                        if isNoSignal {
+                            Text(Self.noSignalDetail)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                        } else if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
                             Text(reason)
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
