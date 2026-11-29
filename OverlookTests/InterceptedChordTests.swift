@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import Overlook
 
-/// Which ⌘ chords keyboard capture keeps for Overlook: ⇧⌘C, ⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B and ⌘Q. Each
+/// Which ⌘ chords keyboard capture keeps for Overlook: ⇧⌘C, ⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⇧⌘M and ⌘Q. Each
 /// needs exactly its own modifiers: with ⌥ or ⌃ held too (when they are not the chord's own), or
 /// ⇧ added to ⌘Q or ⌃⌥⌘B or missing from a ⇧⌘ chord, the keystroke is the target's. Plain ⌘C and
 /// ⌘V are the target's. Caps Lock and Fn never count.
@@ -12,7 +12,7 @@ import Testing
 struct InterceptedChordTests {
     typealias Chord = InputManager.InterceptedChord
 
-    /// Every chord, with its key: ⇧⌘C, ⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⌘Q.
+    /// Every chord, with its key: ⇧⌘C, ⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⇧⌘M, ⌘Q.
     static let chords: [Chord] = Chord.allCases
 
     /// The suite types on a U.S. layout, whatever the Mac is using; `KeyboardLayoutChordTests`
@@ -40,8 +40,8 @@ struct InterceptedChordTests {
                 + (modifiers.contains(.shift) ? "⇧" : "") + (modifiers.contains(.command) ? "⌘" : "")
         }
         let table = Self.chords.map { "\(written($0.modifiers))\($0.keyCode)" }
-        #expect(table == ["⇧⌘8", "⇧⌘9", "⇧⌘1", "⇧⌘15", "⇧⌘17", "⌃⌥⌘11", "⌘12"])
-        #expect(Self.chords.map(\.keysText) == ["⇧⌘C", "⇧⌘V", "⇧⌘S", "⇧⌘R", "⇧⌘T", "⌃⌥⌘B", "⌘Q"])
+        #expect(table == ["⇧⌘8", "⇧⌘9", "⇧⌘1", "⇧⌘15", "⇧⌘17", "⌃⌥⌘11", "⇧⌘46", "⌘12"])
+        #expect(Self.chords.map(\.keysText) == ["⇧⌘C", "⇧⌘V", "⇧⌘S", "⇧⌘R", "⇧⌘T", "⌃⌥⌘B", "⇧⌘M", "⌘Q"])
     }
 
     @Test(arguments: Chord.allCases)

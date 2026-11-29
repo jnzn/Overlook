@@ -174,6 +174,7 @@ final class BootKeyTapper: ObservableObject {
         case operatorKey
         case disconnected
         case restarted
+        case viewOnly
 
         var logText: String {
             switch self {
@@ -182,6 +183,7 @@ final class BootKeyTapper: ObservableObject {
             case .operatorKey: return "the operator pressed a key"
             case .disconnected: return "the session disconnected"
             case .restarted: return "started again"
+            case .viewOnly: return "the window became view only"
             }
         }
     }
@@ -194,6 +196,10 @@ final class BootKeyTapper: ObservableObject {
     @Published private(set) var secondsLeft = 0
 
     var isTapping: Bool { tappingKey != nil }
+
+    /// False while the session's window is view only: nothing may be tapped on the target then,
+    /// so `start` does nothing. The input manager keeps it in step (`InputManager.setViewOnly`).
+    @Published var isStartAllowed = true
 
     /// Sends one press (true) or release (false) of the key over the session's HID path. The
     /// input manager points it at its own key path.
@@ -242,6 +248,7 @@ final class BootKeyTapper: ObservableObject {
         if let key {
             select(key)
         }
+        guard isStartAllowed else { return }
         if isTapping {
             stop(.restarted)
         }

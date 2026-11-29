@@ -279,6 +279,16 @@ In full screen the video fills the screen below the notch, and the controls are 
 - **With the pointer: push it to the top of the screen.** The menu bar, the title bar and the toolbar slide down together, over the video, as in Safari, Xcode or Finder. They stay while the pointer is on them, so the toolbar's buttons can be clicked, and slide away when it leaves. The toolbar takes no room from the video. (In relative mode, release a captured pointer with `⌃⌥` first.)
 - **With the keyboard: press `⌃⌥⌘B`**, or choose **View › Show Full-Screen Controls**. A bar with the same controls (Connections, capture, OCR, the log and Settings) appears at the top of the screen, centered, just below the notch. Moving the pointer does not bring it up or take it away. It stays until you press `⌃⌥⌘B` again, press **Esc**, click anywhere off the bar (on the video, say), or leave full screen. Neither that Esc nor that click is sent to the target. While a menu from the bar is open, such as the record button's, Esc and a click close the menu and the bar stays. If the pointer is captured in relative mode, bringing up the bar releases it, so the bar can be clicked.
 
+#### View only
+
+To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and Fit window to guest). It is per window, and lit or checked while on, and the window title ends in " / View only".
+
+- No key, click, scroll, paste or boot-key tap reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
+- Dragging on the video moves the window.
+- Screenshots, recording, OCR selection and Copy Text from Area work as usual.
+- Press `⇧⌘M` again, choose the menu item, or click the eye to send input again.
+- Every new connection starts with input on. Reconnect keeps view only on.
+
 ### 4) More than one device
 
 Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second device. A device is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the device you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
@@ -392,6 +402,7 @@ Overlook includes a few “quality of life” shortcuts.
 - `⇧⌘R`: starts or stops a recording.
 - `⇧⌘T`: copies the text in an area of the screen (drag a box; see “Copy Text from Area” above).
 - `⌃⌥⌘B`: shows or hides the full-screen controls bar (see “Full-screen controls” above). Outside full screen it does nothing, but is still kept from the target.
+- `⇧⌘M`: turns view only on (see “View only” above). With view only on, keys stay on the Mac, so `⇧⌘M` (the **View** menu's) turns it off again.
 - `⌘Q`: quits Overlook (releases any held keys and hangs up first).
 - `Esc`, only while the full-screen controls bar is showing: hides it, and is not sent to the target. Otherwise `Esc` goes to the target as usual.
 - `⌃⌥`, only while the pointer is captured in relative mode: press and let go to release the pointer. A chord that starts with `⌃⌥`, such as `⌃⌥⌘B` or `⌃⌥←`, does not release it.
@@ -400,7 +411,7 @@ The letters are the ones your keyboard layout types, as in any Mac menu: on Dvor
 
 Plain `⌘C` and `⌘V` are not on this list: they go to the target, so copy and paste work inside the remote machine.
 
-The first seven are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Ctrl+Alt+Win+B and Win+Q are not reachable through Overlook. (`⌃` and `⌥` of `⌃⌥⌘B` do reach the target, pressed and let go, as `⇧` does for the `⇧⌘` chords.) `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, and `⌃⌥⌘B` the **View** menu's **Show Full-Screen Controls**, so all six work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
+The first eight are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Ctrl+Alt+Win+B, Win+Shift+M and Win+Q are not reachable through Overlook. (`⌃` and `⌥` of `⌃⌥⌘B` do reach the target, pressed and let go, as `⇧` does for the `⇧⌘` chords.) `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, `⌃⌥⌘B` the **View** menu's **Show Full-Screen Controls** and `⇧⌘M` its **View Only**, so all seven work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
 
 Each acts once per press: holding the keys down does not repeat it.
 

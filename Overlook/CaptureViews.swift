@@ -573,6 +573,7 @@ struct CaptureCommands: Commands {
 struct RemoteClipboardCommands: Commands {
     @FocusedObject private var session: ConsoleSession?
     @FocusedObject private var connection: SessionConnection?
+    @FocusedObject private var inputManager: InputManager?
 
     private var isConnected: Bool { session != nil && connection?.connectedDevice != nil }
 
@@ -590,7 +591,8 @@ struct RemoteClipboardCommands: Commands {
                 session?.inputManager.pasteClipboardToRemote()
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!isConnected)
+            // A view-only window types nothing on the target.
+            .disabled(!isConnected || inputManager?.isViewOnly == true)
         }
     }
 }

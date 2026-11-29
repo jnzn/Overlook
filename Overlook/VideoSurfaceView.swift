@@ -78,6 +78,9 @@ struct VideoSurfaceView: View {
                             ? nil
                             : VideoSelectionGeometry.contentRect(viewSize: geometry.size, videoSize: currentVideoSize(), placement: placement),
                         scalingFilter: placement.scalingFilter,
+                        // View only: a drag on the video moves the window. OCR mode and the box
+                        // tools keep the pointer for themselves, as they do otherwise.
+                        isWindowDragEnabled: inputManager.isViewOnly && isPointerForTarget,
                         onMouseMove: { pointInView, deltaInView in
                             guard isPointerForTarget else { return }
                             inputManager.videoPlacement = placement
@@ -541,12 +544,15 @@ struct VideoViewRepresentable: NSViewRepresentable {
     let videoRect: CGRect?
     /// Nearest neighbour at exact scale, linear when scaled to fit (`VideoPlacement.scalingFilter`).
     let scalingFilter: CALayerContentsFilter
+    /// A press on the video drags the window rather than going anywhere (view only).
+    let isWindowDragEnabled: Bool
     let onMouseMove: (CGPoint, CGSize) -> Void
     let onMouseButton: (MouseButton, Bool, CGPoint) -> Void
     let onScrollWheel: (ScrollWheelInput) -> Void
 
     func makeNSView(context: Context) -> TrackingContainerView {
         let container = TrackingContainerView()
+        container.isWindowDragEnabled = isWindowDragEnabled
         container.onMouseMove = onMouseMove
         container.onMouseButton = onMouseButton
         container.onScrollWheel = onScrollWheel
@@ -557,6 +563,7 @@ struct VideoViewRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: TrackingContainerView, context: Context) {
+        nsView.isWindowDragEnabled = isWindowDragEnabled
         nsView.onMouseMove = onMouseMove
         nsView.onMouseButton = onMouseButton
         nsView.onScrollWheel = onScrollWheel
@@ -567,6 +574,9 @@ struct VideoViewRepresentable: NSViewRepresentable {
 }
 
 final class TrackingContainerView: NSView {
+    /// View only: a left-button press moves the window (`NSWindow.performDrag(with:)`), and no
+    /// button event is reported for it.
+    var isWindowDragEnabled = false
     var onMouseMove: ((CGPoint, CGSize) -> Void)?
     var onMouseButton: ((MouseButton, Bool, CGPoint) -> Void)?
     var onScrollWheel: ((ScrollWheelInput) -> Void)?
@@ -690,6 +700,13 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if isWindowDragEnabled {
+            // The window server moves the window from here. A mouse-up that still reaches this
+            // view goes nowhere either: view only has mouse capture off, and the focus gate
+            // passes no release of a press it did not see.
+            window?.performDrag(with: event)
+            return
+        }
         super.mouseDown(with: event)
         let p = convert(event.locationInWindow, from: nil)
         let flipped = CGPoint(x: p.x, y: bounds.height - p.y)

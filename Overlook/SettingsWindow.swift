@@ -494,6 +494,7 @@ extension InputManager.InterceptedChord {
         case .toggleRecording: return "⇧⌘R"
         case .copyTextFromArea: return "⇧⌘T"
         case .toggleFullScreenControls: return "⌃⌥⌘B"
+        case .toggleViewOnly: return "⇧⌘M"
         case .quit: return "⌘Q"
         }
     }
@@ -507,6 +508,7 @@ extension InputManager.InterceptedChord {
         case .toggleRecording: return "Start or stop a recording"
         case .copyTextFromArea: return "Copy text from an area of the screen"
         case .toggleFullScreenControls: return "Show or hide the full-screen controls"
+        case .toggleViewOnly: return "Toggle view only"
         case .quit: return "Quit Overlook"
         }
     }

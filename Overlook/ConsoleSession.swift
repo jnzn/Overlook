@@ -231,6 +231,44 @@ final class ConsoleSession: ObservableObject {
             toggleOCRSnippet()
         case .toggleFullScreenControls:
             windowState.fullScreenControls.toggle()
+        case .toggleViewOnly:
+            toggleViewOnly()
+        }
+    }
+
+    // MARK: - View only
+
+    /// Whether view only can be turned on or off now: on only while connected, off at any time.
+    var canToggleViewOnly: Bool {
+        inputManager.isViewOnly || connection.connectedDevice != nil
+    }
+
+    /// ⇧⌘M, View › View Only and the toolbar's eye.
+    func toggleViewOnly() {
+        setViewOnly(!inputManager.isViewOnly)
+    }
+
+    /// Turns this window's view only on or off. On, capture stops (`InputManager.setViewOnly`)
+    /// and nothing more goes to the target; the video, screenshots, recording, OCR selection and
+    /// Copy Text from Area carry on. Off, keyboard and mouse capture start again, or, while a
+    /// panel or a drag overlay has input paused, start again once it goes. Turning it on needs a
+    /// connected device.
+    func setViewOnly(_ viewOnly: Bool) {
+        guard viewOnly != inputManager.isViewOnly else { return }
+        if viewOnly {
+            guard connection.connectedDevice != nil else { return }
+            inputManager.setViewOnly(true)
+            log.notice(.lifecycle, "View only: nothing is sent to the target")
+            return
+        }
+        inputManager.setViewOnly(false)
+        log.notice(.lifecycle, "View only off: keys and the mouse go to the target again")
+        guard connection.connectedDevice != nil else { return }
+        if panels.isInputCapturePaused {
+            panels.pausedCaptureKeyboardWasEnabled = true
+            panels.pausedCaptureMouseWasEnabled = true
+        } else {
+            inputManager.startFullInputCapture()
         }
     }
 
@@ -341,6 +379,11 @@ final class ConsoleSession: ObservableObject {
         }
 
         sessionNotice = nil
+        // A new connection starts with input on. A Reconnect that signs in again keeps the device
+        // it was on, and its view only with it.
+        if connection.connectedDevice == nil {
+            inputManager.setViewOnly(false)
+        }
 
         // From here on this session's lines name this device, the hang-up of a previous one
         // included: the device it is talking to now is the one an operator would look for.
@@ -453,6 +496,9 @@ final class ConsoleSession: ObservableObject {
         link.hangUp(self)
         connection.disconnectFromDevice()
         link.stopInput(self)
+        // View only belongs to the connection: the next one starts with input on. (Letting go of
+        // the client does this too; this covers a link that does not hand one over.)
+        inputManager.setViewOnly(false)
     }
 
     /// Whether this session shows, or is signing in to, the device at `address`: through that
@@ -735,6 +781,7 @@ extension View {
             .focusedSceneObject(session.ocrSnippet)
             .focusedSceneObject(session)
             .focusedSceneObject(session.connection)
+            .focusedSceneObject(session.inputManager)
             .focusedSceneObject(session.inputManager.bootKeys)
             .focusedSceneObject(session.windowState)
             .focusedSceneObject(session.windowState.fullScreenControls)

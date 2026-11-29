@@ -8,15 +8,16 @@ import Carbon.HIToolbox
 @MainActor
 class InputManager: ObservableObject {
     /// The app's own chords that keyboard capture keeps rather than sends: ⇧⌘S, ⇧⌘R, ⇧⌘C for
-    /// OCR copy mode, ⇧⌘T for copying the text in an area of the screen, and ⌃⌥⌘B for the
-    /// full-screen controls. Capture swallows every key before the menus can see it, so it
-    /// reproduces them itself.
+    /// OCR copy mode, ⇧⌘T for copying the text in an area of the screen, ⌃⌥⌘B for the
+    /// full-screen controls and ⇧⌘M for view only. Capture swallows every key before the menus
+    /// can see it, so it reproduces them itself.
     enum LocalShortcut: Equatable {
         case saveScreenshot
         case toggleRecording
         case toggleCopyMode
         case copyTextFromArea
         case toggleFullScreenControls
+        case toggleViewOnly
     }
 
     /// Where those chords go: this input manager's own session (`ConsoleSession` sets it), never
@@ -31,9 +32,11 @@ class InputManager: ObservableObject {
     /// - ⇧⌘T copies the text in an area of the screen (the OCR snippet).
     /// - ⌃⌥⌘B shows or hides the full-screen controls (it does nothing outside full screen, but
     ///   is kept from the target there too, like the others).
+    /// - ⇧⌘M turns view only on. While it is on keys no longer go to the target, so the View
+    ///   menu's own ⇧⌘M is the one that turns it off.
     /// - ⌘Q quits Overlook, as in every other Mac app.
     ///
-    /// The first six are also menu shortcuts (Edit, Capture and View), reproduced here because capture
+    /// All but ⌘Q are also menu shortcuts (Edit, Capture and View), reproduced here because capture
     /// swallows every key event before the menus see it. Plain ⌘C and ⌘V are the target's, like
     /// any other ⌘ keystroke, so copy and paste work inside the target's own apps.
     enum InterceptedChord: Equatable, CaseIterable {
@@ -43,6 +46,7 @@ class InputManager: ObservableObject {
         case toggleRecording
         case copyTextFromArea
         case toggleFullScreenControls
+        case toggleViewOnly
         case quit
 
         /// The letter the chord is on, matched against what the key types on the current layout
@@ -55,6 +59,7 @@ class InputManager: ObservableObject {
             case .toggleRecording: return "r"
             case .copyTextFromArea: return "t"
             case .toggleFullScreenControls: return "b"
+            case .toggleViewOnly: return "m"
             case .quit: return "q"
             }
         }
@@ -69,6 +74,7 @@ class InputManager: ObservableObject {
             case .toggleRecording: return 15
             case .copyTextFromArea: return 17
             case .toggleFullScreenControls: return 11
+            case .toggleViewOnly: return 46
             case .quit: return 12
             }
         }
@@ -78,7 +84,7 @@ class InputManager: ObservableObject {
         var modifiers: NSEvent.ModifierFlags {
             switch self {
             case .quit: return [.command]
-            case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea: return [.command, .shift]
+            case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea, .toggleViewOnly: return [.command, .shift]
             case .toggleFullScreenControls: return [.control, .option, .command]
             }
         }
@@ -261,6 +267,13 @@ class InputManager: ObservableObject {
     @Published private(set) var deviceJiggler: GLKVMJigglerState?
     @Published private(set) var isPointerLocked = false
 
+    /// View only (⇧⌘M, View › View Only, the toolbar's eye): this window shows the target and sends
+    /// it nothing. Keyboard and mouse capture are stopped and cannot start again, so no key,
+    /// click, scroll, paste, boot-key tap or display wake goes out, whichever path asks. Releases
+    /// still go out, so nothing is left held. Set through `setViewOnly`; `ConsoleSession` decides
+    /// when, and turns it off again for every new connection.
+    @Published private(set) var isViewOnly = false
+
     /// Whether a new HID socket wakes the target's display; see `wakeTargetDisplayIfWanted`.
     let connectionPreferences: ConnectionPreferences
     /// Reads the device's Keyboard Control setting before a display wake, and sends it.
@@ -381,6 +394,8 @@ class InputManager: ObservableObject {
         pendingRelativeMouseMove = nil
         relativeResidual = .zero
         if client == nil {
+            // View only belongs to the connection; the next one starts with input on.
+            setViewOnly(false)
             disconnectGLKVMWebSocket()
             return
         }
@@ -388,6 +403,26 @@ class InputManager: ObservableObject {
             await self?.reconnectGLKVMWebSocketIfNeeded()
         }
         refreshMouseModeFromDevice()
+    }
+
+    /// Turns view only on or off. On, capture stops through its normal stop paths first, so held
+    /// keys and buttons are released on the target and a captured pointer is let go; boot-key
+    /// tapping stops with its key up, and a paste still being typed is cancelled. Off lifts the
+    /// gate only: whoever turns it off starts capture again (`ConsoleSession.setViewOnly`).
+    func setViewOnly(_ viewOnly: Bool) {
+        guard viewOnly != isViewOnly else { return }
+        if viewOnly {
+            bootKeys.stop(.viewOnly)
+            remotePaste.cancelAll()
+            cancelDisplayWake()
+            stopFullInputCapture()
+            // A move already accumulated for the sender must not go out after this.
+            pendingAbsoluteMouseMove = nil
+            pendingRelativeMouseMove = nil
+            relativeResidual = .zero
+        }
+        isViewOnly = viewOnly
+        bootKeys.isStartAllowed = !viewOnly
     }
 
     /// Re-reads `is_absolute_mouse` from the WebUI config. Runs on connect and on every
@@ -713,6 +748,7 @@ class InputManager: ObservableObject {
     }
 
     func startKeyboardCapture() {
+        guard !isViewOnly else { return }
         guard keyEventMonitor == nil else {
             isCapturing = true
             isKeyboardCaptureEnabled = true
@@ -765,6 +801,7 @@ class InputManager: ObservableObject {
     }
     
     func startMouseCapture() {
+        guard !isViewOnly else { return }
         isCapturing = true
         isMouseCaptureEnabled = true
         refreshMouseModeFromDevice()
@@ -788,10 +825,15 @@ class InputManager: ObservableObject {
     /// capture is on, or return it untouched. A local monitor sees every window's events, so one
     /// for another window — another console's, or a sheet's — is returned untouched for that
     /// window's own handling. Internal so the tests can drive it with synthesized events.
+    ///
+    /// Whether the event is kept is decided before it is handled: a chord can stop capture while
+    /// it is handled (⇧⌘M turns view only on, ⇧⌘T brings up the snippet's overlay), and its
+    /// key-down handed back then would reach the menu item of the same chord, which would undo it.
     func routeMonitoredKeyEvent(_ event: NSEvent) -> NSEvent? {
         guard focusGate.owns(eventWindowNumber: event.windowNumber) else { return event }
+        let wasCapturing = isKeyboardCaptureEnabled
         handleKeyEvent(event)
-        return isKeyboardCaptureEnabled ? nil : event
+        return wasCapturing ? nil : event
     }
 
     // MARK: - The session's window
@@ -911,6 +953,10 @@ class InputManager: ObservableObject {
                         onLocalShortcut?(.copyTextFromArea)
                     case .toggleFullScreenControls:
                         onLocalShortcut?(.toggleFullScreenControls)
+                    case .toggleViewOnly:
+                        // ⇧ went to the target when it was pressed. Turning view only on stops
+                        // capture, which releases it with everything else held there.
+                        onLocalShortcut?(.toggleViewOnly)
                     // The termination path releases held keys and hangs up before the process
                     // exits.
                     case .quit:
@@ -1212,7 +1258,7 @@ class InputManager: ObservableObject {
     /// so tests can paste without going through the pasteboard.
     @discardableResult
     func pasteToRemote(_ text: String, after: Task<Void, Never>? = nil) -> Task<Void, Never>? {
-        guard let client = glkvmClient else { return nil }
+        guard !isViewOnly, let client = glkvmClient else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return remotePaste.enqueue(trimmed, to: client, log: log, after: after)
@@ -1272,6 +1318,8 @@ class InputManager: ObservableObject {
     }
 
     private func sendKeyEvent(_ event: KeyEvent) {
+        // View only sends no presses, whatever asks; a release can still go out.
+        if isViewOnly, event.isKeyDown { return }
         sentInputObserver?(.key(event.keyCode, isDown: event.isKeyDown))
         if transportMode == .glkvmWebSocket,
            let key = glkvmKeyForMacKeyCode(event.keyCode),
@@ -1301,6 +1349,7 @@ class InputManager: ObservableObject {
     }
     
     private func sendMouseButtonEvent(_ event: MouseButtonEvent) {
+        if isViewOnly, event.isDown { return }
         sentInputObserver?(.button(event.button, isDown: event.isDown))
         if event.isDown {
             remoteHeldButtons.insert(event.button)
@@ -1337,6 +1386,7 @@ class InputManager: ObservableObject {
     
     /// WebRTC data-channel transport only; GLKVM movement goes through the pending-move sender.
     private func sendMouseMoveEvent(_ event: MouseMoveEvent) {
+        guard !isViewOnly else { return }
         let inputEvent = InputEvent(
             type: "mouse-move",
             data: [
@@ -1360,6 +1410,7 @@ class InputManager: ObservableObject {
     }
 
     private func sendMouseScrollEvent(_ event: MouseScrollEvent) {
+        guard !isViewOnly else { return }
         sentInputObserver?(.scroll(deltaX: event.deltaX, deltaY: event.deltaY))
         if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
             let (dx, dy) = Self.glkvmWheelDeltas(deltaX: event.deltaX, deltaY: event.deltaY)
@@ -1893,7 +1944,8 @@ class InputManager: ObservableObject {
     /// and HID queue, after the keyboard resync. Skipped when the device's Keyboard Control is
     /// off, and when Shift is already held on the target (a key is already reaching it).
     private func wakeTargetDisplayIfWanted(through ws: GLKVMClient.WebSocketClient) {
-        guard connectionPreferences.wakeDisplayOnConnect,
+        // View only sends the target nothing, Shift included.
+        guard connectionPreferences.wakeDisplayOnConnect, !isViewOnly,
               transportMode == .glkvmWebSocket,
               let client = glkvmClient else { return }
         displayWakeTask?.cancel()
@@ -1901,7 +1953,7 @@ class InputManager: ObservableObject {
             // A config that cannot be read does not stop it: typing is not stopped either.
             let keyboardControl = (try? await client.getSystemConfig())?.keyboardControl
             guard let self, !Task.isCancelled,
-                  self.glkvmClient === client, self.glkvmWebSocketClient === ws else { return }
+                  self.glkvmClient === client, self.glkvmWebSocketClient === ws, !self.isViewOnly else { return }
             self.displayWakeTask = nil
             if keyboardControl == false {
                 self.log.info(.hid, "Not waking the target's display: Keyboard Control is off on the device")

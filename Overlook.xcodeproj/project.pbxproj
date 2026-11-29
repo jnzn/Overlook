@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01000164 /* ViewOnlyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000164 /* ViewOnlyTests.swift */; };
+		01000163 /* ViewModes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000163 /* ViewModes.swift */; };
 		01000162 /* BootKeyTappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000162 /* BootKeyTappingTests.swift */; };
 		01000161 /* BootKeyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000161 /* BootKeyViews.swift */; };
 		01000160 /* BootKeyTapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000160 /* BootKeyTapping.swift */; };
@@ -146,6 +148,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		02000163 /* ViewModes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModes.swift; sourceTree = "<group>"; };
+		02000164 /* ViewOnlyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewOnlyTests.swift; sourceTree = "<group>"; };
 		02000162 /* BootKeyTappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTappingTests.swift; sourceTree = "<group>"; };
 		02000161 /* BootKeyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyViews.swift; sourceTree = "<group>"; };
 		02000160 /* BootKeyTapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTapping.swift; sourceTree = "<group>"; };
@@ -333,6 +337,7 @@
 				0200015E /* TargetSignal.swift */,
 				02000160 /* BootKeyTapping.swift */,
 				02000161 /* BootKeyViews.swift */,
+				02000163 /* ViewModes.swift */,
 				02000157 /* RefitOffer.swift */,
 				02000027 /* WebUISettingsPanelModel.swift */,
 				02000130 /* QualityPreset.swift */,
@@ -446,6 +451,7 @@
 				0200015D /* FullScreenControlsTests.swift */,
 				0200015F /* TargetSignalTests.swift */,
 				02000162 /* BootKeyTappingTests.swift */,
+				02000164 /* ViewOnlyTests.swift */,
 				02000158 /* RefitOfferTests.swift */,
 				02000111 /* WindowDelegateInterposerTests.swift */,
 				02000110 /* StatusMenuTests.swift */,
@@ -598,6 +604,7 @@
 				0100015E /* TargetSignal.swift in Sources */,
 				01000160 /* BootKeyTapping.swift in Sources */,
 				01000161 /* BootKeyViews.swift in Sources */,
+				01000163 /* ViewModes.swift in Sources */,
 				01000157 /* RefitOffer.swift in Sources */,
 				01000026 /* WebUISettingsSections.swift in Sources */,
 				01000027 /* WebUISettingsActions.swift in Sources */,
@@ -705,6 +712,7 @@
 				0100015D /* FullScreenControlsTests.swift in Sources */,
 				0100015F /* TargetSignalTests.swift in Sources */,
 				01000162 /* BootKeyTappingTests.swift in Sources */,
+				01000164 /* ViewOnlyTests.swift in Sources */,
 				01000158 /* RefitOfferTests.swift in Sources */,
 				01000111 /* WindowDelegateInterposerTests.swift in Sources */,
 				01000110 /* StatusMenuTests.swift in Sources */,

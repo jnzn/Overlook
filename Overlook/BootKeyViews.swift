@@ -31,6 +31,8 @@ struct BootKeySplitButton: View {
             }
         }
         .fixedSize()
+        // Nothing can be tapped while the window is view only; a run can always be stopped.
+        .disabled(!tapper.isStartAllowed && !tapper.isTapping)
         // A new identity whenever the label or the check mark moves: AppKit keeps the menu and
         // title it built first otherwise.
         .id("\(tapper.selectedKey.rawValue)-\(tapper.tappingKey?.rawValue ?? "idle")")
@@ -95,7 +97,8 @@ struct KeyboardCommands: Commands {
                     }
                 }
             }
-            .disabled(!isConnected)
+            // Nothing is tapped while the window is view only.
+            .disabled(!isConnected || bootKeys?.isStartAllowed == false)
 
             Button("Stop Tapping") {
                 bootKeys?.stop(.operatorStopped)

@@ -141,13 +141,36 @@ struct ContentView: View {
         return "\(prefix) / \(rtt) / \(kbps) / \(fps)\(suffix)"
     }
 
-    /// Trailing mouse-mode segment of the window title; empty when not connected.
+    /// Trailing segment of the window title: view only, or the mouse mode; empty when not
+    /// connected.
     private var windowTitleSuffix: String {
-        guard isConnected, inputManager.transportMode == .glkvmWebSocket else { return "" }
-        if inputManager.isGLKVMAbsoluteMouseMode {
+        Self.windowTitleSuffix(
+            isConnected: isConnected,
+            isViewOnly: inputManager.isViewOnly,
+            isGLKVMTransport: inputManager.transportMode == .glkvmWebSocket,
+            isAbsoluteMouse: inputManager.isGLKVMAbsoluteMouseMode,
+            isPointerLocked: inputManager.isPointerLocked
+        )
+    }
+
+    /// " / View only" while the window is view only: the mouse mode means nothing then, as the
+    /// mouse sends nothing. Otherwise the mouse mode on the GLKVM transport.
+    static func windowTitleSuffix(
+        isConnected: Bool,
+        isViewOnly: Bool,
+        isGLKVMTransport: Bool,
+        isAbsoluteMouse: Bool,
+        isPointerLocked: Bool
+    ) -> String {
+        guard isConnected else { return "" }
+        if isViewOnly {
+            return " / View only"
+        }
+        guard isGLKVMTransport else { return "" }
+        if isAbsoluteMouse {
             return " / Mouse: Absolute"
         }
-        return inputManager.isPointerLocked ? " / Mouse: Relative (captured)" : " / Mouse: Relative"
+        return isPointerLocked ? " / Mouse: Relative (captured)" : " / Mouse: Relative"
     }
 
     private func applyAppAppearance() {
@@ -535,6 +558,8 @@ struct ContentView: View {
                         .consoleControlIcon()
                 }
                 .help("Connections")
+
+                ViewOnlyToggle(isConnected: isConnected)
 
                 Button(action: { fitWindowToGuest() }) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
