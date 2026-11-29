@@ -130,7 +130,7 @@ Once connected:
 
 - Mouse movement, clicks, dragging, and scroll are forwarded.
 - Keyboard is captured and forwarded.
-- `⌘C` and `⌘V` go to the target. Overlook's own copy and paste are `⇧⌘C` and `⇧⌘V`. To send `⌘Tab`, `⌘Space` and Mission Control too, see "macOS shortcuts on the target".
+- `⌘C` and `⌘V` go to the target; Overlook's own shortcuts are listed in [Keyboard shortcuts](#keyboard-shortcuts).
 - Standard UX flows like fullscreen work well for “monitor replacement” usage.
 
 ---
@@ -139,19 +139,9 @@ Once connected:
 
 ### Copy text from the screen (OCR)
 
-Overlook includes an **OCR Selection Mode** that behaves like “Live Text” for a remote computer:
+OCR selection works like Live Text for the target's screen: turn it on, click or drag on the video, and Overlook reads the text with Apple Vision and shows it for you to copy. Recognition runs on your Mac.
 
-- Turn on OCR mode.
-- Drag a box on the video stream.
-- Overlook runs on-device OCR (Apple Vision framework), shows the recognized text, and you can copy it to your clipboard.
-
-This is especially useful for:
-
-- Capturing one-time passwords, serial numbers, IPs, MAC addresses.
-- Copying terminal output from machines with no clipboard integration.
-- Copying text in pre-boot environments.
-
-**Note:** OCR is performed locally on your Mac.
+It's handy for one-time passwords, serial numbers, IP and MAC addresses, terminal output from machines with no clipboard, and text in pre-boot screens.
 
 #### Enable OCR mode
 
@@ -215,22 +205,9 @@ It is available while connected with video showing, and greyed out otherwise. St
 
 ### Paste to the target
 
-Overlook intercepts `⇧⌘V` while input capture is enabled and sends the macOS clipboard to the remote via the device’s HID “print text” API. Plain `⌘C` and `⌘V` go to the remote like any other keystroke, so copy and paste work inside the remote machine's own apps.
+`⇧⌘V`, or **Edit › Paste Clipboard to Target**, types your Mac's clipboard into the target through the KVM's text-entry API. It works while connected, whether or not keys are going to the target.
 
-This replaces the old “Paste to Remote” settings UI: **Edit › Paste Clipboard to Target** (`⇧⌘V`) does the same from the menu.
-
-When connected:
-
-- Press `⇧⌘V` on your Mac, or choose **Edit › Paste Clipboard to Target**.
-- `⌘V` on its own goes to the remote as a keystroke, pasting the remote machine's own clipboard.
-- Overlook reads your macOS clipboard and sends it to the remote machine via the device’s HID text entry API.
-
-This is ideal for:
-
-- Commands
-- URLs
-- Password manager output (use responsibly)
-- Small scripts / config snippets
+It's handy for commands, URLs, password manager output (use responsibly), and short scripts or config snippets.
 
 #### Tips
 
@@ -325,31 +302,28 @@ These stats are surfaced in the window title, which makes diagnosing latency iss
 
 ## Keyboard shortcuts
 
-Overlook includes a few “quality of life” shortcuts.
+`⌘C`, `⌘V` and every other key go to the target while keys are being sent there, so copy and paste work inside the target's own apps. Overlook keeps these few for itself:
 
-### In-session shortcuts (while keyboard capture is enabled)
+| Shortcut | Does | Menu |
+|---|---|---|
+| `⇧⌘C` | Turns OCR selection on or off | Edit › Toggle OCR Selection |
+| `⇧⌘V` | Pastes this Mac's clipboard to the target | Edit › Paste Clipboard to Target |
+| `⇧⌘S` | Saves a screenshot | Capture › Save Screenshot |
+| `⇧⌘R` | Starts or stops a recording | Capture › Start Recording |
+| `⇧⌘T` | Copies the text in an area you drag | Capture › Copy Text from Area |
+| `⇧⌘M` | Turns view only on or off | View › View Only |
+| `⌃⌘C` | Turns clean view on or off | View › Clean View |
+| `⌃⌥⌘B` | Shows or hides the full-screen controls (full screen only) | View › Show Full-Screen Controls |
+| `⌘Q` | Quits, releasing held keys and hanging up first | Overlook › Quit Overlook |
+| `Esc` | Hides the full-screen controls bar, only while it's showing | — |
+| `⌃⌥` | Releases a captured pointer in relative mode (press and let go) | — |
 
-- `⇧⌘C`: toggles OCR selection mode (so you can “copy” from the remote screen).
-- `⇧⌘V`: pastes macOS clipboard to the remote.
-- `⇧⌘S`: saves a screenshot.
-- `⇧⌘R`: starts or stops a recording.
-- `⇧⌘T`: copies the text in an area of the screen (drag a box; see “Copy Text from Area” above).
-- `⌃⌥⌘B`: shows or hides the full-screen controls bar (see “Full-screen controls” above). Outside full screen it does nothing, but is still kept from the target.
-- `⇧⌘M`: turns view only on (see “View only” above). With view only on, keys stay on the Mac, so `⇧⌘M` (the **View** menu's) turns it off again.
-- `⌃⌘C`: turns clean view on or off (see “Clean view” above).
-- `⌘Q`: quits Overlook (releases any held keys and hangs up first).
-- `Esc`, only while the full-screen controls bar is showing: hides it, and is not sent to the target. Otherwise `Esc` goes to the target as usual.
-- `⌃⌥`, only while the pointer is captured in relative mode: press and let go to release the pointer. A chord that starts with `⌃⌥`, such as `⌃⌥⌘B` or `⌃⌥←`, does not release it.
-
-The letters are the ones your keyboard layout types, as in any Mac menu: on Dvorak `⇧⌘C` is the key that types C (the key a U.S. keyboard labels I), and on AZERTY `⌘Q` is the key that types Q. On "Dvorak – QWERTY ⌘" they are on the QWERTY keys, since that layout is QWERTY while `⌘` is held. On a layout without Latin letters (Russian, Greek) they follow the Latin layout you used last, as Mac menus do. Every other key reaches the target by its position, and the target applies its own layout.
-
-Plain `⌘C` and `⌘V` are not on this list: they go to the target, so copy and paste work inside the remote machine.
-
-The first nine are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Ctrl+Alt+Win+B, Win+Shift+M, Ctrl+Win+C and Win+Q are not reachable through Overlook. (`⌃` and `⌥` of `⌃⌥⌘B` and `⌃` of `⌃⌘C` do reach the target, pressed and let go, as `⇧` does for the `⇧⌘` chords.) `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, `⌃⌥⌘B` the **View** menu's **Show Full-Screen Controls**, `⇧⌘M` its **View Only** and `⌃⌘C` its **Clean View**, so all eight work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
-
-Each acts once per press: holding the keys down does not repeat it.
-
-Each one needs exactly its own modifiers. With `⌥` or `⌃` also held (`⌃⇧⌘V`, `⌥⇧⌘C`, `⌥⇧⌘S`, `⌥⇧⌘T`), or `⇧` dropped from a `⇧⌘` chord (`⌘C`, `⌘V`, `⌘S`, `⌘T`), or added to `⌘Q` or `⌃⌥⌘B`, or `⌃` or `⌥` dropped from `⌃⌥⌘B` (`⌘B`, `⌥⌘B`, `⌃⌘B`), the keystroke goes to the target as usual. Caps Lock and Fn don't count either way.
+- **The target never gets these.** On a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Win+Shift+M, Ctrl+Win+C, Ctrl+Alt+Win+B and Win+Q aren't reachable through Overlook. The `⇧`, `⌃` and `⌥` of these chords still reach the target, pressed and let go.
+- **Exact modifiers only.** With an extra `⌥` or `⌃` (`⌃⇧⌘V`), or a missing one (`⌘C`, `⌘B`), the keystroke goes to the target as usual. Caps Lock and Fn don't count either way.
+- **Once per press.** Holding the keys down doesn't repeat the action.
+- **Your layout's letters.** The letters are the ones your keyboard layout types, as in any Mac menu: on Dvorak `⇧⌘C` is the key that types C, and on AZERTY `⌘Q` is the key that types Q. On "Dvorak – QWERTY ⌘" they're on the QWERTY keys; on a layout without Latin letters they follow the Latin layout you used last. Every other key reaches the target by its position, and the target applies its own layout.
+- **With keyboard capture off**, the menu shortcuts still work, and `⌘C` and `⌘V` copy and paste in Overlook's own text fields.
+- **`⌃⌥` and chords.** The pointer is released as you let go, so a chord that starts with `⌃⌥` (`⌃⌥⌘B`, or `⌃⌥←` for the target) doesn't release it.
 
 ### macOS shortcuts on the target
 
@@ -415,14 +389,9 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 
 ### The KVM (its panel)
 
-Each KVM's own settings are in its panel (the toolbar's gear). They're read from the device and written back to it, so they stay with the KVM whichever Mac connects, and they match GLKVM's web UI:
+These are read from the KVM and written back to it, so they stay with the KVM whichever Mac connects.
 
-- **Video**: quality presets with the web UI's values (Low/Medium/High/Ultra-high/Lossless), or Custom for frame rate, quality, bitrate, GOP, zero delay and resolution; orientation; show cursor.
-- **EDID**: presets named from their own data, **Fit this Mac** entries sized to this Mac's screen, or a custom EDID.
-- **Mouse and keyboard**: mouse mode, the jiggler, mouse polling, sensitivity, scroll rate and direction, and the keymap.
-- A change writes only what you changed; settings the web UI keeps for itself are left alone.
-
-Settings for this Mac (audio devices, capture, input, network) are in **Overlook › Settings…** (`⌘,`).
+A change writes only what you changed; settings the web UI keeps for itself are left alone.
 
 #### Video
 
