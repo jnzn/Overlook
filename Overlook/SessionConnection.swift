@@ -105,6 +105,11 @@ final class SessionConnection: ObservableObject {
 
         trustStore.clearMismatch(host: finalDevice.host, port: finalDevice.port)
 
+        // A password typed for this attempt wins over a saved one.
+        let typedPassword = (password?.isEmpty == false) ? password : nil
+        // Whether the token was turned down and the session signed in with a password instead.
+        var signedInWithPassword = false
+
         do {
             try await client.authCheck()
         } catch {
@@ -117,9 +122,9 @@ final class SessionConnection: ObservableObject {
                 throw error
             }
 
-            // A password typed for this attempt wins; otherwise fall back to one saved for the
-            // device, so an expired token logs back in without a prompt.
-            let provided = (password?.isEmpty == false) ? password : nil
+            // Without a typed password fall back to one saved for the device, so an expired token
+            // logs back in without a prompt.
+            let provided = typedPassword
             // A password belongs to the device, so one saved under any of its addresses will do.
             let saved = provided == nil ? catalog.savedPassword(for: finalDevice) : nil
             guard let candidate = provided ?? saved?.password else {
@@ -140,6 +145,7 @@ final class SessionConnection: ObservableObject {
                 updated.authToken = token
                 catalog.updateDevice(updated)
                 finalDevice = updated
+                signedInWithPassword = true
             } catch {
                 // A wrong password is an auth rejection and re-prompts; anything else is a
                 // transport problem and the password may be fine.
@@ -155,10 +161,40 @@ final class SessionConnection: ObservableObject {
             }
         }
 
+        // The device took the token, so the sign-in that saves a password never ran.
+        if !signedInWithPassword, let typedPassword, savePassword {
+            finalDevice = try await saveTypedPassword(typedPassword, user: user, client: client, device: finalDevice)
+        }
+
         let persisted = catalog.persistDevice(finalDevice)
         connectedDevice = persisted
         glkvmClient = client
         return persisted
+    }
+
+    /// A password typed with Save on, for a device that still takes the saved token: the sign-in
+    /// is skipped, so Save would otherwise do nothing (Manual Connect to a device whose token is
+    /// still good, say). The password is checked by signing in with it. Taken, it is saved and
+    /// the new token replaces the old one (saved with the device, as any sign-in's is). Turned
+    /// down, the connect fails as a wrong password does, so the prompt says so. When the device
+    /// cannot be asked, nothing is saved and the connect goes on with the token it has.
+    private func saveTypedPassword(_ typed: String, user: String, client: GLKVMClient, device: KVMDevice) async throws -> KVMDevice {
+        let token: String
+        do {
+            token = try await client.authLogin(user: user, password: typed)
+        } catch {
+            guard Self.isAuthRejection(error) else {
+                log?.warning(.device, "Could not check the typed password (\(error.localizedDescription)); not saving it, and connecting with the saved token")
+                return device
+            }
+            throw KVMError.authenticationFailed
+        }
+        client.authToken = token
+        catalog.credentials.setPassword(typed, host: device.host, port: device.port)
+        var updated = device
+        updated.authToken = token
+        catalog.updateDevice(updated)
+        return updated
     }
 
     /// True only when the device itself rejected the credentials or token: an HTTP 401/403, or an

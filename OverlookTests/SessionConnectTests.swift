@@ -385,6 +385,93 @@ struct ConnectPasswordTests {
         #expect(credentials.passwords[key] == "right")
     }
 
+    // MARK: - A token the device still takes
+
+    /// A device that still takes `old-token`, and signs in with `password` alone. `loginFails`
+    /// stands for a device that cannot answer the sign-in.
+    nonisolated static func device(takingTokenAndPassword password: String, loginFails: Bool = false) -> StubDevice {
+        StubDevice { request in
+            switch request.path {
+            case "/api/auth/login":
+                if loginFails { return StubDevice.Response(status: 502, body: Data()) }
+                guard request.bodyText.contains("\r\n\(password)\r\n") else { return Self.unauthorized }
+                return .ok(.object(["token": .string("fresh-token")]))
+            default:
+                return .ok()
+            }
+        }
+    }
+
+    private func connect(
+        to stub: StubDevice,
+        password: String?,
+        savePassword: Bool
+    ) async throws -> KVMDevice {
+        try await makeConnection(to: stub).connectToDevice(
+            Fixtures.device(host: stub.host, authToken: "old-token"),
+            password: password,
+            savePassword: savePassword
+        )
+    }
+
+    @Test func aTypedPasswordIsCheckedAndSavedWhenTheTokenIsStillGood() async throws {
+        let stub = Self.device(takingTokenAndPassword: "hunter2")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+
+        let connected = try await connect(to: stub, password: "hunter2", savePassword: true)
+
+        #expect(stub.requests(to: "/api/auth/check").count == 1)
+        #expect(stub.requests(to: "/api/auth/login").count == 1)
+        #expect(credentials.savedPasswords == [key])
+        #expect(credentials.passwords[key] == "hunter2")
+        // The new token is the one kept, with the device.
+        #expect(connected.authToken == "fresh-token")
+        #expect(credentials.token(host: stub.host, port: 443) == "fresh-token")
+    }
+
+    @Test func aWrongTypedPasswordIsReportedEvenWhenTheTokenIsStillGood() async {
+        let stub = Self.device(takingTokenAndPassword: "right")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+        credentials.passwords[key] = "right"
+        let connection = makeConnection(to: stub)
+
+        await #expect(throws: KVMError.authenticationFailed) {
+            try await connection.connectToDevice(
+                Fixtures.device(host: stub.host, authToken: "old-token"),
+                password: "wrong",
+                savePassword: true
+            )
+        }
+
+        #expect(credentials.savedPasswords.isEmpty)
+        #expect(credentials.deletedPasswords.isEmpty)
+        #expect(credentials.passwords[key] == "right")
+        #expect(connection.connectedDevice == nil)
+    }
+
+    @Test func aTypedPasswordThatCannotBeCheckedIsNotSavedAndTheTokenIsKept() async throws {
+        let stub = Self.device(takingTokenAndPassword: "hunter2", loginFails: true)
+
+        let connected = try await connect(to: stub, password: "hunter2", savePassword: true)
+
+        #expect(stub.requests(to: "/api/auth/login").count == 1)
+        #expect(credentials.savedPasswords.isEmpty)
+        #expect(connected.authToken == "old-token")
+    }
+
+    @Test func noTypedPasswordOrSaveOffLeavesAGoodTokenAlone() async throws {
+        let cases: [(password: String?, save: Bool)] = [(nil, true), ("", true), ("hunter2", false)]
+        for (password, save) in cases {
+            let stub = Self.device(takingTokenAndPassword: "hunter2")
+
+            let connected = try await connect(to: stub, password: password, savePassword: save)
+
+            #expect(stub.requests(to: "/api/auth/login").isEmpty)
+            #expect(connected.authToken == "old-token")
+        }
+        #expect(credentials.savedPasswords.isEmpty)
+    }
+
     @Test func anUnreachableDeviceIsNotAskedAnything() async {
         let stub = Self.device(acceptingPassword: "hunter2")
         let connection = SessionConnection(catalog: catalog, reach: { _ in false })
