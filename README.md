@@ -48,13 +48,16 @@ Overlook uses WebRTC for streaming and collects receiver stats (bitrate, fps, ji
 
 These stats are surfaced in the window title, which makes diagnosing latency issues and tuning quality settings much easier.
 
-### 4) A focused Settings panel (WebUI-aligned)
+### 4) Per-KVM settings
 
-The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it matters:
+Each KVM's own settings are in its panel (the toolbar's gear). They're read from the device and written back to it, so they stay with the KVM whichever Mac connects, and they match GLKVM's web UI:
 
-- **Video quality presets** (Low/Medium/High/Ultra-high/Lossless/Custom).
-- **EDID** selection and custom EDID entry.
-- Audio + microphone toggles (reconnect required).
+- **Video**: quality presets with the web UI's values (Low/Medium/High/Ultra-high/Lossless), or Custom for frame rate, quality, bitrate, GOP, zero delay and resolution; orientation; show cursor.
+- **EDID**: presets named from their own data, **Fit this Mac** entries sized to this Mac's screen, or a custom EDID.
+- **Mouse and keyboard**: mouse mode, the jiggler, mouse polling, sensitivity, scroll rate and direction, and the keymap.
+- A change writes only what you changed; settings the web UI keeps for itself are left alone.
+
+Settings for this Mac (audio devices, capture, input, network) are in **Overlook › Settings…** (`⌘,`).
 
 ## Additions / Changes / Improvements over upstream
 
@@ -69,7 +72,30 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 
 - **Log Panel**: View low level details to help troubleshoot connectivity issues. **This window** shows the window's own connection (and the app's own events); **All devices** shows every window's, each line tagged with its device. In `~/Library/Logs/Overlook/connection.log` a connection's lines name the device after the category: `[ice] [192.168.0.131] …`.
 
-### 7) Numerous bug fixes / improvements
+### 7) Several KVMs at once
+
+- **One window per device**: `⌘N` opens another console; connecting to a device that is already open brings its window forward. Keyboard and mouse go only to the window in front.
+- **Nicknames and several addresses**: name a device, and give it a LAN address and a Tailscale name; **Connect ▾** picks one.
+- **Video stays on the network you chose**: a LAN connect keeps video and audio on the LAN instead of drifting to Tailscale (Settings › Network).
+- **Menu bar**: lists every connected window, and plays audio from the window in front or from all of them.
+
+### 8) Full screen and the window
+
+- **Fit this Mac**: EDID entries sized to this Mac's screen, full screen below the notch or a maximized window, with an offer to refit when you connect.
+- **Full-screen controls** (`⌃⌥⌘B`): the toolbar as a bar below the notch.
+- **Window Size**: 0.5× to 2× of the video, 1× being pixel for pixel, and Fit to Screen.
+- **Clean view** (`⌃⌘C`): only the video, for sharing the window in a meeting.
+- **View only** (`⇧⌘M`): watch without sending any input; dragging the video moves the window.
+
+### 9) Keyboard and reboots
+
+- **⌘C and ⌘V go to the target**; Overlook's own copy and paste are `⇧⌘C` and `⇧⌘V`.
+- **Send macOS shortcuts to the target**: ⌘Tab, ⌘Space and Mission Control reach the target (needs Accessibility).
+- **Keyboard › Send Ctrl+Alt+Delete.**
+- **Target reboots**: when the target stops sending a picture, the session stays up with "No Signal from Target", and **Tap Boot Key** taps Del, F2, F10, F11, F12 or Esc four times a second for 15 seconds, to reach the BIOS.
+- **Wake the target's display** on connect (optional, Settings › General).
+
+### 10) Numerous bug fixes / improvements
 
 #### Security
 
@@ -80,7 +106,7 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Save password**: when the device still took the saved token, a connect skipped the sign-in, so a password typed with Save password on was silently not saved (Manual Connect to a device whose token was still good, for example). The password is now checked by signing in with it: saved when the device takes it, reported as wrong when it does not.
 - **Tailscale install**: installTailscale() downloaded a binary over the network, chmod +x'd it in a temp directory and ran it. The installer, and the unused Tailscale manager it was part of, are gone.
 - **Global key monitor**: the menu bar agent's global keyDown monitor was never stored or removed, so it received every keystroke system-wide for the life of the process. It is gone altogether now: the menu bar has no global shortcuts (see “Menu bar menu” under Keyboard shortcuts).
-- **libwebrtc**: pinned to an early-2023 M109 build with memory-safety fixes outstanding.
+- **libwebrtc**: pinned to an early-2023 M109 build with memory-safety fixes outstanding. It is now stasel/WebRTC 154.
 
 #### Signaling and connection
 
@@ -101,6 +127,11 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Signaling sends**: keepalives, candidates and the SDP answer went to the socket all at once with no deadline. They now go one at a time, each with a deadline, and a missed deadline reconnects.
 - **Unknown senders**: a candidate or offer from a handle other than the current audio or video one was applied to the video peer. It is now dropped and logged.
 - **Old video tracks**: the video view stayed attached to every earlier connection's video track, so late frames from it fed the next connection's freeze detection, frame rate and screenshots.
+- **Media network**: on a LAN connect, video started on the LAN and the KVM moved it to Tailscale about half a second in: a brief freeze, and a 3–6 s outage if Tailscale dropped. Video and audio now stay on the network of the address connected through (Settings › Network › Video and audio addresses), and only the KVM's private-range LAN addresses are used.
+- **STUN for Tailscale names**: a bare MagicDNS name such as `mdesktopkvm` or a `*.ts.net` name still queried Google's STUN server. They are now treated as directly reachable, like 100.x addresses.
+- **WebRTC (Native) mode**: connecting to a KVM set to the WebRTC (Native) video mode failed with a generic signaling error. It now says which setting to change on the KVM.
+- **Target reboots**: when the target lost its picture (a reboot, sleep), the stall looked like a broken stream and Overlook reconnected over and over. It now asks the KVM first; while the target sends no picture the session stays up with "No Signal from Target".
+- **Late tracks**: a track from a torn-down connection was handled off the main thread and could change the new connection's audio and playout settings.
 
 #### Input and HID
 
@@ -122,6 +153,14 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Exact-modifier shortcuts**: Overlook's chords fired whenever ⌘ was held, so `⌃⌘V`, `⌥⌘C` or `⇧⌘V` never reached the target.
 - **Held chords**: holding `⌘V` pasted the clipboard again on every key repeat, and holding `⌘C` toggled copy mode on and off. Each chord now acts once per press.
 - **Help key**: the Mac's Help key, where a PC keyboard has Insert, was sent as "Help", which the device drops. It is now sent as Insert.
+- **Caps Lock and modifiers**: macOS reports Caps Lock once per toggle, so forwarding it as a press and a release made the target toggle on every other press; releasing one Shift while holding the other read as a press. Each toggle is now a full press, and left and right modifiers are tracked separately.
+- **Input from other windows**: with two console windows, typing in one could reach both targets, and keys could reach a target from a sheet open over its window. Input now comes only from the window in front.
+- **Keypad =**: sent as NumpadEqual, which kvmd drops. It is now sent as Equal.
+- **Slow wheel notches**: one slow notch arrived as a fraction of a line and rounded to nothing. Every notch now scrolls.
+- **Horizontal scrolling**: went to the target backwards; the Mac and USB disagree on which way is positive.
+- **Natural Scrolling**: this Mac's Natural Scrolling was passed on, so a target with its own setting applied a second one. Overlook now sends the physical direction and the target applies its own preference.
+- **Trackpad scrolling**: a trackpad's point deltas went out as wheel steps, so trackpad scrolling ran far too fast on the target. They are now gathered at 10 points per wheel step.
+- **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
 
 #### Audio
 
@@ -141,6 +180,9 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Long paste**: `⌘V` text was cut at 1,024 characters by the device, and a long paste timed out partway through typing.
 - **Mouse jiggler**: the toggle only wrote the web UI's record of its own switch, so the device's jiggler never started or stopped. It now drives the jiggler and shows what the device reports.
 - **Mouse jiggler on newer firmware**: newer GL.iNet firmware is reported to switch the jiggler with `hid/set_jiggler_config`, which the public kvmd source does not have. Overlook tries it first, falls back to `hid/set_params` when the device answers 404 or 405, and remembers which one the device took for the rest of the connection.
+- **Quality presets**: Overlook's presets didn't match the web UI's (Insane instead of Lossless, and different values), and a missing or unreadable quality showed as Medium. They now match, an unknown quality shows Custom, and on the 4K EDID every preset halves the GOP as the web UI does.
+- **EDID labels**: the picker's names didn't match the EDID data: "Samsung" 1920×1200 is Epson, and refresh rates were rounded (59.95 shown as 60). Labels are now read from each EDID, and GL.iNet's own presets are named GLKVM.
+- **EDID data**: the 2560×1664 AOC entry was missing a byte, so the device received it shifted by one from the serial number on.
 
 #### Devices and discovery
 
@@ -150,6 +192,8 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Local Network**: the app did not declare its local network use or the Bonjour services it browses, which macOS 15 requires.
 - **Duplicate results**: one KVM could be listed several times after a scan (two Bonjour services, a sweep hit, ports 443 and 80). Each host is now listed once.
 - **Tailscale addresses**: a connect by a Tailscale address (100.x) or a full `*.ts.net` name failed with NSURLErrorDomain -1200: App Transport Security refused the device's self-signed certificate before Overlook's own check was asked. The Info.plist now names Tailscale's address ranges and `ts.net` as ATS exceptions, and the certificate pin (see Certificate trust) is the check there, as on the LAN.
+- **Scan results**: Scan listed any host answering on the swept ports, such as a router or a NAS, and anything advertising a KVM Bonjour service. A host is now listed only when it answers as kvmd, and a sweep takes about 10 s instead of about a minute.
+- **Linking an open device**: **Add address** on a device already open in another window left two windows connected to one device. That window now comes forward and the linking window disconnects.
 
 #### Telemetry and UI
 
@@ -165,6 +209,10 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Empty OCR result**: a drag over an area with no text opened an empty Recognized Text sheet. It now shows a "No text found" notice instead.
 - **Disconnected title**: a disconnected window was titled "Overlook - Overlook / Disconnected". It now names the device chosen in that window ("Overlook - mdesktop / Disconnected"), or is just "Overlook" when none is.
 - **Unused code**: removed `HardwareControlManager` and `ContentControlBar`, which nothing used.
+- **Reading order**: Copy Text from Area copied pieces of text in the order Vision found them, splitting lines at wide gaps. Text is now copied top to bottom, left to right, one line per screen line.
+- **Capture menu**: Save Screenshot and Start Recording were enabled without video, then showed a "No video" notice. They are now greyed out until the window's video is showing.
+- **Quick screenshots**: two screenshots in the same second got the same name, and the second overwrote the first. The second is now saved as "(2)".
+- **OCR hang**: detecting text could leave its caller waiting forever if the OCR manager went away mid-call.
 
 ---
 
@@ -240,12 +288,13 @@ Team under Signing & Capabilities gives the app a stable identity and ends the p
 
 ### 1) Discover or add a device
 
-Overlook supports multiple discovery methods (mDNS + network scanning + common target probes) and also manual entry.
+Overlook finds KVMs by Bonjour and by sweeping the Mac's own Ethernet and Wi-Fi networks, and lists only hosts that answer as a GLKVM. You can also add one by address.
 
 From the main window:
 
-- Click **Scan** to search your network.
-- Or click **Manual Connect…** to enter host/IP and port.
+- Click **Scan** to search your network (click again to cancel).
+- Or click **Manual Connect…** to enter a host name or IP address, with a port if it isn't 443.
+- **Edit…** next to a saved device gives it a nickname and more addresses (a LAN address and a Tailscale name, say).
 
 From the menu bar:
 
@@ -253,16 +302,15 @@ From the menu bar:
 
 ### 2) Connect
 
-Select a device, then connect.
+Select a device, then click **Connect** (the last address used), or pick an address from **Connect ▾**.
 
 On connect, Overlook will:
 
-- Authenticate to the device API (cookie token).
-- Enable HID on the device.
-- Start WebRTC streaming.
-- Start keyboard/mouse capture.
-
-If authentication fails, you’ll be prompted for a password and Overlook will attempt a login.
+- Check the device's certificate. The first one seen is remembered; a different one later is refused with a warning.
+- Sign in (a saved token or password, or the password prompt).
+- Start WebRTC video (and audio, if on), and the keyboard and mouse link.
+- If you connected through a new address whose certificate matches a saved device, ask "This is <device>": **Add address** or **Keep separate**.
+- If the KVM's EDID was fitted for another Mac's screen, offer **Refit for this Mac**.
 
 ### 3) Control the remote machine
 
@@ -270,6 +318,7 @@ Once connected:
 
 - Mouse movement, clicks, dragging, and scroll are forwarded.
 - Keyboard is captured and forwarded.
+- `⌘C` and `⌘V` go to the target. Overlook's own copy and paste are `⇧⌘C` and `⇧⌘V`. To send `⌘Tab`, `⌘Space` and Mission Control too, see "macOS shortcuts on the target".
 - Standard UX flows like fullscreen work well for “monitor replacement” usage.
 
 #### Full-screen controls
@@ -278,6 +327,22 @@ In full screen the video fills the screen below the notch, and the controls are 
 
 - **With the pointer: push it to the top of the screen.** The menu bar, the title bar and the toolbar slide down together, over the video, as in Safari, Xcode or Finder. They stay while the pointer is on them, so the toolbar's buttons can be clicked, and slide away when it leaves. The toolbar takes no room from the video. (In relative mode, release a captured pointer with `⌃⌥` first.)
 - **With the keyboard: press `⌃⌥⌘B`**, or choose **View › Show Full-Screen Controls**. A bar with the same controls (Connections, capture, OCR, the log and Settings) appears at the top of the screen, centered, just below the notch. Moving the pointer does not bring it up or take it away. It stays until you press `⌃⌥⌘B` again, press **Esc**, click anywhere off the bar (on the video, say), or leave full screen. Neither that Esc nor that click is sent to the target. While a menu from the bar is open, such as the record button's, Esc and a click close the menu and the bar stays. If the pointer is captured in relative mode, bringing up the bar releases it, so the bar can be clicked.
+
+#### Fit this Mac
+
+The KVM's panel › Video › EDID starts with **Fit this Mac**: **Full screen** (the screen below the notch) and **Maximized window**, each with the size and refresh it will send. **Fit using** picks how they're sized:
+
+- **Points** (default): no scaling needed on the target, 60 Hz.
+- **Pixels – Sharp**: Retina detail, at up to 30 Hz. Needs about 200% display scaling on the target.
+- **Pixels – Smooth**: the largest size that runs at 60 Hz.
+
+Sizes are worked out for the window's screen, as multiples of 16, with a thin black border for what's left over. Choosing one makes the target re-detect its display. When you connect from a Mac whose screen differs from the one the KVM was fitted for, Overlook offers **Refit for this Mac**.
+
+#### When the target reboots
+
+When the target stops sending a picture (a reboot, sleep, a cable pulled), Overlook keeps the session and shows **No Signal from Target**, and checks about once a second for the picture to come back.
+
+To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks Del, F2, F10, F11, F12 or Esc), or use **Keyboard › Tap Boot Key**. Overlook taps the key four times a second for 15 seconds, with a countdown at the bottom of the video. Pressing any key, **Stop**, or **Keyboard › Stop Tapping** ends it early. The last key used is remembered per KVM.
 
 #### View only
 
@@ -462,9 +527,52 @@ Earlier versions had `⇧⌘V` (Quick Connect), `⇧⌘O` (OCR) and `⇧⌘D` (s
 
 ## Settings
 
-Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is designed to map closely to the GLKVM WebUI.
+Settings are in two places:
 
-### Video
+- **Overlook › Settings…** (`⌘,`): this Mac's settings, the same for every window.
+- **The KVM's panel** (the toolbar's gear): the device's own settings, read from and written to the KVM, aligned with GLKVM's web UI (`Overlook/WebUISettingsPanel.swift`).
+
+### This Mac (Overlook › Settings…)
+
+#### General
+
+- App appearance.
+- **Wake the target's display when connecting**: one Shift press after each connect. Off by default.
+
+#### Audio
+
+- Audio output toggle.
+- **Play audio from**: the active window only (default) or all windows. Takes effect at once.
+- Microphone toggle.
+
+These, and the device choices below, are app-wide: every window's Settings shows and uses the same values.
+
+**Important:** the UI indicates reconnect is required for audio/mic changes.
+
+Playback and capture always go through Overlook's own CoreAudio device (`WebRTCAudioDevice`), bound to the chosen devices or, with **System Default**, to the defaults at connect time. A default that changes mid-session (headphones plugged in) is followed with an automatic reconnect.
+
+#### Capture
+
+- **Screenshots** / **Recordings** folders: where files are saved (`~/Pictures/Overlook`, `~/Movies/Overlook` by default). Click the path to open it.
+- **Video codec**: H.264 (plays everywhere) or HEVC (smaller files). Applies to the next recording; audio is always AAC.
+- What a recording keeps is chosen from the record button's menu (or Capture → Record): video and audio, video only, or audio only. A recording asked to include audio while Audio is off falls back to video only and says so.
+- **Capture region**: the current region's size in guest pixels with **Clear**, or **Select…** to draw one; **Outline the region on the video** hides or shows the dashed outline. The region is kept as a fraction of the guest screen, so a guest that changes resolution keeps the same portion; crops are snapped to even pixel edges and are at least 16 × 16.
+
+#### Input
+
+- **Relative mode on this Mac** (see Mouse below):
+  - **Local sensitivity** scales movement before it is sent. At 1.00× the remote cursor travels the same on-screen distance your local cursor would have, regardless of window size.
+  - **Unaccelerated input (experimental)** sends raw pointer counts instead of macOS-accelerated movement, which avoids double acceleration when the target OS also accelerates the mouse. Turn off "Enhance pointer precision" (Windows) on the target for the most predictable result.
+- **macOS shortcuts**: send `⌘Tab`, `⌘Space` and Mission Control to the target; needs Accessibility (see "macOS shortcuts on the target").
+- The list of Overlook's shortcuts.
+
+#### Network
+
+- **Video and audio addresses**: the chosen network only (default) or all addresses.
+
+### The KVM (its panel)
+
+#### Video
 
 - **Mode**: video processing mode (low-latency oriented).
 - **Quality Presets**:
@@ -479,35 +587,26 @@ Overlook’s settings UI lives in `Overlook/WebUISettingsPanel.swift` and is des
 
 - **EDID**:
   - Pick from known-good EDID presets.
+  - Or a **Fit this Mac** entry (see Quick Start › Fit this Mac).
   - Or choose “Custom” and paste your own EDID blob.
 
-### Audio
+#### Mouse
 
-- Audio output toggle.
-- **Play audio from**: the active window only (default) or all windows. Takes effect at once.
-- Microphone toggle.
-
-These, and the device choices below, are app-wide: every window's Settings shows and uses the same values.
-
-**Important:** the UI indicates reconnect is required for audio/mic changes.
-
-Playback and capture always go through Overlook's own CoreAudio device (`WebRTCAudioDevice`), bound to the chosen devices or, with **System Default**, to the defaults at connect time. A default that changes mid-session (headphones plugged in) is followed with an automatic reconnect.
-
-### Capture
-
-- **Screenshots** / **Recordings** folders: where files are saved (`~/Pictures/Overlook`, `~/Movies/Overlook` by default). Click the path to open it.
-- **Video codec**: H.264 (plays everywhere) or HEVC (smaller files). Applies to the next recording; audio is always AAC.
-- What a recording keeps is chosen from the record button's menu (or Capture → Record): video and audio, video only, or audio only. A recording asked to include audio while Audio is off falls back to video only and says so.
-- **Capture region**: the current region's size in guest pixels with **Clear**, or **Select…** to draw one; **Outline the region on the video** hides or shows the dashed outline. The region is kept as a fraction of the guest screen, so a guest that changes resolution keeps the same portion; crops are snapped to even pixel edges and are at least 16 × 16.
-
-### Mouse
+- The KVM's mouse mode, the jiggler, mouse polling, sensitivity, scroll rate and direction.
 
 The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connect, whenever input capture resumes, and when the device reports a HID state change. The active mode is shown at the end of the window title.
 
 - **Absolute** (default): the remote cursor follows your local cursor's position over the video. This only works when the KVM's HDMI input is the target's *only* display — with an extended desktop, absolute coordinates span every display and the cursor lands off-screen.
 - **Relative**: works like a VM console. **Click the video to capture the pointer** — the local cursor is hidden and frozen while movement, clicks and scrolling go to the remote. **Press and let go of ⌃⌥ (Control+Option) to release.** The release happens as you let go, so a chord that starts with ⌃⌥ (`⌃⌥⌘B`, or `⌃⌥←` for the target) does not release the pointer. The pointer is also released when the window loses focus or an overlay opens.
-  - **Local sensitivity** (Settings → Remote device settings) scales movement before it is sent. At 1.00× the remote cursor travels the same on-screen distance your local cursor would have, regardless of window size.
-  - **Unaccelerated input (experimental)** sends raw pointer counts instead of macOS-accelerated movement, which avoids double acceleration when the target OS also accelerates the mouse. Turn off "Enhance pointer precision" (Windows) on the target for the most predictable result.
+  - **Local sensitivity** and **Unaccelerated input** for relative mode are this Mac's settings: see **Input** above.
+
+#### Keyboard
+
+- The keymap Overlook's paste types with.
+
+#### Advanced
+
+- Reset KVM.
 
 ---
 
