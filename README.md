@@ -4,7 +4,7 @@
 
 Overlook is a macOS-native remote console for GL.iNet GLKVM / Comet-style KVM devices.
 
-If you spend time in BIOS/UEFI, bootloaders, headless servers, or “the machine that’s *just* out of reach”, Overlook aims to make the remote console feel like a first-class Mac app.
+If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine that's *just* out of reach", Overlook aims to make the remote console feel like a first-class Mac app.
 
 ![Overlook Screenshot](./OverlookScreenshot.png)
 
@@ -43,7 +43,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or “the machine
 
 ### Supported devices
 
-Overlook is built around GL.iNet’s GLKVM/Comet HTTP + WebRTC stack.
+Overlook is built around GL.iNet's GLKVM/Comet HTTP + WebRTC stack.
 
 In code, devices are modeled as `KVMDevice` and discovered/managed by `KVMDeviceManager`.
 
@@ -59,7 +59,7 @@ For now, it's only designed for local network use or direct IP connections (e.g.
 ### Requirements
 
 - macOS 14+ (deployment target in project is macOS 14.0).
-- Xcode (use the repository’s `Overlook.xcodeproj`).
+- Xcode (use the repository's `Overlook.xcodeproj`).
 - Network access to your KVM device.
 
 ---
@@ -131,7 +131,7 @@ Once connected:
 - Mouse movement, clicks, dragging, and scroll are forwarded.
 - Keyboard is captured and forwarded.
 - `⌘C` and `⌘V` go to the target; Overlook's own shortcuts are listed in [Keyboard shortcuts](#keyboard-shortcuts).
-- Standard UX flows like fullscreen work well for “monitor replacement” usage.
+- Full screen makes this Mac the target's monitor; see [Full-screen controls](#full-screen-controls).
 
 ---
 
@@ -148,7 +148,7 @@ It's handy for one-time passwords, serial numbers, IP and MAC addresses, termina
 You can enable OCR mode from:
 
 - The main toolbar button (document/text icon).
-- The full-screen toolbar or controls bar (see “Full-screen controls” above).
+- The full-screen toolbar or controls bar (see [Full-screen controls](#full-screen-controls)).
 - **Edit › Toggle OCR Selection**, or `⇧⌘C` (also while keys are being sent to the target).
 - The menu bar item's **Enable OCR**.
 
@@ -164,14 +164,14 @@ OCR selection supports two gestures:
 - **Click:** OCR a small region around the click point.
 - **Drag a rectangle:** OCR the selected region.
 
-Overlook then shows a “Recognized Text” sheet where you can:
+Overlook then shows a "Recognized Text" sheet where you can:
 
 - Copy the recognized text to your macOS clipboard.
 - Close the sheet.
 
-If the area holds no text, a “No text found” notice appears in the bottom-right corner instead of the sheet.
+If the area holds no text, a "No text found" notice appears in the bottom-right corner instead of the sheet.
 
-#### Notes / limitations
+#### Notes and limitations
 
 - OCR accuracy depends on resolution, compression, font size, and contrast.
 - OCR is currently tuned for English but uses automatic language detection.
@@ -191,7 +191,7 @@ It is available while connected with video showing, and greyed out otherwise. St
 
 #### Drag a box
 
-- The video dims slightly and a hint at the top says “Drag over text to copy it · Esc to cancel”.
+- The video dims slightly and a hint at the top says "Drag over text to copy it · Esc to cancel".
 - Keyboard, mouse and scroll input to the target are paused from the moment it starts until you let go of the mouse button (or cancel), so the drag never reaches the remote machine.
 - **Esc** cancels with no notice. So does starting it again (`⇧⌘T`, the toolbar button or the menu item) while the box is up.
 - A click without a drag, or a box smaller than 8 × 8 video pixels, cancels quietly too.
@@ -200,7 +200,7 @@ It is available while connected with video showing, and greyed out otherwise. St
 
 - The dimming goes and input to the target resumes at once; the text is read from the newest video frame at the stream's full resolution.
 - The text goes on your Mac clipboard as plain text, one line per line read (blank lines dropped).
-- A notice in the bottom-right corner says **Copied N lines**, quotes the first line (cut short with “…” if it is long), and has a **Show text** link that opens the Recognized Text sheet with everything that was copied.
+- A notice in the bottom-right corner says **Copied N lines**, quotes the first line (cut short with "…" if it is long), and has a **Show text** link that opens the Recognized Text sheet with everything that was copied.
 - If the box holds no text, the notice says **No text found** and your clipboard is left as it was. If recognition fails, the notice says **Text recognition failed** with the reason, and the clipboard is left as it was too.
 
 ### Paste to the target
@@ -219,12 +219,12 @@ It's handy for commands, URLs, password manager output (use responsibly), and sh
 
 - **Screenshot** (camera button, `⇧⌘S`): saves the frame on screen as a PNG at the stream's native resolution.
 - **Record** (record button, `⇧⌘R`): saves the received stream as it plays. The button's menu picks what is kept — **Video and Audio** or **Video Only** (`.mp4`, H.264 by default or HEVC) or **Audio Only** (`.m4a`, AAC).
-- Files land in `~/Pictures/Overlook` and `~/Movies/Overlook` under timestamped names (folders and codec are in Settings → Capture); a toast with **Show** appears after each save.
+- Files land in `~/Pictures/Overlook` and `~/Movies/Overlook` under timestamped names (folders and codec are in Settings › Capture); a toast with **Show** appears after each save.
 - **Capture region** (dashed-rectangle button): Drag a rectangle on the screen to only capture a portion of the window in screenshots and recordings. The region lasts until you turn it off or quit Overlook.
 
 ### Several KVMs at once
 
-Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second device. A device is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the device you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
+Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second KVM. A KVM is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the KVM you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
 
 The menu bar menu lists every connected window under **Connected**, with a checkmark on the one it acts on and **● rec** after any that is recording; choosing another brings its window forward and makes it the one acted on. **Save Screenshot**, **Start/Stop Recording** and **Disconnect** *device* below the list act on that window only.
 
@@ -251,7 +251,7 @@ Sizes are worked out for the window's screen, as multiples of 16, with a thin bl
 
 ### View only
 
-To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and Fit window to guest). It is per window, and lit or checked while on, and the window title ends in " / View only".
+To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and full screen). It is per window, and lit or checked while on, and the window title ends in " / View only".
 
 - No key, click, scroll, paste, boot-key tap or Ctrl+Alt+Delete reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
 - Dragging on the video moves the window.
@@ -331,7 +331,7 @@ macOS acts on some shortcuts itself before any app sees them: `⌘Tab`, `⌘Spac
 
 - It needs **Accessibility access**. The same section shows **Allowed**, or **Not allowed** with a button that asks macOS and opens **System Settings › Privacy & Security › Accessibility**, where Overlook's switch is. The status is checked again whenever a window comes forward.
 - It works only while keys are going to the target: a console window is in front, connected, not view only, and no panel or drag overlay is up. Otherwise macOS keeps its shortcuts as usual.
-- Overlook's own shortcuts above still stay with Overlook, and `⌃⌥` still releases a captured pointer.
+- Overlook's own shortcuts (the table above) still stay with Overlook, and `⌃⌥` still releases a captured pointer.
 - The power button, Touch ID and password fields (secure input) can't be caught.
 
 ### Menu bar menu
@@ -347,7 +347,7 @@ Earlier versions had `⇧⌘V` (Quick Connect), `⇧⌘O` (OCR) and `⇧⌘D` (s
 Settings are in two places:
 
 - **Overlook › Settings…** (`⌘,`): this Mac's settings, the same for every window.
-- **The KVM's panel** (the toolbar's gear): the device's own settings, read from and written to the KVM, aligned with GLKVM's web UI (`Overlook/WebUISettingsPanel.swift`).
+- **The KVM's panel** (the toolbar's gear): the KVM's own settings, read from and written to the KVM, aligned with GLKVM's web UI (`Overlook/WebUISettingsPanel.swift`).
 
 ### This Mac (Overlook › Settings…)
 
@@ -372,13 +372,13 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 
 - **Screenshots** / **Recordings** folders: where files are saved (`~/Pictures/Overlook`, `~/Movies/Overlook` by default). Click the path to open it.
 - **Video codec**: H.264 (plays everywhere) or HEVC (smaller files). Applies to the next recording; audio is always AAC.
-- What a recording keeps is chosen from the record button's menu (or Capture → Record): video and audio, video only, or audio only. A recording asked to include audio while Audio is off falls back to video only and says so.
-- **Capture region**: the current region's size in guest pixels with **Clear**, or **Select…** to draw one; **Outline the region on the video** hides or shows the dashed outline. The region is kept as a fraction of the guest screen, so a guest that changes resolution keeps the same portion; crops are snapped to even pixel edges and are at least 16 × 16.
+- What a recording keeps is chosen from the record button's menu (or Capture › Record): video and audio, video only, or audio only. A recording asked to include audio while Audio is off falls back to video only and says so.
+- **Capture region**: the current region's size in target pixels with **Clear**, or **Select…** to draw one; **Outline the region on the video** hides or shows the dashed outline. The region is kept as a fraction of the target's screen, so a target that changes resolution keeps the same portion; crops are snapped to even pixel edges and are at least 16 × 16.
 
 #### Input
 
-- **Relative mode on this Mac** (see Mouse below):
-  - **Local sensitivity** scales movement before it is sent. At 1.00× the remote cursor travels the same on-screen distance your local cursor would have, regardless of window size.
+- **Relative mode on this Mac** (see [Mouse](#mouse)):
+  - **Local sensitivity** scales movement before it is sent. At 1.00× the target's cursor travels the same on-screen distance your local cursor would have, regardless of window size.
   - **Unaccelerated input (experimental)** sends raw pointer counts instead of macOS-accelerated movement, which avoids double acceleration when the target OS also accelerates the mouse. Turn off "Enhance pointer precision" (Windows) on the target for the most predictable result.
 - **macOS shortcuts**: send `⌘Tab`, `⌘Space` and Mission Control to the target; needs Accessibility (see "macOS shortcuts on the target").
 - The list of Overlook's shortcuts.
@@ -409,17 +409,17 @@ A change writes only what you changed; settings the web UI keeps for itself are 
 - **EDID**:
   - Pick from known-good EDID presets.
   - Or a **Fit this Mac** entry (see [Fit this Mac](#fit-this-mac)).
-  - Or choose “Custom” and paste your own EDID blob.
+  - Or choose "Custom" and paste your own EDID blob.
 
 #### Mouse
 
 - The KVM's mouse mode, the jiggler, mouse polling, sensitivity, scroll rate and direction.
 
-The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connect, whenever input capture resumes, and when the device reports a HID state change. The active mode is shown at the end of the window title.
+The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connect, whenever input capture resumes, and when the KVM reports a HID state change. The active mode is shown at the end of the window title.
 
-- **Absolute** (default): the remote cursor follows your local cursor's position over the video. This only works when the KVM's HDMI input is the target's *only* display — with an extended desktop, absolute coordinates span every display and the cursor lands off-screen.
-- **Relative**: works like a VM console. **Click the video to capture the pointer** — the local cursor is hidden and frozen while movement, clicks and scrolling go to the remote. **Press and let go of ⌃⌥ (Control+Option) to release.** The release happens as you let go, so a chord that starts with ⌃⌥ (`⌃⌥⌘B`, or `⌃⌥←` for the target) does not release the pointer. The pointer is also released when the window loses focus or an overlay opens.
-  - **Local sensitivity** and **Unaccelerated input** for relative mode are this Mac's settings: see **Input** above.
+- **Absolute** (default): the target's cursor follows your local cursor's position over the video. This only works when the KVM's HDMI input is the target's *only* display — with an extended desktop, absolute coordinates span every display and the cursor lands off-screen.
+- **Relative**: works like a VM console. **Click the video to capture the pointer** — the local cursor is hidden and frozen while movement, clicks and scrolling go to the target. **Press and let go of `⌃⌥` (Control+Option) to release.** The release happens as you let go, so a chord that starts with `⌃⌥` (`⌃⌥⌘B`, or `⌃⌥←` for the target) does not release the pointer. The pointer is also released when the window loses focus or an overlay opens.
+  - **Local sensitivity** and **Unaccelerated input** for relative mode are this Mac's settings: see [Input](#input).
 
 #### Keyboard
 
@@ -433,33 +433,33 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 
 ## Troubleshooting
 
-### “I can’t find my device when scanning”
+### Scan doesn't find my KVM
 
 - Make sure your Mac is on the same network as the KVM.
 - Try **Manual Connect…** with the host/IP and port.
 - Some networks block mDNS; Overlook also does a best-effort port scan and probes common targets.
 
-### “WebRTC connects but video is blank / unstable”
+### Video is blank or unstable
 
-- Confirm the device’s WebUI works.
+- Confirm the device's WebUI works.
 - Try toggling reconnect.
 - Check the window title stats (bitrate/fps) to confirm frames are arriving.
 
-### “OCR doesn’t detect text”
+### OCR doesn't find text
 
 - Increase stream quality (higher bitrate helps OCR).
 - Make the text larger on the remote side.
 - Avoid heavy compression artifacts (try High/Ultra-high/Lossless).
 
-### “In relative mode the cursor drifts, stalls, or moves the wrong way”
+### In relative mode the cursor drifts, stalls or moves the wrong way
 
-- Check the window title says **Mouse: Relative**. If it says Absolute, Overlook has not picked up the device setting yet — open Settings once, or disconnect and reconnect.
+- Check the window title says **Mouse: Relative**. If it says Absolute, Overlook hasn't picked up the KVM's setting yet — open Settings once, or disconnect and reconnect.
 - Click the video to capture the pointer; movement is only forwarded while captured.
-- Disable pointer acceleration on the target (Windows: “Enhance pointer precision”), then tune **Local sensitivity**.
+- Disable pointer acceleration on the target (Windows: "Enhance pointer precision"), then tune **Local sensitivity**.
 
-### “Paste doesn’t work”
+### Paste doesn't work
 
-- Ensure you’re connected.
+- Ensure you're connected.
 - Ensure input capture is active.
 - Confirm the remote cursor focuses a text field.
 
@@ -478,7 +478,7 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 ### Project structure
 
 - `Overlook/ContentView.swift`
-  - Main app UI and fullscreen experience.
+  - Main app UI and full-screen experience.
 - `Overlook/VideoSurfaceView.swift`
   - Hosts the WebRTC video view.
   - Routes mouse/scroll events.
@@ -495,7 +495,7 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
   - Splits a paste into parts the device's `hid/print` types one request at a time, and runs pastes one after another.
 - `Overlook/OCRManager.swift` + `Overlook/OCRViews.swift`
   - Apple Vision OCR pipeline.
-  - Text region overlay + “Recognized Text” sheet.
+  - Text region overlay + "Recognized Text" sheet.
 - `Overlook/GLKVMClient.swift`
   - Device HTTP APIs (streamer params, system config, EDID, HID print, etc.).
 - `Overlook/ConsoleSession.swift`

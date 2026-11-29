@@ -10,7 +10,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Password retention**: typed passwords stayed in view state after a connect sheet closed, and reappeared in the field next time.
 - **Save password**: when the device still took the saved token, a connect skipped the sign-in, so a password typed with Save password on was silently not saved (Manual Connect to a device whose token was still good, for example). The password is now checked by signing in with it: saved when the device takes it, reported as wrong when it does not.
 - **Tailscale install**: installTailscale() downloaded a binary over the network, chmod +x'd it in a temp directory and ran it. The installer, and the unused Tailscale manager it was part of, are gone.
-- **Global key monitor**: the menu bar agent's global keyDown monitor was never stored or removed, so it received every keystroke system-wide for the life of the process. It is gone altogether now: the menu bar has no global shortcuts (see “Menu bar menu” under Keyboard shortcuts).
+- **Global key monitor**: the menu bar agent's global keyDown monitor was never stored or removed, so it received every keystroke system-wide for the life of the process. It is gone altogether now: the menu bar has no global shortcuts (see "Menu bar menu" under Keyboard shortcuts).
 - **libwebrtc**: pinned to an early-2023 M109 build with memory-safety fixes outstanding. It is now stasel/WebRTC 154.
 
 ## Signaling and connection
@@ -51,11 +51,11 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Stuck keys**: keys and buttons held when the socket closed stayed held on the target.
 - **Device switching**: switching devices from the menu bar kept a live HID socket open to the previous device.
 - **Quit**: quitting with a key or button held left it held on the target, and the video session lingered on the device until its keepalive expired.
-- **⌘Q**: reached the target as Meta+Q while input was captured, leaving no keyboard way to quit.
+- **`⌘Q`**: reached the target as Meta+Q while input was captured, leaving no keyboard way to quit.
 - **HID send deadlines**: a frame the HID socket never took stalled all input behind it, and quit waited on it. Each frame now has a deadline, and a socket whose pongs stop coming back is closed and reconnected.
 - **ISO, JIS and F18–F20 keys**: the extra ISO key, JIS Yen and Ro, and F18–F20 were dropped. On an ISO keyboard the key left of 1 and the key by left Shift are swapped back, so each reaches the target at its position.
 - **Shortcuts on other layouts**: Overlook's chords were matched by key position, so on Dvorak or AZERTY `⇧⌘C`, `⇧⌘V` and `⌘Q` were on the wrong keys. They now follow the letters the layout types, as menu shortcuts do.
-- **Exact-modifier shortcuts**: Overlook's chords fired whenever ⌘ was held, so `⌃⌘V`, `⌥⌘C` or `⇧⌘V` never reached the target.
+- **Exact-modifier shortcuts**: Overlook's chords fired whenever `⌘` was held, so `⌃⌘V`, `⌥⌘C` or `⇧⌘V` never reached the target.
 - **Held chords**: holding `⌘V` pasted the clipboard again on every key repeat, and holding `⌘C` toggled copy mode on and off. Each chord now acts once per press.
 - **Help key**: the Mac's Help key, where a PC keyboard has Insert, was sent as "Help", which the device drops. It is now sent as Insert.
 - **Caps Lock and modifiers**: macOS reports Caps Lock once per toggle, so forwarding it as a press and a release made the target toggle on every other press; releasing one Shift while holding the other read as a press. Each toggle is now a full press, and left and right modifiers are tracked separately.
