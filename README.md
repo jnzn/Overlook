@@ -292,7 +292,11 @@ To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks
 
 The window title shows how the connection is doing: `Overlook - <KVM> / Connected / 3 ms RTT / 8120 kbps / 60 fps dynamic / Mouse: Relative`. The round trip is the keyboard and mouse link's, the number that says whether typing will feel right. The Connections panel adds the rest: resolution, jitter buffer and playout delay, decode time, packet loss and the ICE round trip.
 
+<img src="docs/images/connections.png" alt="The Connections panel: the KVM, Scan and Manual Connect, and the connection's stream stats" width="400">
+
 The connection log (the toolbar's log button) shows what each connection did, step by step. **This window** shows this window's connection and the app's own events; **All devices** shows every window's, each line tagged with its KVM. The same lines go to `~/Library/Logs/Overlook/connection.log`, where a connection's lines name the KVM after the category: `[ice] [192.168.0.131] …`.
+
+<img src="docs/images/connection-log.png" alt="The connection log beside the video, listing one connection's steps" width="400">
 
 ---
 
@@ -379,6 +383,8 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 - **macOS shortcuts**: send `⌘Tab`, `⌘Space` and Mission Control to the target; needs Accessibility (see "macOS shortcuts on the target").
 - The list of Overlook's shortcuts.
 
+<img src="docs/images/settings-input.png" alt="Settings › Input: relative mode, the macOS shortcuts switch with Accessibility access allowed, and Overlook's shortcuts" width="400">
+
 #### Network
 
 - **Video and audio addresses**: the chosen network only (default) or all addresses.
@@ -388,6 +394,8 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 These are read from the KVM and written back to it, so they stay with the KVM whichever Mac connects.
 
 A change writes only what you changed; settings the web UI keeps for itself are left alone.
+
+<img src="docs/images/kvm-panel.png" alt="The KVM's panel beside the video: Video, Remote device settings and Keyboard settings" width="400">
 
 #### Video
 
