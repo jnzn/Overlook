@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01000169 /* CtrlAltDeleteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000169 /* CtrlAltDeleteTests.swift */; };
 		01000168 /* WindowSizeMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000168 /* WindowSizeMenuTests.swift */; };
 		01000167 /* WindowSizeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000167 /* WindowSizeMenu.swift */; };
 		01000166 /* CleanViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000166 /* CleanViewTests.swift */; };
@@ -158,6 +159,7 @@
 		02000166 /* CleanViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanViewTests.swift; sourceTree = "<group>"; };
 		02000167 /* WindowSizeMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenu.swift; sourceTree = "<group>"; };
 		02000168 /* WindowSizeMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenuTests.swift; sourceTree = "<group>"; };
+		02000169 /* CtrlAltDeleteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CtrlAltDeleteTests.swift; sourceTree = "<group>"; };
 		02000162 /* BootKeyTappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTappingTests.swift; sourceTree = "<group>"; };
 		02000161 /* BootKeyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyViews.swift; sourceTree = "<group>"; };
 		02000160 /* BootKeyTapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTapping.swift; sourceTree = "<group>"; };
@@ -461,6 +463,7 @@
 				0200015D /* FullScreenControlsTests.swift */,
 				0200015F /* TargetSignalTests.swift */,
 				02000162 /* BootKeyTappingTests.swift */,
+				02000169 /* CtrlAltDeleteTests.swift */,
 				02000168 /* WindowSizeMenuTests.swift */,
 				02000166 /* CleanViewTests.swift */,
 				02000164 /* ViewOnlyTests.swift */,
@@ -726,6 +729,7 @@
 				0100015D /* FullScreenControlsTests.swift in Sources */,
 				0100015F /* TargetSignalTests.swift in Sources */,
 				01000162 /* BootKeyTappingTests.swift in Sources */,
+				01000169 /* CtrlAltDeleteTests.swift in Sources */,
 				01000168 /* WindowSizeMenuTests.swift in Sources */,
 				01000166 /* CleanViewTests.swift in Sources */,
 				01000164 /* ViewOnlyTests.swift in Sources */,

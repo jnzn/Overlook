@@ -283,7 +283,7 @@ In full screen the video fills the screen below the notch, and the controls are 
 
 To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and Fit window to guest). It is per window, and lit or checked while on, and the window title ends in " / View only".
 
-- No key, click, scroll, paste or boot-key tap reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
+- No key, click, scroll, paste, boot-key tap or Ctrl+Alt+Delete reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
 - Dragging on the video moves the window.
 - Screenshots, recording, OCR selection and Copy Text from Area work as usual.
 - Press `⇧⌘M` again, choose the menu item, or click the eye to send input again.
@@ -309,6 +309,10 @@ To share only the target's screen in a video meeting, turn on **clean view**: pr
 - A size that does not fit the screen is greyed out, marked "won't fit".
 - The window keeps its top-left corner, and moves only as far as it must to stay on screen.
 - Not available until there is video, or in full screen. In clean view the sizes are of the whole window.
+
+#### Send Ctrl+Alt+Delete
+
+**Keyboard › Send Ctrl+Alt+Delete** sends Ctrl+Alt+Delete to the target, for a Windows sign-in screen, say: Left Control, Left Alt and Delete (the forward delete key) go down in that order, are held briefly, and come up in reverse order, in line with every other key. It is greyed out unless the window is connected, and while it is view only. It has no shortcut.
 
 ### 4) More than one device
 

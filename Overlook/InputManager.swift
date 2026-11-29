@@ -1315,6 +1315,59 @@ class InputManager: ObservableObject {
         }
     }
     
+    // MARK: - Ctrl+Alt+Delete
+
+    /// Keyboard › Send Ctrl+Alt+Delete: ControlLeft, AltLeft and Delete (the forward delete key,
+    /// which Windows' secure attention sequence and BIOS reset handlers look for, not Backspace)
+    /// go down in that order, are held for `ctrlAltDeleteHold`, and come up in reverse order.
+    nonisolated static let ctrlAltDeleteKeyCodes: [UInt16] = [59, 58, 117]
+
+    /// The presses of `keyCodes` in order, then their releases in reverse.
+    nonisolated static func pressAndRelease(_ keyCodes: [UInt16]) -> [SentInput] {
+        keyCodes.map { SentInput.key($0, isDown: true) } + keyCodes.reversed().map { SentInput.key($0, isDown: false) }
+    }
+
+    /// How long the three keys are held. Short, like a person's press; tests make it zero.
+    var ctrlAltDeleteHold: Duration = .milliseconds(100)
+
+    /// Whether Send Ctrl+Alt+Delete can be used: connected, and not view only.
+    var canSendCtrlAltDelete: Bool {
+        !isViewOnly && glkvmClient != nil
+    }
+
+    /// Sends Ctrl+Alt+Delete to the target over this session's HID path, in order with every other
+    /// key: the presses now, the releases after the hold. Only ever from the operator's menu
+    /// choice. A boot-key run in progress stops first, as for any key of the operator's own.
+    /// Returns the release step, or nil when nothing was sent.
+    @discardableResult
+    func sendCtrlAltDelete() -> Task<Void, Never>? {
+        guard canSendCtrlAltDelete else { return nil }
+        bootKeys.operatorPressedKey()
+        log.notice(.hid, "Sending Ctrl+Alt+Delete")
+        let steps = Self.pressAndRelease(Self.ctrlAltDeleteKeyCodes)
+        let presses = steps.prefix(Self.ctrlAltDeleteKeyCodes.count)
+        let releases = steps.dropFirst(Self.ctrlAltDeleteKeyCodes.count)
+        for step in presses {
+            sendKey(step)
+        }
+        let hold = ctrlAltDeleteHold
+        return Task { @MainActor [weak self] in
+            if hold > .zero {
+                try? await Task.sleep(for: hold)
+            }
+            // The releases go out whatever happened meanwhile (view only lets releases through),
+            // so nothing is left held on the target.
+            for step in releases {
+                self?.sendKey(step)
+            }
+        }
+    }
+
+    private func sendKey(_ step: SentInput) {
+        guard case .key(let keyCode, let isDown) = step else { return }
+        sendKeyEvent(KeyEvent(keyCode: keyCode, isKeyDown: isDown, modifiers: [], timestamp: CACurrentMediaTime()))
+    }
+
     /// One press or release of a boot key, from `bootKeys`.
     private func sendBootKey(_ key: BootKey, isDown: Bool) {
         sendKeyEvent(KeyEvent(

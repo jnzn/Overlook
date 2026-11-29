@@ -75,18 +75,33 @@ struct BootKeyTappingStrip: View {
 
 // MARK: - Keyboard menu (menu bar of the app)
 
-/// The Keyboard menu: Tap Boot Key lists the keys, with a check mark on the one remembered for the
-/// key window's device; choosing one chooses it and starts tapping. Stop Tapping ends a run. Both
-/// act on the key window's session and are greyed out unless it is connected. No key equivalents:
-/// every chord kept here is one the target loses.
+/// The Keyboard menu: Send Ctrl+Alt+Delete first, then Tap Boot Key, which lists the keys with a
+/// check mark on the one remembered for the key window's device; choosing one chooses it and
+/// starts tapping. Stop Tapping ends a run. All act on the key window's session and are greyed
+/// out unless it is connected, and the first two while it is view only. No key equivalents: every
+/// chord kept here is one the target loses.
 struct KeyboardCommands: Commands {
     @FocusedObject private var bootKeys: BootKeyTapper?
     @FocusedObject private var connection: SessionConnection?
+    @FocusedObject private var inputManager: InputManager?
 
     private var isConnected: Bool { Self.isAvailable(hasSession: bootKeys != nil, connectedDevice: connection?.connectedDevice) }
 
+    static let ctrlAltDeleteTitle = "Send Ctrl+Alt+Delete"
+
     var body: some Commands {
         CommandMenu("Keyboard") {
+            Button(Self.ctrlAltDeleteTitle) {
+                inputManager?.sendCtrlAltDelete()
+            }
+            .disabled(!Self.canSendCtrlAltDelete(
+                hasSession: inputManager != nil,
+                connectedDevice: connection?.connectedDevice,
+                isViewOnly: inputManager?.isViewOnly ?? false
+            ))
+
+            Divider()
+
             Menu("Tap Boot Key") {
                 ForEach(BootKey.allCases) { key in
                     Toggle(isOn: Binding(
@@ -110,5 +125,10 @@ struct KeyboardCommands: Commands {
     /// Whether the menu's items are enabled: the key window has a session, and it is connected.
     static func isAvailable(hasSession: Bool, connectedDevice: KVMDevice?) -> Bool {
         hasSession && connectedDevice != nil
+    }
+
+    /// Whether Send Ctrl+Alt+Delete is enabled: connected, and not view only.
+    static func canSendCtrlAltDelete(hasSession: Bool, connectedDevice: KVMDevice?, isViewOnly: Bool) -> Bool {
+        isAvailable(hasSession: hasSession, connectedDevice: connectedDevice) && !isViewOnly
     }
 }
