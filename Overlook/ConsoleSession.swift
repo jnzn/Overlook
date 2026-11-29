@@ -233,6 +233,8 @@ final class ConsoleSession: ObservableObject {
             windowState.fullScreenControls.toggle()
         case .toggleViewOnly:
             toggleViewOnly()
+        case .toggleCleanView:
+            windowState.toggleCleanView()
         }
     }
 

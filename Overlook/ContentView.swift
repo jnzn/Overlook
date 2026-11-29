@@ -129,6 +129,17 @@ struct ContentView: View {
         return "Overlook"
     }
 
+    /// The title in clean view, where it is hidden but still lists the window in a meeting app's
+    /// window picker: "Overlook - <device>", which stays put while the live numbers change.
+    private var cleanViewTitle: String {
+        Self.cleanViewTitle(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice)
+    }
+
+    static func cleanViewTitle(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?) -> String {
+        guard let device = connectedDevice ?? selectedDevice else { return "Overlook" }
+        return "Overlook - \(device.displayName)"
+    }
+
     /// The whole title. The live HID round trip, kbps and fps follow the prefix only while
     /// connected; a disconnected window has no numbers to show.
     static func windowTitle(prefix: String, suffix: String, telemetry: StreamTelemetry, isConnected: Bool) -> String {
@@ -188,7 +199,8 @@ struct ContentView: View {
                 isShowingOCRResult: $isShowingOCRResult,
                 onReconnect: { reconnect() }
             )
-            .ignoresSafeArea(.all, edges: isFullscreen ? .all : [])
+            // Clean view runs the content under the hidden title bar, and the video fills it.
+            .ignoresSafeArea(.all, edges: isFullscreen || windowState.isCleanView ? .all : [])
             .allowsHitTesting(!panels.isAnyOpen)
 
             // The controls bar, for the keyboard: ⌃⌥⌘B in full screen. The pointer's way is the
@@ -343,6 +355,17 @@ struct ContentView: View {
                 .resizablePanel(availableWidth: availablePanelWidth)
                 .transition(.move(edge: .trailing))
             }
+
+            // Clean view draws nothing over the video; the top few points move the window.
+            if windowState.isCleanView {
+                VStack(spacing: 0) {
+                    CleanViewDragStrip()
+                        .frame(height: CleanViewGeometry.dragStripHeight)
+                        .frame(maxWidth: .infinity)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea(.all, edges: .top)
+            }
         }
         // The slide-in/out is driven by these container animations plus each panel's transition,
         // which also covers call sites that flip the flags without `withAnimation`.
@@ -362,8 +385,13 @@ struct ContentView: View {
         .environmentObject(fitThisMac)
         // The Fit this Mac sizes need the window; this hands it over as the view goes into it.
         .background(FitThisMacWindowHook(model: fitThisMac))
-        .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize))
-        .background(WindowTitleTelemetryHost(titlePrefix: windowTitlePrefix, titleSuffix: windowTitleSuffix, isConnected: isConnected))
+        .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, windowState: windowState))
+        .background(WindowTitleTelemetryHost(
+            titlePrefix: windowTitlePrefix,
+            titleSuffix: windowTitleSuffix,
+            isConnected: isConnected,
+            cleanViewTitle: windowState.isCleanView ? cleanViewTitle : nil
+        ))
         .background(ConsoleWindowHook(state: windowState))
         .preferredColorScheme(preferredColorScheme)
         .onAppear {
@@ -811,6 +839,8 @@ private struct CertificateChangePrompt: Identifiable {
 
 struct WindowAspectRatioSetter: NSViewRepresentable {
     let videoSize: CGSize?
+    /// The window's state, for clean view: the video fills the whole window there.
+    let windowState: ConsoleWindowState
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -837,6 +867,7 @@ struct WindowAspectRatioSetter: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: WindowHookView, context: Context) {
+        context.coordinator.windowState = windowState
         guard let window = nsView.window ?? context.coordinator.window else { return }
 
         guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
@@ -864,7 +895,7 @@ struct WindowAspectRatioSetter: NSViewRepresentable {
             context.coordinator.didInitialResizeForAspect = true
 
             let currentFrame = window.frame
-            let currentLayout = window.contentLayoutRect.size
+            let currentLayout = context.coordinator.videoAreaSize(of: window)
             let deltaH = currentFrame.size.height - currentLayout.height
 
             if currentLayout.width > 0 {
@@ -890,6 +921,12 @@ struct WindowAspectRatioSetter: NSViewRepresentable {
 
         weak var window: NSWindow?
         var videoAspect: Double?
+        weak var windowState: ConsoleWindowState?
+
+        /// The part of the window the video fills, which the aspect ratio applies to.
+        func videoAreaSize(of window: NSWindow) -> NSSize {
+            windowState?.videoAreaSize(of: window) ?? window.contentLayoutRect.size
+        }
 
         /// A plain title bar with the toolbar under it, and the delegate calls. The chrome is the
         /// same in full screen: the toolbar stays, and hides with the menu bar there. A window
@@ -926,7 +963,7 @@ struct WindowAspectRatioSetter: NSViewRepresentable {
             guard let aspect = videoAspect, aspect.isFinite, aspect > 0 else { return }
 
             let currentFrame = window.frame
-            let currentLayout = window.contentLayoutRect.size
+            let currentLayout = videoAreaSize(of: window)
 
             let deltaH = currentFrame.size.height - currentLayout.height
 
@@ -948,7 +985,7 @@ extension WindowAspectRatioSetter.Coordinator: WindowDelegateParticipant {
         guard let aspect = videoAspect else { return frameSize }
 
         let currentFrame = sender.frame.size
-        let currentLayout = sender.contentLayoutRect.size
+        let currentLayout = videoAreaSize(of: sender)
 
         let deltaW = currentFrame.width - currentLayout.width
         let deltaH = currentFrame.height - currentLayout.height
@@ -999,19 +1036,26 @@ private struct WindowTitleTelemetryHost: View {
     let titlePrefix: String
     let titleSuffix: String
     let isConnected: Bool
+    /// The fixed title of clean view, which takes the place of everything else; nil outside it.
+    let cleanViewTitle: String?
 
     var body: some View {
-        WindowTitleSetter(title: ContentView.windowTitle(
-            prefix: titlePrefix,
-            suffix: titleSuffix,
-            telemetry: telemetryModel.snapshot,
-            isConnected: isConnected
-        ))
+        WindowTitleSetter(
+            title: cleanViewTitle ?? ContentView.windowTitle(
+                prefix: titlePrefix,
+                suffix: titleSuffix,
+                telemetry: telemetryModel.snapshot,
+                isConnected: isConnected
+            ),
+            isTitleHidden: cleanViewTitle != nil
+        )
     }
 }
 
 private struct WindowTitleSetter: NSViewRepresentable {
     let title: String
+    /// Clean view hides the title; it is kept for the window's name only.
+    let isTitleHidden: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -1023,6 +1067,7 @@ private struct WindowTitleSetter: NSViewRepresentable {
         let view = WindowHookView(frame: .zero)
         let coordinator = context.coordinator
         coordinator.title = title
+        coordinator.isTitleHidden = isTitleHidden
         view.onWindow = { window in
             guard let window else { return }
             DispatchQueue.main.async {
@@ -1036,6 +1081,7 @@ private struct WindowTitleSetter: NSViewRepresentable {
     func updateNSView(_ nsView: WindowHookView, context: Context) {
         let coordinator = context.coordinator
         coordinator.title = title
+        coordinator.isTitleHidden = isTitleHidden
         if let window = nsView.window {
             coordinator.window = window
         }
@@ -1047,6 +1093,7 @@ private struct WindowTitleSetter: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         var title = ""
+        var isTitleHidden = false
         weak var window: NSWindow?
 
         func apply() {
@@ -1055,8 +1102,8 @@ private struct WindowTitleSetter: NSViewRepresentable {
                 window.title = title
             }
             // Compare before writing: an unconditional set here relaid out the titlebar on
-            // every pass.
-            if window.styleMask.contains(.fullScreen) == false, window.titleVisibility != .visible {
+            // every pass. Clean view hides it, and puts it back itself as it ends.
+            if !isTitleHidden, window.styleMask.contains(.fullScreen) == false, window.titleVisibility != .visible {
                 window.titleVisibility = .visible
             }
         }

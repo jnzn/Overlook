@@ -577,6 +577,9 @@ final class TrackingContainerView: NSView {
     /// View only: a left-button press moves the window (`NSWindow.performDrag(with:)`), and no
     /// button event is reported for it.
     var isWindowDragEnabled = false
+    /// A window drag done by hand: in clean view the window is not movable, so `performDrag`
+    /// would not move it.
+    private var windowDrag: WindowDragTracker?
     var onMouseMove: ((CGPoint, CGSize) -> Void)?
     var onMouseButton: ((MouseButton, Bool, CGPoint) -> Void)?
     var onScrollWheel: ((ScrollWheelInput) -> Void)?
@@ -646,6 +649,10 @@ final class TrackingContainerView: NSView {
         self
     }
 
+    /// Never: in clean view the video lies under the hidden title bar, and a drag there is the
+    /// target's, not a move of the window.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
@@ -700,11 +707,15 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if isWindowDragEnabled {
-            // The window server moves the window from here. A mouse-up that still reaches this
-            // view goes nowhere either: view only has mouse capture off, and the focus gate
-            // passes no release of a press it did not see.
-            window?.performDrag(with: event)
+        if isWindowDragEnabled, let window {
+            if window.isMovable {
+                // The window server moves the window from here. A mouse-up that still reaches
+                // this view goes nowhere either: view only has mouse capture off, and the focus
+                // gate passes no release of a press it did not see.
+                window.performDrag(with: event)
+            } else {
+                windowDrag = WindowDragTracker(windowOrigin: window.frame.origin, mouseAtPress: NSEvent.mouseLocation)
+            }
             return
         }
         super.mouseDown(with: event)
@@ -714,6 +725,10 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if windowDrag != nil {
+            windowDrag = nil
+            return
+        }
         super.mouseUp(with: event)
         let p = convert(event.locationInWindow, from: nil)
         let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
@@ -751,6 +766,10 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let windowDrag, let window {
+            window.setFrameOrigin(windowDrag.origin(forMouse: NSEvent.mouseLocation))
+            return
+        }
         super.mouseDragged(with: event)
         emitMouseMove(with: event)
     }

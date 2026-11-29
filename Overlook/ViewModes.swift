@@ -28,19 +28,22 @@ struct ViewOnlyToggle: View {
     }
 }
 
-/// View › View Only (⇧⌘M), with a check mark while the key window is view only. It sits after the
-/// panel entries and before the toolbar's and full-screen items.
+/// View › View Only (⇧⌘M) and View › Clean View (⌃⌘C), each with a check mark while it is on in
+/// the key window. They sit after the panel entries and before the toolbar's and full-screen
+/// items.
 ///
-/// While keys are going to the target the menus never see ⇧⌘M, so `InputManager` keeps it and
-/// the session turns view only on; with view only on, capture is off and this item's own key
+/// While keys are going to the target the menus never see ⇧⌘M or ⌃⌘C, so `InputManager` keeps
+/// them and the session acts on them. With view only on, capture is off and this item's own key
 /// equivalent turns it off again.
 struct ViewModeCommands: Commands {
     @FocusedObject private var session: ConsoleSession?
     @FocusedObject private var inputManager: InputManager?
     @FocusedObject private var connection: SessionConnection?
+    @FocusedObject private var windowState: ConsoleWindowState?
 
     static let viewOnlyTitle = "View Only"
     static let viewOnlySymbol = "eye"
+    static let cleanViewTitle = "Clean View"
 
     var body: some Commands {
         CommandGroup(before: .toolbar) {
@@ -59,6 +62,17 @@ struct ViewModeCommands: Commands {
                 isViewOnly: inputManager?.isViewOnly ?? false,
                 connectedDevice: connection?.connectedDevice
             ))
+
+            Toggle(Self.cleanViewTitle, isOn: Binding(
+                get: { windowState?.isCleanView ?? false },
+                set: { _ in
+                    guard NSApp.currentEvent.map(Self.isKeyRepeat) != true else { return }
+                    windowState?.toggleCleanView()
+                }
+            ))
+            .keyboardShortcut("c", modifiers: [.control, .command])
+            // Not in full screen; entering full screen ends it.
+            .disabled(!(windowState?.canToggleCleanView ?? false))
 
             Divider()
         }

@@ -289,6 +289,16 @@ To watch a target without touching it, turn on **view only**: press `⇧⌘M`, c
 - Press `⇧⌘M` again, choose the menu item, or click the eye to send input again.
 - Every new connection starts with input on. Reconnect keeps view only on.
 
+#### Clean view
+
+To share only the target's screen in a video meeting, turn on **clean view**: press `⌃⌘C` or choose **View › Clean View**. The title bar, the traffic lights, the toolbar and the window's shadow go, and the window is the video and nothing else. Nothing is drawn over it.
+
+- The video stays where it was on screen, and the stream does not reconnect.
+- Drag the top few points of the window to move it. Everything below that goes to the target as usual. Drag an edge to resize; the video keeps its shape.
+- The window is still listed as "Overlook - *device*", so a meeting app's window picker finds it.
+- Press `⌃⌘C` again or choose the menu item to leave. The window gets its old frame and chrome back; if you moved or resized it in clean view, the chrome comes back around the video where it is now.
+- Clean view is not available in full screen, and entering full screen leaves it.
+
 ### 4) More than one device
 
 Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second device. A device is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the device you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
@@ -403,6 +413,7 @@ Overlook includes a few “quality of life” shortcuts.
 - `⇧⌘T`: copies the text in an area of the screen (drag a box; see “Copy Text from Area” above).
 - `⌃⌥⌘B`: shows or hides the full-screen controls bar (see “Full-screen controls” above). Outside full screen it does nothing, but is still kept from the target.
 - `⇧⌘M`: turns view only on (see “View only” above). With view only on, keys stay on the Mac, so `⇧⌘M` (the **View** menu's) turns it off again.
+- `⌃⌘C`: turns clean view on or off (see “Clean view” above).
 - `⌘Q`: quits Overlook (releases any held keys and hangs up first).
 - `Esc`, only while the full-screen controls bar is showing: hides it, and is not sent to the target. Otherwise `Esc` goes to the target as usual.
 - `⌃⌥`, only while the pointer is captured in relative mode: press and let go to release the pointer. A chord that starts with `⌃⌥`, such as `⌃⌥⌘B` or `⌃⌥←`, does not release it.
@@ -411,7 +422,7 @@ The letters are the ones your keyboard layout types, as in any Mac menu: on Dvor
 
 Plain `⌘C` and `⌘V` are not on this list: they go to the target, so copy and paste work inside the remote machine.
 
-The first eight are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Ctrl+Alt+Win+B, Win+Shift+M and Win+Q are not reachable through Overlook. (`⌃` and `⌥` of `⌃⌥⌘B` do reach the target, pressed and let go, as `⇧` does for the `⇧⌘` chords.) `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, `⌃⌥⌘B` the **View** menu's **Show Full-Screen Controls** and `⇧⌘M` its **View Only**, so all seven work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
+The first nine are intercepted before they reach the target, so the target never receives them — on a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Ctrl+Alt+Win+B, Win+Shift+M, Ctrl+Win+C and Win+Q are not reachable through Overlook. (`⌃` and `⌥` of `⌃⌥⌘B` and `⌃` of `⌃⌘C` do reach the target, pressed and let go, as `⇧` does for the `⇧⌘` chords.) `⇧⌘C` and `⇧⌘V` are also the **Edit** menu's **Toggle OCR Selection** and **Paste Clipboard to Target**, `⇧⌘S`, `⇧⌘R` and `⇧⌘T` the **Capture** menu's shortcuts, `⌃⌥⌘B` the **View** menu's **Show Full-Screen Controls**, `⇧⌘M` its **View Only** and `⌃⌘C` its **Clean View**, so all eight work when keyboard capture is off as well. With keyboard capture off, `⌘C` and `⌘V` copy and paste in Overlook's own text fields as usual.
 
 Each acts once per press: holding the keys down does not repeat it.
 

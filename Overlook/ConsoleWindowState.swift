@@ -15,6 +15,11 @@ final class ConsoleWindowState: ObservableObject {
     /// The controls bar in full screen: up or down. Here rather than in the view, so ⌃⌥⌘B,
     /// Escape, a click on the video and the View menu reach it.
     let fullScreenControls = FullScreenControlsModel()
+    /// Clean view (⌃⌘C, View › Clean View): no title bar, traffic lights, toolbar or shadow, only
+    /// the video. Never in full screen. Set through `setCleanView`.
+    @Published private(set) var isCleanView = false
+    /// What clean view changed, to put back; nil outside clean view.
+    private var cleanViewSaved: CleanViewSavedChrome?
 
     private var observers: [NSObjectProtocol] = []
 
@@ -31,6 +36,9 @@ final class ConsoleWindowState: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
+        // What clean view saved belongs to the window it was saved from.
+        cleanViewSaved = nil
+        isCleanView = false
         self.window = window
         fullScreenControls.window = window
         isFullScreen = window?.styleMask.contains(.fullScreen) ?? false
@@ -38,6 +46,14 @@ final class ConsoleWindowState: ObservableObject {
 
         let center = NotificationCenter.default
         observers = [
+            // Clean view is not for full screen: the chrome comes back first. macOS keeps the
+            // frame the window has now for the return from full screen.
+            center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let window = note.object as? NSWindow else { return }
+                    self.leaveCleanView(window, restoringFrame: false)
+                }
+            },
             center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.isFullScreen = true }
             },
@@ -49,6 +65,115 @@ final class ConsoleWindowState: ObservableObject {
                 }
             },
         ]
+    }
+
+    // MARK: - Clean view
+
+    /// Whether clean view can be turned on or off: there is a window, and it is not in full screen.
+    var canToggleCleanView: Bool {
+        window != nil && !isFullScreen
+    }
+
+    /// ⌃⌘C and View › Clean View.
+    func toggleCleanView() {
+        setCleanView(!isCleanView)
+    }
+
+    /// Turns clean view on or off for this window. Only window settings change, so the
+    /// connection, the stream and input carry on as they were.
+    ///
+    /// On: the toolbar, the title, the traffic lights and the shadow go, the content runs under
+    /// the (transparent) title bar, and the window shrinks to the rect the video had, so the video
+    /// stays where it was on screen. The window stays titled, which SwiftUI's window needs to
+    /// become key, and resizable by its edges. It is made not movable: its hidden title bar would
+    /// otherwise move it on a drag meant for the target, so the top strip
+    /// (`CleanViewDragStrip`) moves it instead.
+    ///
+    /// Off: all of that comes back as it was, and the window gets its old frame back
+    /// (`CleanViewGeometry.restoredFrame`).
+    func setCleanView(_ cleanView: Bool) {
+        guard cleanView != isCleanView, let window else { return }
+        if cleanView {
+            guard !window.styleMask.contains(.fullScreen) else { return }
+            enterCleanView(window)
+        } else {
+            leaveCleanView(window, restoringFrame: true)
+        }
+    }
+
+    private func enterCleanView(_ window: NSWindow) {
+        let frame = window.frame
+        let layout = window.contentLayoutRect
+        let clean = CleanViewGeometry.cleanFrame(windowFrame: frame, contentLayoutRect: layout)
+        cleanViewSaved = CleanViewSavedChrome(
+            frame: frame,
+            cleanFrame: clean,
+            contentLayoutRect: layout,
+            titleVisibility: window.titleVisibility,
+            titlebarAppearsTransparent: window.titlebarAppearsTransparent,
+            titlebarSeparatorStyle: window.titlebarSeparatorStyle,
+            hadFullSizeContentView: window.styleMask.contains(.fullSizeContentView),
+            toolbarWasVisible: window.toolbar?.isVisible,
+            hasShadow: window.hasShadow,
+            isMovable: window.isMovable
+        )
+        // Before the frame changes, so the aspect-ratio delegate measures the video as the whole
+        // window from here on.
+        isCleanView = true
+        window.toolbar?.isVisible = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.styleMask.insert(.fullSizeContentView)
+        Self.setStandardButtonsHidden(true, in: window)
+        window.hasShadow = false
+        window.isMovable = false
+        window.setFrame(clean, display: true)
+    }
+
+    /// Puts back what clean view changed. `restoringFrame` is false on the way into full screen,
+    /// where the screen sets the frame.
+    private func leaveCleanView(_ window: NSWindow, restoringFrame: Bool) {
+        guard let saved = cleanViewSaved else { return }
+        cleanViewSaved = nil
+        let current = window.frame
+        window.hasShadow = saved.hasShadow
+        window.isMovable = saved.isMovable
+        Self.setStandardButtonsHidden(false, in: window)
+        if !saved.hadFullSizeContentView {
+            window.styleMask.remove(.fullSizeContentView)
+        }
+        window.titlebarAppearsTransparent = saved.titlebarAppearsTransparent
+        window.titlebarSeparatorStyle = saved.titlebarSeparatorStyle
+        window.titleVisibility = saved.titleVisibility
+        if let visible = saved.toolbarWasVisible {
+            window.toolbar?.isVisible = visible
+        }
+        isCleanView = false
+        guard restoringFrame else { return }
+        window.setFrame(CleanViewGeometry.restoredFrame(
+            savedFrame: saved.frame,
+            cleanFrame: saved.cleanFrame,
+            currentFrame: current,
+            contentLayoutRect: saved.contentLayoutRect,
+            visibleFrame: (window.screen ?? NSScreen.main)?.visibleFrame
+        ), display: true)
+    }
+
+    private static func setStandardButtonsHidden(_ hidden: Bool, in window: NSWindow) {
+        for type: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(type)?.isHidden = hidden
+        }
+    }
+
+    /// The part of `window` the video fills: all of it in clean view, the content below the title
+    /// bar and toolbar otherwise.
+    func videoAreaSize(of window: NSWindow) -> NSSize {
+        CleanViewGeometry.videoAreaSize(
+            windowFrame: window.frame,
+            contentLayoutRect: window.contentLayoutRect,
+            isCleanView: isCleanView && window === self.window
+        )
     }
 
     /// Fit window to guest: resizes this window, and no other, so its content is the video's

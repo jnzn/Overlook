@@ -9,8 +9,8 @@ import Carbon.HIToolbox
 class InputManager: ObservableObject {
     /// The app's own chords that keyboard capture keeps rather than sends: ⇧⌘S, ⇧⌘R, ⇧⌘C for
     /// OCR copy mode, ⇧⌘T for copying the text in an area of the screen, ⌃⌥⌘B for the
-    /// full-screen controls and ⇧⌘M for view only. Capture swallows every key before the menus
-    /// can see it, so it reproduces them itself.
+    /// full-screen controls, ⇧⌘M for view only and ⌃⌘C for clean view. Capture swallows every
+    /// key before the menus can see it, so it reproduces them itself.
     enum LocalShortcut: Equatable {
         case saveScreenshot
         case toggleRecording
@@ -18,6 +18,7 @@ class InputManager: ObservableObject {
         case copyTextFromArea
         case toggleFullScreenControls
         case toggleViewOnly
+        case toggleCleanView
     }
 
     /// Where those chords go: this input manager's own session (`ConsoleSession` sets it), never
@@ -34,6 +35,7 @@ class InputManager: ObservableObject {
     ///   is kept from the target there too, like the others).
     /// - ⇧⌘M turns view only on. While it is on keys no longer go to the target, so the View
     ///   menu's own ⇧⌘M is the one that turns it off.
+    /// - ⌃⌘C turns clean view on or off.
     /// - ⌘Q quits Overlook, as in every other Mac app.
     ///
     /// All but ⌘Q are also menu shortcuts (Edit, Capture and View), reproduced here because capture
@@ -47,6 +49,7 @@ class InputManager: ObservableObject {
         case copyTextFromArea
         case toggleFullScreenControls
         case toggleViewOnly
+        case toggleCleanView
         case quit
 
         /// The letter the chord is on, matched against what the key types on the current layout
@@ -60,6 +63,7 @@ class InputManager: ObservableObject {
             case .copyTextFromArea: return "t"
             case .toggleFullScreenControls: return "b"
             case .toggleViewOnly: return "m"
+            case .toggleCleanView: return "c"
             case .quit: return "q"
             }
         }
@@ -75,6 +79,7 @@ class InputManager: ObservableObject {
             case .copyTextFromArea: return 17
             case .toggleFullScreenControls: return 11
             case .toggleViewOnly: return 46
+            case .toggleCleanView: return 8
             case .quit: return 12
             }
         }
@@ -86,6 +91,7 @@ class InputManager: ObservableObject {
             case .quit: return [.command]
             case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea, .toggleViewOnly: return [.command, .shift]
             case .toggleFullScreenControls: return [.control, .option, .command]
+            case .toggleCleanView: return [.control, .command]
             }
         }
     }
@@ -957,6 +963,8 @@ class InputManager: ObservableObject {
                         // ⇧ went to the target when it was pressed. Turning view only on stops
                         // capture, which releases it with everything else held there.
                         onLocalShortcut?(.toggleViewOnly)
+                    case .toggleCleanView:
+                        onLocalShortcut?(.toggleCleanView)
                     // The termination path releases held keys and hangs up before the process
                     // exits.
                     case .quit:
