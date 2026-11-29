@@ -323,7 +323,7 @@ The connection log (the toolbar's log button) shows what each connection did, st
 
 ### macOS shortcuts on the target
 
-macOS acts on some shortcuts itself before any app sees them: `⌘Tab`, `⌘Space`, Mission Control (`⌃↑`, `⌃←`, `⌃→`) and the screenshot keys `⇧⌘3`, `⇧⌘4` and `⇧⌘5`, among others. To send those to the target as well, turn on **Settings › Input › Send macOS shortcuts to the target** (off by default).
+macOS acts on some shortcuts itself before any app sees them: `⌘Tab`, `⌘Space`, Mission Control (`⌃↑`, `⌃←`, `⌃→`) and the screenshot keys `⇧⌘3`, `⇧⌘4` and `⇧⌘5`, among others. To send those to the target as well, turn on **Keyboard › macOS Shortcuts Go to Target**, or **Settings › Input › Send macOS shortcuts to the target**; they're the same setting, off by default.
 
 - It needs **Accessibility access**. The same section shows **Allowed**, or **Not allowed** with a button that asks macOS and opens **System Settings › Privacy & Security › Accessibility**, where Overlook's switch is. The status is checked again whenever a window comes forward.
 - It works only while keys are going to the target: a console window is in front, connected, not view only, and no panel or drag overlay is up. Otherwise macOS keeps its shortcuts as usual.

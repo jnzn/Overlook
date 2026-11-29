@@ -381,3 +381,41 @@ struct BootKeyInputTests {
         #expect(!input.bootKeys.isTapping)
     }
 }
+
+/// Keyboard › macOS Shortcuts Go to Target: the same setting as Settings › Input's switch.
+@MainActor
+@Suite("Keyboard menu: macOS Shortcuts Go to Target")
+struct KeyboardMenuMacOSShortcutsTests {
+    @Test func turningItOnSetsTheSettingAndAsksForAccessWhenThereIsNone() {
+        let scratch = ScratchDefaults()
+        let preferences = InputPreferences(defaults: scratch.defaults)
+        var asked = 0
+        KeyboardCommands.setSendsMacOSShortcuts(true, preferences: preferences, isTrusted: { false }, requestAccess: { asked += 1 })
+        #expect(preferences.sendsSystemShortcuts)
+        #expect(scratch.defaults.bool(forKey: InputPreferences.Keys.sendsSystemShortcuts))
+        #expect(asked == 1)
+    }
+
+    @Test func turningItOnWithAccessAsksNothing() {
+        let scratch = ScratchDefaults()
+        let preferences = InputPreferences(defaults: scratch.defaults)
+        var asked = 0
+        KeyboardCommands.setSendsMacOSShortcuts(true, preferences: preferences, isTrusted: { true }, requestAccess: { asked += 1 })
+        #expect(preferences.sendsSystemShortcuts)
+        #expect(asked == 0)
+    }
+
+    @Test func turningItOffAsksNothing() {
+        let scratch = ScratchDefaults()
+        let preferences = InputPreferences(defaults: scratch.defaults)
+        preferences.sendsSystemShortcuts = true
+        var asked = 0
+        KeyboardCommands.setSendsMacOSShortcuts(false, preferences: preferences, isTrusted: { false }, requestAccess: { asked += 1 })
+        #expect(!preferences.sendsSystemShortcuts)
+        #expect(asked == 0)
+    }
+
+    @Test func theTitle() {
+        #expect(KeyboardCommands.macOSShortcutsTitle == "macOS Shortcuts Go to Target")
+    }
+}

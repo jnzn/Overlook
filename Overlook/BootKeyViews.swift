@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - The No Signal overlay's button
@@ -84,10 +85,15 @@ struct KeyboardCommands: Commands {
     @FocusedObject private var bootKeys: BootKeyTapper?
     @FocusedObject private var connection: SessionConnection?
     @FocusedObject private var inputManager: InputManager?
+    /// App-wide, like Settings › Input's switch: on or off for every window.
+    @ObservedObject private var inputPreferences = InputPreferences.shared
 
     private var isConnected: Bool { Self.isAvailable(hasSession: bootKeys != nil, connectedDevice: connection?.connectedDevice) }
 
     static let ctrlAltDeleteTitle = "Send Ctrl+Alt+Delete"
+    /// Worded as a state, not an action, so its check mark reads as on or off next to Send
+    /// Ctrl+Alt+Delete, which is one.
+    static let macOSShortcutsTitle = "macOS Shortcuts Go to Target"
 
     var body: some Commands {
         CommandMenu("Keyboard") {
@@ -98,6 +104,22 @@ struct KeyboardCommands: Commands {
                 hasSession: inputManager != nil,
                 connectedDevice: connection?.connectedDevice,
                 isViewOnly: inputManager?.isViewOnly ?? false
+            ))
+
+            Divider()
+
+            // The same setting as Settings › Input › Send macOS shortcuts to the target. Always
+            // available: it is this Mac's, not the window's.
+            Toggle(Self.macOSShortcutsTitle, isOn: Binding(
+                get: { inputPreferences.sendsSystemShortcuts },
+                set: { on in
+                    Self.setSendsMacOSShortcuts(
+                        on,
+                        preferences: inputPreferences,
+                        isTrusted: { AXIsProcessTrusted() },
+                        requestAccess: { AccessibilityAccessModel().request() }
+                    )
+                }
             ))
 
             Divider()
@@ -125,6 +147,22 @@ struct KeyboardCommands: Commands {
     /// Whether the menu's items are enabled: the key window has a session, and it is connected.
     static func isAvailable(hasSession: Bool, connectedDevice: KVMDevice?) -> Bool {
         hasSession && connectedDevice != nil
+    }
+
+    /// Keyboard › macOS Shortcuts Go to Target: turns the setting on or off, and when turning it on
+    /// without Accessibility access, asks macOS for it (and opens the pane where the switch is),
+    /// since the event tap does nothing without it.
+    @MainActor
+    static func setSendsMacOSShortcuts(
+        _ on: Bool,
+        preferences: InputPreferences,
+        isTrusted: () -> Bool,
+        requestAccess: () -> Void
+    ) {
+        preferences.sendsSystemShortcuts = on
+        if on, !isTrusted() {
+            requestAccess()
+        }
     }
 
     /// Whether Send Ctrl+Alt+Delete is enabled: connected, and not view only.
