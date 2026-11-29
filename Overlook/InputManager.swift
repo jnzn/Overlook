@@ -4,6 +4,7 @@ import CoreGraphics
 import Combine
 import SwiftUI
 import Carbon.HIToolbox
+import ApplicationServices
 
 @MainActor
 class InputManager: ObservableObject {
@@ -280,6 +281,29 @@ class InputManager: ObservableObject {
     /// when, and turns it off again for every new connection.
     @Published private(set) var isViewOnly = false
 
+    /// The event tap that sends macOS's own shortcuts to the target (Settings › Input), installed
+    /// only while `SystemShortcutTapPolicy.wantsTap` (`updateSystemShortcutTap`). While it is, it
+    /// hands every key event to `handleTappedKeyEvent`, which takes it: macOS acts on none of
+    /// them, and the app (with its local key monitor) gets none of them either, so each key goes
+    /// to the target once, by the one path. Overlook's own chords and ⌃⌥ go through that path
+    /// too. Internal so tests can stand in one that installs nothing.
+    var systemShortcutTap: SystemShortcutTapping = SystemShortcutTap() {
+        didSet {
+            oldValue.remove()
+            configureSystemShortcutTap()
+            updateSystemShortcutTap()
+        }
+    }
+    /// Whether macOS allows Overlook Accessibility access, and whether Overlook is the active app.
+    /// Only the tests replace them.
+    var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
+    var isAppActive: () -> Bool = { NSApp.isActive }
+    /// Menus being tracked (the menu bar's, say): their keys are left to them.
+    private var openMenuCount = 0
+    private var menuObservers: [NSObjectProtocol] = []
+    private var systemShortcutsWatch: AnyCancellable?
+    private var didLogTapRefusal = false
+
     /// Whether a new HID socket wakes the target's display; see `wakeTargetDisplayIfWanted`.
     let connectionPreferences: ConnectionPreferences
     /// Reads the device's Keyboard Control setting before a display wake, and sends it.
@@ -335,6 +359,26 @@ class InputManager: ObservableObject {
         bootKeys.send = { [weak self] key, isDown in
             self?.sendBootKey(key, isDown: isDown)
         }
+
+        configureSystemShortcutTap()
+        // `@Published` sends the new value before it is stored, so it is passed along.
+        systemShortcutsWatch = self.inputPreferences.$sendsSystemShortcuts
+            .dropFirst()
+            .sink { [weak self] enabled in
+                self?.updateSystemShortcutTap(enabled: enabled)
+            }
+        let center = NotificationCenter.default
+        menuObservers = [
+            center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.openMenuCount += 1 }
+            },
+            center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.openMenuCount = max(0, self.openMenuCount - 1)
+                }
+            },
+        ]
     }
     
     func setup(with webRTCManager: WebRTCManager) {
@@ -755,6 +799,7 @@ class InputManager: ObservableObject {
 
     func startKeyboardCapture() {
         guard !isViewOnly else { return }
+        defer { updateSystemShortcutTap() }
         guard keyEventMonitor == nil else {
             isCapturing = true
             isKeyboardCaptureEnabled = true
@@ -777,11 +822,13 @@ class InputManager: ObservableObject {
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.releaseRemoteHeldKeys()
+                    self?.updateSystemShortcutTap()
                 }
             },
             center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.syncRemoteCapsLock()
+                    self?.updateSystemShortcutTap()
                 }
             },
         ]
@@ -800,6 +847,7 @@ class InputManager: ObservableObject {
         }
         keyboardFocusObservers.removeAll()
         releaseRemoteHeldKeys()
+        updateSystemShortcutTap()
 
         if !isMouseCaptureEnabled {
             isCapturing = false
@@ -840,6 +888,63 @@ class InputManager: ObservableObject {
         let wasCapturing = isKeyboardCaptureEnabled
         handleKeyEvent(event)
         return wasCapturing ? nil : event
+    }
+
+    // MARK: - macOS shortcuts to the target
+
+    private func configureSystemShortcutTap() {
+        systemShortcutTap.handle = { [weak self] event in
+            self?.handleTappedKeyEvent(event) ?? false
+        }
+        systemShortcutTap.onReenabled = { [weak self] in
+            guard let self else { return }
+            // Keys may have gone up while the tap was off; nothing is left held on the target.
+            self.log.notice(.hid, "macOS turned the shortcut event tap off; it is back on, and held keys were released")
+            self.releaseRemoteHeldKeys()
+        }
+    }
+
+    /// Installs the system-shortcut tap when `SystemShortcutTapPolicy.wantsTap`, and removes it
+    /// otherwise. Runs whenever one of the things it depends on may have changed: capture starting
+    /// or stopping (view only included), this window becoming or stopping being key, Overlook
+    /// becoming or stopping being the active app, and the setting. `enabled` is the setting's new
+    /// value while it is changing.
+    func updateSystemShortcutTap(enabled: Bool? = nil) {
+        let wanted = SystemShortcutTapPolicy.wantsTap(
+            isEnabled: enabled ?? inputPreferences.sendsSystemShortcuts,
+            isAccessAllowed: isAccessibilityTrusted(),
+            isAppActive: isAppActive(),
+            isWindowKey: focusGate.isWindowKey,
+            isCapturingKeys: isKeyboardCaptureEnabled,
+            isViewOnly: isViewOnly
+        )
+        if wanted {
+            guard !systemShortcutTap.isInstalled else { return }
+            if systemShortcutTap.install() {
+                didLogTapRefusal = false
+            } else if !didLogTapRefusal {
+                didLogTapRefusal = true
+                log.warning(.hid, "macOS refused the event tap for macOS shortcuts; they stay with this Mac")
+            }
+        } else if systemShortcutTap.isInstalled {
+            systemShortcutTap.remove()
+        }
+    }
+
+    /// A key event from the system-shortcut tap. Taken (true) while this window's keys are going
+    /// to the target and no menu is open: it is handled exactly as the local key monitor handles
+    /// one, Overlook's chords and ⌃⌥ included, and goes nowhere else. Otherwise it is left to
+    /// macOS and the app as it was.
+    func handleTappedKeyEvent(_ cgEvent: CGEvent) -> Bool {
+        guard SystemShortcutTapPolicy.takesEvent(
+            isAppActive: isAppActive(),
+            isWindowKey: focusGate.isWindowKey,
+            isCapturingKeys: isKeyboardCaptureEnabled,
+            isViewOnly: isViewOnly,
+            isMenuOpen: openMenuCount > 0
+        ), let event = NSEvent(cgEvent: cgEvent) else { return false }
+        handleKeyEvent(event)
+        return true
     }
 
     // MARK: - The session's window
@@ -884,6 +989,8 @@ class InputManager: ObservableObject {
     func windowDidBecomeKey(windowNumber: Int) {
         focusGate.windowDidBecomeKey(windowNumber: windowNumber)
         syncRemoteCapsLock()
+        // Accessibility access may have been given meanwhile, in System Settings.
+        updateSystemShortcutTap()
     }
 
     /// The window stopped being key, to another console, a sheet, or another app. Its keys'
@@ -897,6 +1004,7 @@ class InputManager: ObservableObject {
         releaseRemoteHeldKeys()
         unlockPointer()
         releaseRemoteHeldButtons()
+        updateSystemShortcutTap()
     }
 
     private func handleKeyEvent(_ event: NSEvent) {
@@ -1605,7 +1713,7 @@ class InputManager: ObservableObject {
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
 
-        for observer in pointerLockObservers + keyboardFocusObservers + windowObservers {
+        for observer in pointerLockObservers + keyboardFocusObservers + windowObservers + menuObservers {
             NotificationCenter.default.removeObserver(observer)
         }
         deviceEventTask?.cancel()

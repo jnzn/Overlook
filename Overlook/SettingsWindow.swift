@@ -62,7 +62,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
                 CapturePreferences.Keys.showsRegionOutline,
             ]
         case .input:
-            return [InputPreferences.Keys.relativeSensitivity, InputPreferences.Keys.unacceleratedInput]
+            return [
+                InputPreferences.Keys.relativeSensitivity,
+                InputPreferences.Keys.unacceleratedInput,
+                InputPreferences.Keys.sendsSystemShortcuts,
+            ]
         case .network:
             return [NetworkPreferences.Keys.mediaAddresses]
         }
@@ -516,11 +520,23 @@ extension InputManager.InterceptedChord {
     }
 }
 
+/// The text of the "macOS shortcuts" section in Settings › Input.
+enum SystemShortcutsSettingsText {
+    static let header = "macOS shortcuts"
+    static let toggle = "Send macOS shortcuts to the target"
+    static let accessRow = "Accessibility access"
+    static let allowed = "Allowed"
+    static let notAllowed = "Not allowed"
+    static let openSettings = "Open Accessibility Settings…"
+    static let footer = "While keys are going to the target, ⌘Tab, ⌘Space, Mission Control and ⇧⌘3/4/5 go to the target instead of this Mac. Overlook's own shortcuts below still stay here. Power, Touch ID and password fields can't be caught."
+}
+
 private struct InputSettingsPane: View {
     @ObservedObject var preferences: InputPreferences
+    @StateObject private var access = AccessibilityAccessModel()
 
     var body: some View {
-        SettingsPane(tab: .input, fallbackHeight: 550) {
+        SettingsPane(tab: .input, fallbackHeight: 680) {
             Section {
                 LabeledContent("Local sensitivity") {
                     HStack {
@@ -548,6 +564,30 @@ private struct InputSettingsPane: View {
             }
 
             Section {
+                Toggle(SystemShortcutsSettingsText.toggle, isOn: $preferences.sendsSystemShortcuts)
+                    .help("Needs Accessibility access. Applies at once in every window.")
+                LabeledContent(SystemShortcutsSettingsText.accessRow) {
+                    if access.isAllowed {
+                        Label(SystemShortcutsSettingsText.allowed, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(SystemShortcutsSettingsText.notAllowed)
+                                .foregroundStyle(.secondary)
+                            Button(SystemShortcutsSettingsText.openSettings) {
+                                access.request()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            } header: {
+                Text(SystemShortcutsSettingsText.header)
+            } footer: {
+                SettingsCaption(SystemShortcutsSettingsText.footer)
+            }
+
+            Section {
                 ForEach(OverlookShortcut.all) { shortcut in
                     LabeledContent(shortcut.action) {
                         Text(shortcut.keys)
@@ -560,6 +600,13 @@ private struct InputSettingsPane: View {
             } footer: {
                 SettingsCaption("These stay with Overlook while keys are being sent to the target, so the target never receives them. Every other shortcut, ⌘C and ⌘V included, goes to the target then.")
             }
+        }
+        // Coming back from System Settings, the Settings window becomes key again.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            access.refresh()
+        }
+        .onAppear {
+            access.refresh()
         }
     }
 }

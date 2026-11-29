@@ -53,7 +53,9 @@ struct SettingsWindowTests {
             "overlook.capture.screenshotsFolder", "overlook.capture.recordingsFolder",
             "overlook.capture.showsRegionOutline",
         ])
-        #expect(SettingsTab.input.storedKeys == ["overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput"])
+        #expect(SettingsTab.input.storedKeys == [
+            "overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput", "overlook.input.sendSystemShortcuts",
+        ])
         #expect(SettingsTab.network.storedKeys == ["overlook.network.mediaAddresses"])
     }
 
@@ -78,6 +80,7 @@ struct SettingsWindowTests {
         let input = InputPreferences(defaults: defaults)
         input.relativeSensitivity = 1.75
         input.useUnacceleratedRelativeInput = true
+        input.sendsSystemShortcuts = true
 
         let network = NetworkPreferences(defaults: defaults)
         network.mediaAddresses = .all

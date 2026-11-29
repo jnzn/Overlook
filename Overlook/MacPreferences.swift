@@ -12,12 +12,14 @@ import Combine
 
 // MARK: - Input
 
-/// Relative mouse mode on this Mac: the local sensitivity and whether raw counts are sent.
+/// Relative mouse mode on this Mac (the local sensitivity and whether raw counts are sent), and
+/// whether macOS's own shortcuts go to the target.
 @MainActor
 final class InputPreferences: ObservableObject {
     enum Keys {
         static let relativeSensitivity = "overlook.relativeMouseSensitivity"
         static let unacceleratedInput = "overlook.relativeMouseUnacceleratedInput"
+        static let sendsSystemShortcuts = "overlook.input.sendSystemShortcuts"
     }
 
     /// The range and step the Settings slider offers.
@@ -37,6 +39,13 @@ final class InputPreferences: ObservableObject {
         didSet { defaults.set(useUnacceleratedRelativeInput, forKey: Keys.unacceleratedInput) }
     }
 
+    /// While keys are going to the target, ⌘Tab, ⌘Space, Mission Control, ⇧⌘3/4/5 and macOS's
+    /// other shortcuts go there too, through an event tap (`SystemShortcutTap`), which needs
+    /// Accessibility access. Off unless turned on.
+    @Published var sendsSystemShortcuts: Bool {
+        didSet { defaults.set(sendsSystemShortcuts, forKey: Keys.sendsSystemShortcuts) }
+    }
+
     /// The app's, on this Mac's own defaults (the test host's suite when hosting the tests).
     static let shared = InputPreferences(defaults: AppEnvironment.defaults)
 
@@ -51,6 +60,7 @@ final class InputPreferences: ObservableObject {
         self.defaults = defaults
         relativeSensitivity = (defaults.object(forKey: Keys.relativeSensitivity) as? Double) ?? 1.0
         useUnacceleratedRelativeInput = defaults.bool(forKey: Keys.unacceleratedInput)
+        sendsSystemShortcuts = defaults.bool(forKey: Keys.sendsSystemShortcuts)
     }
 }
 

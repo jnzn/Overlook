@@ -443,6 +443,15 @@ Each acts once per press: holding the keys down does not repeat it.
 
 Each one needs exactly its own modifiers. With `⌥` or `⌃` also held (`⌃⇧⌘V`, `⌥⇧⌘C`, `⌥⇧⌘S`, `⌥⇧⌘T`), or `⇧` dropped from a `⇧⌘` chord (`⌘C`, `⌘V`, `⌘S`, `⌘T`), or added to `⌘Q` or `⌃⌥⌘B`, or `⌃` or `⌥` dropped from `⌃⌥⌘B` (`⌘B`, `⌥⌘B`, `⌃⌘B`), the keystroke goes to the target as usual. Caps Lock and Fn don't count either way.
 
+### macOS shortcuts on the target
+
+macOS acts on some shortcuts itself before any app sees them: `⌘Tab`, `⌘Space`, Mission Control (`⌃↑`, `⌃←`, `⌃→`) and the screenshot keys `⇧⌘3`, `⇧⌘4` and `⇧⌘5`, among others. To send those to the target as well, turn on **Settings › Input › Send macOS shortcuts to the target** (off by default).
+
+- It needs **Accessibility access**. The same section shows **Allowed**, or **Not allowed** with a button that asks macOS and opens **System Settings › Privacy & Security › Accessibility**, where Overlook's switch is. The status is checked again whenever a window comes forward.
+- It works only while keys are going to the target: a console window is in front, connected, not view only, and no panel or drag overlay is up. Otherwise macOS keeps its shortcuts as usual.
+- Overlook's own shortcuts above still stay with Overlook, and `⌃⌥` still releases a captured pointer.
+- The power button, Touch ID and password fields (secure input) can't be caught.
+
 ### Menu bar menu
 
 Overlook has no global shortcuts: nothing it does is triggered by keys pressed while another app is in front. The menu bar item's menu (right-click the item) has **Quick Connect**, **Scan for Devices**, **Enable OCR** and the rest; choose them with the mouse. The key equivalents shown next to them (`⌘K` Quick Connect, `⇧⌘D` Scan for Devices, `⌘O` Enable OCR) only work while that menu is open.

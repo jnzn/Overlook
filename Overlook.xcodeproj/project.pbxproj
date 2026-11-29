@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0100016B /* SystemShortcutTapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016B /* SystemShortcutTapTests.swift */; };
+		0100016A /* SystemShortcutTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016A /* SystemShortcutTap.swift */; };
 		01000169 /* CtrlAltDeleteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000169 /* CtrlAltDeleteTests.swift */; };
 		01000168 /* WindowSizeMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000168 /* WindowSizeMenuTests.swift */; };
 		01000167 /* WindowSizeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000167 /* WindowSizeMenu.swift */; };
@@ -160,6 +162,8 @@
 		02000167 /* WindowSizeMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenu.swift; sourceTree = "<group>"; };
 		02000168 /* WindowSizeMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenuTests.swift; sourceTree = "<group>"; };
 		02000169 /* CtrlAltDeleteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CtrlAltDeleteTests.swift; sourceTree = "<group>"; };
+		0200016A /* SystemShortcutTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcutTap.swift; sourceTree = "<group>"; };
+		0200016B /* SystemShortcutTapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcutTapTests.swift; sourceTree = "<group>"; };
 		02000162 /* BootKeyTappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTappingTests.swift; sourceTree = "<group>"; };
 		02000161 /* BootKeyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyViews.swift; sourceTree = "<group>"; };
 		02000160 /* BootKeyTapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTapping.swift; sourceTree = "<group>"; };
@@ -347,6 +351,7 @@
 				0200015E /* TargetSignal.swift */,
 				02000160 /* BootKeyTapping.swift */,
 				02000161 /* BootKeyViews.swift */,
+				0200016A /* SystemShortcutTap.swift */,
 				02000167 /* WindowSizeMenu.swift */,
 				02000165 /* CleanView.swift */,
 				02000163 /* ViewModes.swift */,
@@ -463,6 +468,7 @@
 				0200015D /* FullScreenControlsTests.swift */,
 				0200015F /* TargetSignalTests.swift */,
 				02000162 /* BootKeyTappingTests.swift */,
+				0200016B /* SystemShortcutTapTests.swift */,
 				02000169 /* CtrlAltDeleteTests.swift */,
 				02000168 /* WindowSizeMenuTests.swift */,
 				02000166 /* CleanViewTests.swift */,
@@ -619,6 +625,7 @@
 				0100015E /* TargetSignal.swift in Sources */,
 				01000160 /* BootKeyTapping.swift in Sources */,
 				01000161 /* BootKeyViews.swift in Sources */,
+				0100016A /* SystemShortcutTap.swift in Sources */,
 				01000167 /* WindowSizeMenu.swift in Sources */,
 				01000165 /* CleanView.swift in Sources */,
 				01000163 /* ViewModes.swift in Sources */,
@@ -729,6 +736,7 @@
 				0100015D /* FullScreenControlsTests.swift in Sources */,
 				0100015F /* TargetSignalTests.swift in Sources */,
 				01000162 /* BootKeyTappingTests.swift in Sources */,
+				0100016B /* SystemShortcutTapTests.swift in Sources */,
 				01000169 /* CtrlAltDeleteTests.swift in Sources */,
 				01000168 /* WindowSizeMenuTests.swift in Sources */,
 				01000166 /* CleanViewTests.swift in Sources */,
