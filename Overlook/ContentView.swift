@@ -894,18 +894,22 @@ struct WindowAspectRatioSetter: NSViewRepresentable {
         if context.coordinator.didInitialResizeForAspect == false {
             context.coordinator.didInitialResizeForAspect = true
 
-            let currentFrame = window.frame
+            // The window takes the video's shape once, when the first video size arrives: same
+            // width and top-left corner, never past the screen's visible frame, and not at all
+            // while the window fills the screen (it stays filled, the video letterboxed).
             let currentLayout = context.coordinator.videoAreaSize(of: window)
-            let deltaH = currentFrame.size.height - currentLayout.height
-
-            if currentLayout.width > 0 {
-                let desiredLayoutHeight = currentLayout.width * (aspect.height / aspect.width)
-                if desiredLayoutHeight.isFinite, desiredLayoutHeight > 0 {
-                    var newFrame = currentFrame
-                    newFrame.size.height = desiredLayoutHeight + deltaH
-                    DispatchQueue.main.async {
-                        window.setFrame(newFrame, display: true)
-                    }
+            let chrome = NSSize(
+                width: window.frame.width - currentLayout.width,
+                height: window.frame.height - currentLayout.height
+            )
+            if let newFrame = VideoAspectSizing.reshaped(
+                frame: window.frame,
+                chrome: chrome,
+                aspect: Double(aspect.width / aspect.height),
+                visibleFrame: window.screen?.visibleFrame
+            ) {
+                DispatchQueue.main.async {
+                    window.setFrame(newFrame, display: true)
                 }
             }
         }
@@ -962,53 +966,45 @@ struct WindowAspectRatioSetter: NSViewRepresentable {
         private func adjustFrameToVideoAspect(window: NSWindow) {
             guard let aspect = videoAspect, aspect.isFinite, aspect > 0 else { return }
 
-            let currentFrame = window.frame
             let currentLayout = videoAreaSize(of: window)
-
-            let deltaH = currentFrame.size.height - currentLayout.height
-
-            guard currentLayout.width > 0 else { return }
-
-            let desiredLayoutH = currentLayout.width / aspect
-            guard desiredLayoutH.isFinite, desiredLayoutH > 0 else { return }
-
-            var newFrame = currentFrame
-            newFrame.size.height = desiredLayoutH + deltaH
-            newFrame.origin.y += currentFrame.size.height - newFrame.size.height
+            let chrome = NSSize(
+                width: window.frame.width - currentLayout.width,
+                height: window.frame.height - currentLayout.height
+            )
+            guard let newFrame = VideoAspectSizing.reshaped(
+                frame: window.frame,
+                chrome: chrome,
+                aspect: aspect,
+                visibleFrame: window.screen?.visibleFrame
+            ) else { return }
             window.setFrame(newFrame, display: true, animate: false)
         }
     }
 }
 
 extension WindowAspectRatioSetter.Coordinator: WindowDelegateParticipant {
+    /// Holds an edge drag to the video's shape. Every other resize keeps its size: macOS filling
+    /// or tiling the window and Zoom (they go through `setFrame(_:display:animate:)`, which asks
+    /// this too), and the frames Overlook sets itself. See `VideoAspectSizing`.
     func window(_ sender: NSWindow, willResizeTo frameSize: NSSize) -> NSSize {
         guard let aspect = videoAspect else { return frameSize }
 
         let currentFrame = sender.frame.size
         let currentLayout = videoAreaSize(of: sender)
+        let chrome = NSSize(
+            width: currentFrame.width - currentLayout.width,
+            height: currentFrame.height - currentLayout.height
+        )
 
-        let deltaW = currentFrame.width - currentLayout.width
-        let deltaH = currentFrame.height - currentLayout.height
-
-        let proposedLayoutW = frameSize.width - deltaW
-        let proposedLayoutH = frameSize.height - deltaH
-
-        guard proposedLayoutW > 0, proposedLayoutH > 0 else { return frameSize }
-
-        let dw = abs(frameSize.width - currentFrame.width)
-        let dh = abs(frameSize.height - currentFrame.height)
-
-        let constrained: NSSize
-        if dw >= dh {
-            let desiredLayoutH = proposedLayoutW / aspect
-            constrained = NSSize(width: frameSize.width, height: desiredLayoutH + deltaH)
-        } else {
-            let desiredLayoutW = proposedLayoutH * aspect
-            constrained = NSSize(width: desiredLayoutW + deltaW, height: frameSize.height)
-        }
-
-        // SwiftUI's own delegate is asked after this, with the constrained size, by the interposer.
-        return constrained
+        // SwiftUI's own delegate is asked after this, with the result, by the interposer.
+        return VideoAspectSizing.resize(
+            proposed: frameSize,
+            current: currentFrame,
+            chrome: chrome,
+            aspect: aspect,
+            isLiveResize: sender.inLiveResize,
+            visibleSize: sender.screen?.visibleFrame.size
+        )
     }
 
     /// The toolbar stays in full screen and hides with the menu bar.

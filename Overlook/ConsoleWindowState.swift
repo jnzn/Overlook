@@ -248,3 +248,91 @@ struct ConsoleWindowHook: NSViewRepresentable {
 
     func updateNSView(_ nsView: WindowHookView, context: Context) {}
 }
+
+/// How a console window keeps to the video's shape.
+///
+/// An edge drag is held to the video's shape, and nothing else is: macOS filling or tiling the
+/// window, Zoom, and the frames Overlook sets itself (Window Size, Fit window to guest, clean
+/// view) keep the size they ask for, and the video is letterboxed inside it. The window takes
+/// the video's shape on its own only when a video size first arrives and on leaving full screen,
+/// and then never past the screen's visible frame, and not while it fills the screen.
+///
+/// macOS's Fill goes through `setFrame(_:display:animate:)`, which asks the delegate's
+/// will-resize as a drag does. Held to the video's shape there, a filled window kept the full
+/// width and took the height that goes with it, which on a 16:10 video is taller than the
+/// screen, so it ran off the bottom.
+enum VideoAspectSizing {
+    /// The frame size a resize to `proposed` ends at. `chrome` is the window's size outside the
+    /// video area (title bar and toolbar). A drag follows the edge that moved more; a size that
+    /// would not fit `visibleSize` is fitted inside the proposed size instead.
+    static func resize(
+        proposed: NSSize,
+        current: NSSize,
+        chrome: NSSize,
+        aspect: Double,
+        isLiveResize: Bool,
+        visibleSize: NSSize?
+    ) -> NSSize {
+        guard isLiveResize, aspect.isFinite, aspect > 0 else { return proposed }
+        let videoW = proposed.width - chrome.width
+        let videoH = proposed.height - chrome.height
+        guard videoW > 0, videoH > 0 else { return proposed }
+
+        let dw = abs(proposed.width - current.width)
+        let dh = abs(proposed.height - current.height)
+        let held = dw >= dh
+            ? NSSize(width: proposed.width, height: videoW / aspect + chrome.height)
+            : NSSize(width: videoH * aspect + chrome.width, height: proposed.height)
+
+        if let visibleSize, held.width > visibleSize.width + 0.5 || held.height > visibleSize.height + 0.5 {
+            let bounds = NSSize(
+                width: min(proposed.width, visibleSize.width),
+                height: min(proposed.height, visibleSize.height)
+            )
+            return fitted(within: bounds, chrome: chrome, aspect: aspect) ?? proposed
+        }
+        return held
+    }
+
+    /// The largest frame size inside `bounds` whose video area has the video's shape.
+    static func fitted(within bounds: NSSize, chrome: NSSize, aspect: Double) -> NSSize? {
+        let availW = bounds.width - chrome.width
+        let availH = bounds.height - chrome.height
+        guard availW > 0, availH > 0, aspect.isFinite, aspect > 0 else { return nil }
+        let videoW = min(availW, availH * aspect)
+        return NSSize(width: videoW + chrome.width, height: videoW / aspect + chrome.height)
+    }
+
+    /// Whether `frame` fills `visibleFrame`, to within a point: macOS's Fill, or a maximized
+    /// window.
+    static func fills(_ frame: NSRect, visibleFrame: NSRect) -> Bool {
+        frame.width >= visibleFrame.width - 1 && frame.height >= visibleFrame.height - 1
+    }
+
+    /// The frame that gives a window the video's shape: the same width and top-left corner, or,
+    /// if that would be taller or wider than the visible frame, the largest that fits it, kept on
+    /// screen. Nil when the window fills the screen (it stays filled, letterboxed) or already has
+    /// that frame.
+    static func reshaped(frame: NSRect, chrome: NSSize, aspect: Double, visibleFrame: NSRect?) -> NSRect? {
+        guard aspect.isFinite, aspect > 0 else { return nil }
+        if let visibleFrame, fills(frame, visibleFrame: visibleFrame) { return nil }
+        let videoW = frame.width - chrome.width
+        guard videoW > 0 else { return nil }
+
+        var size = NSSize(width: frame.width, height: videoW / aspect + chrome.height)
+        if let visibleFrame, size.width > visibleFrame.width + 0.5 || size.height > visibleFrame.height + 0.5 {
+            guard let fit = fitted(within: visibleFrame.size, chrome: chrome, aspect: aspect) else { return nil }
+            size = fit
+        }
+
+        var result = NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+        if let visibleFrame {
+            if result.maxY > visibleFrame.maxY { result.origin.y = visibleFrame.maxY - result.height }
+            if result.minY < visibleFrame.minY { result.origin.y = visibleFrame.minY }
+            if result.maxX > visibleFrame.maxX { result.origin.x = max(visibleFrame.minX, visibleFrame.maxX - result.width) }
+        }
+        let unchanged = abs(result.width - frame.width) < 0.5 && abs(result.height - frame.height) < 0.5
+            && abs(result.minX - frame.minX) < 0.5 && abs(result.minY - frame.minY) < 0.5
+        return unchanged ? nil : result
+    }
+}

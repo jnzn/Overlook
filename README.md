@@ -275,6 +275,7 @@ To share only the target's screen in a video meeting, turn on **clean view**: pr
 - **Fit to Screen** is the largest size at the video's shape that fits the screen (without the menu bar and Dock).
 - A size that does not fit the screen is greyed out, marked "won't fit".
 - The window keeps its top-left corner, and moves only as far as it must to stay on screen.
+- Dragging an edge keeps the video's shape. Filling the screen (dragging the window to the top of the screen), tiling or Zoom keeps the size macOS gives the window, and the video gets black bars at the sides or top and bottom.
 - Not available until there is video, or in full screen. In clean view the sizes are of the whole window.
 
 ### When the target reboots

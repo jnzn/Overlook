@@ -177,3 +177,140 @@ struct WindowSizeModelTests {
         #expect(abs(window.frame.height - item.videoAreaSize.height) <= 1)
     }
 }
+
+/// The console window and the video's shape: an edge drag is held to it, macOS's Fill and
+/// Overlook's own frames are not, and nothing worked out from the shape runs off the screen.
+@Suite("Window and video shape")
+struct VideoAspectSizingTests {
+    /// A 16-inch MacBook Pro's visible frame below the menu bar, and Overlook's title bar and
+    /// toolbar.
+    static let visible = NSRect(x: 0, y: 0, width: 1728, height: 1079)
+    static let chrome = NSSize(width: 0, height: 52)
+    /// The Fit this Mac full-screen size, 3456 × 2160.
+    static let aspect = 1.6
+
+    /// macOS's Fill (drag to the top of the screen) goes through `setFrame(_:display:animate:)`,
+    /// which asks will-resize too. Not a live resize, so the window keeps the screen's size and
+    /// the video is letterboxed: it used to keep the width, take a 1132-point height and run off
+    /// the bottom.
+    @Test func fillKeepsTheSizeMacOSGivesIt() {
+        let size = VideoAspectSizing.resize(
+            proposed: Self.visible.size,
+            current: NSSize(width: 1200, height: 802),
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            isLiveResize: false,
+            visibleSize: Self.visible.size
+        )
+        #expect(size == Self.visible.size)
+    }
+
+    @Test func draggingAnEdgeSideToSideKeepsTheVideosShape() {
+        let size = VideoAspectSizing.resize(
+            proposed: NSSize(width: 1000, height: 802),
+            current: NSSize(width: 1200, height: 802),
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            isLiveResize: true,
+            visibleSize: Self.visible.size
+        )
+        #expect(size == NSSize(width: 1000, height: 1000 / 1.6 + 52))
+    }
+
+    @Test func draggingAnEdgeUpAndDownKeepsTheVideosShape() {
+        let size = VideoAspectSizing.resize(
+            proposed: NSSize(width: 1200, height: 652),
+            current: NSSize(width: 1200, height: 802),
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            isLiveResize: true,
+            visibleSize: Self.visible.size
+        )
+        #expect(size == NSSize(width: 600 * 1.6, height: 652))
+    }
+
+    /// A drag to the screen's full width would need more height than there is; the size is
+    /// fitted inside what there is instead.
+    @Test func aDragNeverTakesTheWindowPastTheScreen() {
+        let size = VideoAspectSizing.resize(
+            proposed: NSSize(width: 1728, height: 900),
+            current: NSSize(width: 1400, height: 927),
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            isLiveResize: true,
+            visibleSize: Self.visible.size
+        )
+        #expect(size.height <= Self.visible.height)
+        #expect(size.width <= 1728)
+        #expect(abs((size.width - Self.chrome.width) / (size.height - Self.chrome.height) - Self.aspect) < 0.001)
+    }
+
+    @Test func noVideoAreaLeavesTheSizeAlone() {
+        let proposed = NSSize(width: 300, height: 40)
+        let size = VideoAspectSizing.resize(
+            proposed: proposed,
+            current: NSSize(width: 1200, height: 802),
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            isLiveResize: true,
+            visibleSize: Self.visible.size
+        )
+        #expect(size == proposed)
+    }
+
+    @Test func fittedIsTheLargestSizeWithTheVideosShape() throws {
+        let size = try #require(VideoAspectSizing.fitted(within: Self.visible.size, chrome: Self.chrome, aspect: Self.aspect))
+        #expect(abs(size.width - 1027 * 1.6) < 0.001)
+        #expect(abs(size.height - 1079) < 0.001)
+    }
+
+    /// A video size arriving while the window fills the screen leaves it filled, letterboxed.
+    @Test func aFilledWindowIsNotReshaped() {
+        #expect(VideoAspectSizing.reshaped(
+            frame: Self.visible,
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            visibleFrame: Self.visible
+        ) == nil)
+    }
+
+    @Test func reshapingKeepsTheWidthAndTopLeftCorner() throws {
+        let frame = NSRect(x: 100, y: 200, width: 1000, height: 700)
+        let reshaped = try #require(VideoAspectSizing.reshaped(
+            frame: frame,
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            visibleFrame: Self.visible
+        ))
+        #expect(reshaped.width == 1000)
+        #expect(reshaped.height == 1000 / 1.6 + 52)
+        #expect(reshaped.minX == 100)
+        #expect(reshaped.maxY == frame.maxY)
+    }
+
+    /// The old reshape kept the width whatever the height came to: on a wide window that ran
+    /// off the screen.
+    @Test func reshapingTooTallFitsTheScreenAndStaysOnIt() throws {
+        let frame = NSRect(x: 0, y: 100, width: 1700, height: 900)
+        let reshaped = try #require(VideoAspectSizing.reshaped(
+            frame: frame,
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            visibleFrame: Self.visible
+        ))
+        #expect(reshaped.height <= Self.visible.height)
+        #expect(reshaped.minY >= Self.visible.minY)
+        #expect(reshaped.maxY <= Self.visible.maxY)
+        #expect(abs((reshaped.width - Self.chrome.width) / (reshaped.height - Self.chrome.height) - Self.aspect) < 0.001)
+    }
+
+    @Test func aWindowAlreadyInShapeIsLeftAlone() {
+        let frame = NSRect(x: 50, y: 100, width: 1000, height: 1000 / 1.6 + 52)
+        #expect(VideoAspectSizing.reshaped(
+            frame: frame,
+            chrome: Self.chrome,
+            aspect: Self.aspect,
+            visibleFrame: Self.visible
+        ) == nil)
+    }
+}
