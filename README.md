@@ -4,7 +4,7 @@ Overlook is a macOS-native remote console for GL.iNet GLKVM / Comet-style KVM de
 
 If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine that's *just* out of reach", Overlook aims to make the remote console feel like a first-class Mac app.
 
-![Overlook Screenshot](./OverlookScreenshot.png)
+![Overlook connected to a Linux machine](docs/images/overlook-window.png)
 
 ## Contents
 
@@ -134,6 +134,8 @@ OCR selection works like Live Text for the target's screen: turn it on, click or
 
 It's handy for one-time passwords, serial numbers, IP and MAC addresses, terminal output from machines with no clipboard, and text in pre-boot screens.
 
+![OCR selection on, with the text it found outlined on the video](docs/images/ocr-selection.png)
+
 #### Enable OCR mode
 
 You can enable OCR mode from:
@@ -230,6 +232,8 @@ In full screen the video fills the screen below the notch, and the controls are 
 - **With the pointer: push it to the top of the screen.** The menu bar, the title bar and the toolbar slide down together, over the video, as in Safari, Xcode or Finder. They stay while the pointer is on them, so the toolbar's buttons can be clicked, and slide away when it leaves. The toolbar takes no room from the video. (In relative mode, release a captured pointer with `⌃⌥` first.)
 - **With the keyboard: press `⌃⌥⌘B`**, or choose **View › Show Full-Screen Controls**. A bar with the same controls (Connections, capture, OCR, the log and Settings) appears at the top of the screen, centered, just below the notch. Moving the pointer does not bring it up or take it away. It stays until you press `⌃⌥⌘B` again, press **Esc**, click anywhere off the bar (on the video, say), or leave full screen. Neither that Esc nor that click is sent to the target. While a menu from the bar is open, such as the record button's, Esc and a click close the menu and the bar stays. If the pointer is captured in relative mode, bringing up the bar releases it, so the bar can be clicked.
 
+![The full-screen controls bar below the notch](docs/images/full-screen-controls.png)
+
 ### Fit this Mac
 
 The KVM's panel › Video › EDID starts with **Fit this Mac**: **Full screen** (the screen below the notch) and **Maximized window**, each with the size and refresh it will send. **Fit using** picks how they're sized:
@@ -253,6 +257,8 @@ To watch a target without touching it, turn on **view only**: press `⇧⌘M`, c
 ### Clean view
 
 To share only the target's screen in a video meeting, turn on **clean view**: press `⌃⌘C` or choose **View › Clean View**. The title bar, the traffic lights, the toolbar and the window's shadow go, and the window is the video and nothing else. Nothing is drawn over it.
+
+![A window in clean view: only the target's screen](docs/images/clean-view.png)
 
 - The video stays where it was on screen, and the stream does not reconnect.
 - Drag the top few points of the window to move it. Everything below that goes to the target as usual. Drag an edge to resize; the video keeps its shape.
