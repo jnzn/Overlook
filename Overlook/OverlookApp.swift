@@ -40,6 +40,8 @@ struct OverlookApp: App {
             KeyboardCommands()
 
             RemoteClipboardCommands()
+
+            WindowSizeCommands()
         }
 
         // Overlook › Settings… (⌘,): the settings kept on this Mac. SwiftUI opens it only when

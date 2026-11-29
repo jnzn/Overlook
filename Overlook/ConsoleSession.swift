@@ -159,6 +159,15 @@ final class ConsoleSession: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Window › Window Size offers sizes of the stream's video.
+        let windowSize = windowState.windowSize
+        webRTCManager.$videoSize
+            .removeDuplicates()
+            .sink { [weak windowSize] size in
+                windowSize?.setVideoSize(size)
+            }
+            .store(in: &cancellables)
+
         // The boot key the overlay and the Keyboard menu tap is the one remembered for the
         // connected device.
         let bootKeys = inputManager.bootKeys
@@ -787,5 +796,6 @@ extension View {
             .focusedSceneObject(session.inputManager.bootKeys)
             .focusedSceneObject(session.windowState)
             .focusedSceneObject(session.windowState.fullScreenControls)
+            .focusedSceneObject(session.windowState.windowSize)
     }
 }

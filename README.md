@@ -299,6 +299,17 @@ To share only the target's screen in a video meeting, turn on **clean view**: pr
 - Press `⌃⌘C` again or choose the menu item to leave. The window gets its old frame and chrome back; if you moved or resized it in clean view, the chrome comes back around the video where it is now.
 - Clean view is not available in full screen, and entering full screen leaves it.
 
+#### Window size
+
+**Window › Window Size** sizes the window to the video: **0.5×**, **0.75×**, **1× pixel for pixel**, **1.5×**, **2×** and **Fit to Screen**.
+
+- Each item shows the size the video gets, in points; the title bar and toolbar go on top. The size the window has now is checked.
+- 1× is pixel for pixel: one pixel of the target's screen to one pixel of this Mac's, so on a Retina display a 1920 × 1080 target is 960 × 540 points. The other multiples are of that.
+- **Fit to Screen** is the largest size at the video's shape that fits the screen (without the menu bar and Dock).
+- A size that does not fit the screen is greyed out, marked "won't fit".
+- The window keeps its top-left corner, and moves only as far as it must to stay on screen.
+- Not available until there is video, or in full screen. In clean view the sizes are of the whole window.
+
 ### 4) More than one device
 
 Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second device. A device is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the device you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.

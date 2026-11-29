@@ -20,6 +20,8 @@ final class ConsoleWindowState: ObservableObject {
     @Published private(set) var isCleanView = false
     /// What clean view changed, to put back; nil outside clean view.
     private var cleanViewSaved: CleanViewSavedChrome?
+    /// Window › Window Size for this window.
+    let windowSize = WindowSizeModel()
 
     private var observers: [NSObjectProtocol] = []
 
@@ -41,6 +43,8 @@ final class ConsoleWindowState: ObservableObject {
         isCleanView = false
         self.window = window
         fullScreenControls.window = window
+        windowSize.windowState = self
+        windowSize.attach(to: window)
         isFullScreen = window?.styleMask.contains(.fullScreen) ?? false
         guard let window else { return }
 
@@ -129,6 +133,7 @@ final class ConsoleWindowState: ObservableObject {
         window.hasShadow = false
         window.isMovable = false
         window.setFrame(clean, display: true)
+        windowSize.refresh()
     }
 
     /// Puts back what clean view changed. `restoringFrame` is false on the way into full screen,
@@ -150,6 +155,7 @@ final class ConsoleWindowState: ObservableObject {
             window.toolbar?.isVisible = visible
         }
         isCleanView = false
+        defer { windowSize.refresh() }
         guard restoringFrame else { return }
         window.setFrame(CleanViewGeometry.restoredFrame(
             savedFrame: saved.frame,

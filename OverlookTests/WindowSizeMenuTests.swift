@@ -1,0 +1,179 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Overlook
+
+/// Window › Window Size: video-area sizes from the video's size and the window's screen, which
+/// ones fit, which one the window has, and the frame that gives one.
+@Suite("Window Size menu: the sizes")
+struct WindowSizeMenuTests {
+    /// A 16-inch MacBook Pro's visible frame (below the menu bar), 2× backing.
+    static let visible = CGSize(width: 1728, height: 1079)
+    static let chrome = CGSize(width: 0, height: 52)
+    static let fullHD = CGSize(width: 1920, height: 1080)
+
+    private func items(_ video: CGSize = fullHD, backing: CGFloat = 2, current: CGSize = .zero, minimum: CGSize = .zero) -> [WindowSizeItem] {
+        WindowSizeMenu.items(
+            videoSize: video,
+            backingScale: backing,
+            visibleFrameSize: Self.visible,
+            chromeSize: Self.chrome,
+            currentVideoArea: current,
+            minimumVideoArea: minimum
+        )
+    }
+
+    @Test func theChoicesAreInMenuOrder() {
+        #expect(items().map(\.choice) == [.scale(0.5), .scale(0.75), .scale(1), .scale(1.5), .scale(2), .fitToScreen])
+    }
+
+    /// 1× is one video pixel to one screen pixel: half the pixels in points on Retina.
+    @Test func pixelForPixelOnRetinaIsHalfThePixelsInPoints() {
+        let sizes = items().map(\.videoAreaSize)
+        #expect(sizes == [
+            CGSize(width: 480, height: 270),
+            CGSize(width: 720, height: 405),
+            CGSize(width: 960, height: 540),
+            CGSize(width: 1440, height: 810),
+            CGSize(width: 1920, height: 1080),
+            CGSize(width: 1728, height: 972),
+        ])
+    }
+
+    @Test func onAStandardDisplayPixelsArePoints() {
+        let one = items(backing: 1).first { $0.choice == .scale(1) }
+        #expect(one?.videoAreaSize == CGSize(width: 1920, height: 1080))
+        // 1080 points of video and 52 of chrome are more than 1079.
+        #expect(one?.fits == false)
+    }
+
+    /// Sizes that are not whole points: 1× keeps its half points, the other multiples round.
+    @Test func oddSizes() {
+        let odd = items(CGSize(width: 1367, height: 769))
+        #expect(odd.first { $0.choice == .scale(1) }?.videoAreaSize == CGSize(width: 683.5, height: 384.5))
+        #expect(odd.first { $0.choice == .scale(0.75) }?.videoAreaSize == CGSize(width: 513, height: 288))
+    }
+
+    @Test func sizesThatDoNotFitAreDisabled() {
+        let all = items()
+        #expect(all.filter { !$0.isEnabled }.map(\.choice) == [.scale(2)])
+        #expect(all.first { $0.choice == .fitToScreen }?.fits == true)
+    }
+
+    @Test func fitToScreenFillsTheRoomAtTheVideosShape() {
+        let fit = WindowSizeMenu.videoAreaSize(for: .fitToScreen, videoSize: CGSize(width: 1024, height: 768), backingScale: 2, visibleFrameSize: Self.visible, chromeSize: Self.chrome)
+        // 1027 points of height are the limit: 1027 × 4/3 = 1369.3.
+        #expect(fit == CGSize(width: 1369, height: 1027))
+    }
+
+    @Test func theSizeTheWindowHasIsChecked() {
+        let checked = items(current: CGSize(width: 960.4, height: 539.6)).filter(\.isCurrent).map(\.choice)
+        #expect(checked == [.scale(1)])
+        #expect(items(current: CGSize(width: 1000, height: 600)).filter(\.isCurrent).isEmpty)
+    }
+
+    @Test func tooSmallForTheWindowIsDisabled() {
+        let small = items(minimum: CGSize(width: 600, height: 300))
+        #expect(small.first { $0.choice == .scale(0.5) }?.isEnabled == false)
+        #expect(small.first { $0.choice == .scale(0.75) }?.isEnabled == true)
+    }
+
+    @Test func noVideoSizeNoMenu() {
+        #expect(items(.zero).isEmpty)
+    }
+
+    @Test func titles() {
+        let titles = items().map(\.title)
+        #expect(titles == [
+            "0.5× — 480 × 270",
+            "0.75× — 720 × 405",
+            "1× pixel for pixel — 960 × 540",
+            "1.5× — 1440 × 810",
+            "2× — 1920 × 1080 (won't fit)",
+            "Fit to Screen — 1728 × 972",
+        ])
+        #expect(WindowSizeMenu.number(683.5) == "683.5")
+        #expect(WindowSizeMenu.number(960) == "960")
+    }
+
+    // MARK: - The frame
+
+    @Test func theTopLeftCornerStaysPut() {
+        let frame = WindowSizeMenu.frame(
+            videoArea: CGSize(width: 960, height: 540),
+            chromeSize: Self.chrome,
+            currentFrame: NSRect(x: 100, y: 300, width: 800, height: 502),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1728, height: 1079)
+        )
+        #expect(frame == NSRect(x: 100, y: 210, width: 960, height: 592))
+        #expect(frame.maxY == 802)
+    }
+
+    @Test func theWindowMovesOnlyAsFarAsItMustToStayOnScreen() {
+        let visible = NSRect(x: 0, y: 0, width: 1728, height: 1079)
+        // Off the right edge and the bottom: moved left and up, just enough.
+        let frame = WindowSizeMenu.frame(
+            videoArea: CGSize(width: 1440, height: 810),
+            chromeSize: Self.chrome,
+            currentFrame: NSRect(x: 600, y: 100, width: 800, height: 502),
+            visibleFrame: visible
+        )
+        #expect(frame == NSRect(x: 288, y: 0, width: 1440, height: 862))
+    }
+}
+
+/// The model on a window that is never shown, on the Mac's main screen.
+@MainActor
+@Suite("Window Size menu: a window")
+struct WindowSizeModelTests {
+    @Test func choosingASizeResizesTheVideoArea() throws {
+        let screen = try #require(NSScreen.main)
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 400, height: 225),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let state = ConsoleWindowState()
+        state.attach(to: window)
+        let model = state.windowSize
+        #expect(!model.isAvailable)
+
+        model.setVideoSize(CGSize(width: 1280, height: 720))
+        #expect(model.items.count == 6)
+
+        model.apply(.scale(0.5))
+        model.refresh()
+        let expected = CGSize(width: (640 / screen.backingScaleFactor).rounded(), height: (360 / screen.backingScaleFactor).rounded())
+        #expect(abs(window.contentLayoutRect.width - expected.width) <= 1)
+        #expect(abs(window.contentLayoutRect.height - expected.height) <= 1)
+        #expect(model.items.first { $0.choice == .scale(0.5) }?.isCurrent == true)
+
+        model.setVideoSize(nil)
+        #expect(!model.isAvailable)
+    }
+
+    /// In clean view the video is the whole window, so the sizes are of the whole window.
+    @Test func inCleanViewTheWholeWindowIsTheVideo() throws {
+        _ = try #require(NSScreen.main)
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 640, height: 360),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let state = ConsoleWindowState()
+        state.attach(to: window)
+        state.windowSize.setVideoSize(CGSize(width: 1280, height: 720))
+        state.setCleanView(true)
+
+        state.windowSize.apply(.scale(0.75))
+        let item = try #require(state.windowSize.items.first { $0.choice == .scale(0.75) })
+        #expect(abs(window.frame.width - item.videoAreaSize.width) <= 1)
+        #expect(abs(window.frame.height - item.videoAreaSize.height) <= 1)
+    }
+}
