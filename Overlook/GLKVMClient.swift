@@ -413,6 +413,23 @@ final class GLKVMClient {
     /// Settings writes take turns; see `updateSystemConfig`.
     private let configWriteGate = AsyncSerialGate()
 
+    /// kvmd's two switches for the mouse jiggler; see `setMouseJiggler`.
+    enum JigglerSwitch: Equatable, Sendable {
+        /// `POST api/hid/set_jiggler_config` with `{"enabled": …}`, reported on newer firmware.
+        case jigglerConfig
+        /// `POST api/hid/set_params?jiggler=`, the only one in the public kvmd source.
+        case setParams
+    }
+    private let jigglerSwitchLock = NSLock()
+    private var knownJigglerSwitch: JigglerSwitch?
+    /// The switch this device took, once one has worked: later switches go straight to it rather
+    /// than paying for a 404 each time. Behind a lock, as switches can come from more than one
+    /// task. Internal so tests can see it.
+    var jigglerSwitch: JigglerSwitch? {
+        get { jigglerSwitchLock.withLock { knownJigglerSwitch } }
+        set { jigglerSwitchLock.withLock { knownJigglerSwitch = newValue } }
+    }
+
     /// `log` is the session's, for certificate pinning and for settings writes.
     /// `sessionConfiguration` is the starting point for this client's URLSession. Tests pass one
     /// whose protocol classes answer in place of a device, so no request reaches the network.
@@ -885,11 +902,50 @@ extension GLKVMClient {
         GLKVMJigglerState(hidState: .object(try await getHidState()))
     }
 
-    /// Switches the device's mouse jiggler. `hid/set_params?jiggler=` is the only switch kvmd
-    /// has; the config's `mouse_jiggle` key is the web UI's record of its own toggle and moves
-    /// nothing.
+    /// Switches the device's mouse jiggler. Newer GL.iNet firmware is reported to switch it with
+    /// `hid/set_jiggler_config`; the public kvmd source (1.10.0) has only
+    /// `hid/set_params?jiggler=`. The newer one is tried first, and a 404 or 405 falls back to the
+    /// older one (kvmd routes a request before it checks the token, so either means the route is
+    /// not there). Whichever works is remembered for this client and logged once. Any other
+    /// failure is thrown as it is, and nothing is remembered. The config's `mouse_jiggle` key is
+    /// the web UI's record of its own toggle and moves nothing.
     func setMouseJiggler(_ on: Bool) async throws {
-        try await setHIDParams(["jiggler": on ? "true" : "false"])
+        switch jigglerSwitch {
+        case .jigglerConfig:
+            try await setJigglerConfig(enabled: on)
+        case .setParams:
+            try await setHIDParams(["jiggler": on ? "true" : "false"])
+        case nil:
+            do {
+                try await setJigglerConfig(enabled: on)
+                rememberJigglerSwitch(.jigglerConfig, path: "api/hid/set_jiggler_config")
+            } catch ClientError.httpError(let statusCode, _) where statusCode == 404 || statusCode == 405 {
+                try await setHIDParams(["jiggler": on ? "true" : "false"])
+                rememberJigglerSwitch(.setParams, path: "api/hid/set_params")
+            }
+        }
+    }
+
+    private func setJigglerConfig(enabled: Bool) async throws {
+        let body = try JSONEncoder().encode(["enabled": enabled])
+        _ = try await request(
+            method: "POST",
+            path: "api/hid/set_jiggler_config",
+            body: body,
+            contentType: "application/json",
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
+    }
+
+    private func rememberJigglerSwitch(_ jigglerSwitch: JigglerSwitch, path: String) {
+        let isNew = jigglerSwitchLock.withLock { () -> Bool in
+            guard knownJigglerSwitch == nil else { return false }
+            knownJigglerSwitch = jigglerSwitch
+            return true
+        }
+        if isNew {
+            log?.info(.device, "Mouse jiggler: this device switches it with \(path)")
+        }
     }
 
     func setHidConnected(_ connected: Bool) async throws {

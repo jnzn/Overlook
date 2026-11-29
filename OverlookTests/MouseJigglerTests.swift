@@ -17,10 +17,21 @@ func kvmdHIDState(jigglerActive: Bool, available: Bool = true) -> JSONValue {
     ])
 }
 
-/// A device whose jiggler follows `hid/set_params?jiggler=`, as kvmd's does.
+/// A device whose jiggler follows `hid/set_params?jiggler=`, as kvmd's does, and on firmware that
+/// has it `hid/set_jiggler_config` too.
 final class FakeJiggler: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
+
+    /// What `hid/set_jiggler_config` answers when the firmware does not have it: kvmd's 404 for a
+    /// route it does not know, or a 405 where only another method is routed there. Nil for
+    /// firmware that has it. The default is the public kvmd source's, which has only
+    /// `hid/set_params`.
+    let missingConfigStatus: Int?
+
+    init(missingConfigStatus: Int? = 404) {
+        self.missingConfigStatus = missingConfigStatus
+    }
 
     var isActive: Bool {
         get { lock.withLock { active } }
@@ -29,6 +40,17 @@ final class FakeJiggler: @unchecked Sendable {
 
     func handle(_ request: StubDevice.Request) -> StubDevice.Response? {
         switch request.path {
+        case "/api/hid/set_jiggler_config":
+            if let missingConfigStatus {
+                return StubDevice.Response(
+                    status: missingConfigStatus,
+                    body: Data(#"{"ok": false, "result": {"error": "HTTPNotFound", "error_msg": "Not Found"}}"#.utf8)
+                )
+            }
+            if let enabled = request.bodyJSON?["enabled"]?.boolValue {
+                isActive = enabled
+            }
+            return .ok()
         case "/api/hid/set_params":
             if let value = request.query["jiggler"] {
                 isActive = value == "true"
@@ -54,18 +76,100 @@ struct MouseJigglerStateTests {
         #expect(GLKVMJigglerState(hidState: .object(["online": .bool(true)])) == nil)
         #expect(GLKVMJigglerState(hidState: nil) == nil)
     }
+}
 
-    @Test func switchingPostsHIDSetParams() async throws {
-        let device = StubDevice()
-        let client = try device.makeClient()
+/// Which of kvmd's two jiggler switches a client uses: `hid/set_jiggler_config` where the
+/// firmware has it, `hid/set_params` where that answers 404 or 405, remembered after the first.
+@MainActor
+@Suite("Mouse jiggler switch")
+struct MouseJigglerSwitchTests {
+    let log = SessionLog(destination: .inMemory())
+
+    private func device(_ jiggler: FakeJiggler) -> StubDevice {
+        StubDevice { request in jiggler.handle(request) ?? .ok() }
+    }
+
+    private func linesLogged(_ text: String) async -> Int {
+        let marker = "flush-\(UUID().uuidString)"
+        log.debug(.device, marker)
+        await waitUntil { log.store.events(in: .allDevices).contains { $0.message.contains(marker) } }
+        return log.store.events(in: .allDevices).filter { $0.message.contains(text) }.count
+    }
+
+    @Test func firmwareWithTheJigglerConfigSwitchGetsIt() async throws {
+        let jiggler = FakeJiggler(missingConfigStatus: nil)
+        let stub = device(jiggler)
+        let client = try stub.makeClient(log: log)
 
         try await client.setMouseJiggler(true)
+        #expect(jiggler.isActive)
         try await client.setMouseJiggler(false)
+        #expect(!jiggler.isActive)
 
-        let requests = device.requests
+        let requests = stub.requests
         #expect(requests.map(\.method) == ["POST", "POST"])
-        #expect(requests.map(\.path) == ["/api/hid/set_params", "/api/hid/set_params"])
-        #expect(requests.map(\.query) == [["jiggler": "true"], ["jiggler": "false"]])
+        #expect(requests.map(\.path) == ["/api/hid/set_jiggler_config", "/api/hid/set_jiggler_config"])
+        #expect(requests.map(\.bodyJSON) == [.object(["enabled": .bool(true)]), .object(["enabled": .bool(false)])])
+        #expect(stub.requests(to: "/api/hid/set_params").isEmpty)
+        #expect(client.jigglerSwitch == .jigglerConfig)
+        #expect(await linesLogged("Mouse jiggler: this device switches it with api/hid/set_jiggler_config") == 1)
+    }
+
+    @Test(arguments: [404, 405])
+    func firmwareWithoutItFallsBackToSetParamsAndRemembers(_ status: Int) async throws {
+        let jiggler = FakeJiggler(missingConfigStatus: status)
+        let stub = device(jiggler)
+        let client = try stub.makeClient(log: log)
+
+        try await client.setMouseJiggler(true)
+        #expect(jiggler.isActive)
+        #expect(stub.requests.map(\.path) == ["/api/hid/set_jiggler_config", "/api/hid/set_params"])
+        #expect(client.jigglerSwitch == .setParams)
+
+        // The second switch goes straight to the one that worked.
+        try await client.setMouseJiggler(false)
+        #expect(!jiggler.isActive)
+        #expect(stub.requests.map(\.path) == ["/api/hid/set_jiggler_config", "/api/hid/set_params", "/api/hid/set_params"])
+        #expect(stub.requests(to: "/api/hid/set_params").map(\.query) == [["jiggler": "true"], ["jiggler": "false"]])
+        #expect(await linesLogged("Mouse jiggler: this device switches it with api/hid/set_params") == 1)
+    }
+
+    @Test(arguments: [401, 500, 502])
+    func anyOtherFailureIsThrownAndNothingIsRemembered(_ status: Int) async throws {
+        let stub = StubDevice { _ in StubDevice.Response(status: status, body: Data()) }
+        let client = try stub.makeClient(log: log)
+
+        var thrownStatus: Int?
+        do {
+            try await client.setMouseJiggler(true)
+        } catch GLKVMClient.ClientError.httpError(let statusCode, _) {
+            thrownStatus = statusCode
+        }
+
+        #expect(thrownStatus == status)
+        #expect(stub.requests.map(\.path) == ["/api/hid/set_jiggler_config"])
+        #expect(client.jigglerSwitch == nil)
+        #expect(await linesLogged("Mouse jiggler: this device switches it") == 0)
+    }
+
+    @Test func aFallbackThatFailsIsThrownAndNothingIsRemembered() async throws {
+        let stub = StubDevice { request in
+            request.path == "/api/hid/set_jiggler_config"
+                ? StubDevice.Response(status: 404, body: Data())
+                : StubDevice.Response(status: 503, body: Data())
+        }
+        let client = try stub.makeClient(log: log)
+
+        var thrownStatus: Int?
+        do {
+            try await client.setMouseJiggler(true)
+        } catch GLKVMClient.ClientError.httpError(let statusCode, _) {
+            thrownStatus = statusCode
+        }
+
+        #expect(thrownStatus == 503)
+        #expect(stub.requests.map(\.path) == ["/api/hid/set_jiggler_config", "/api/hid/set_params"])
+        #expect(client.jigglerSwitch == nil)
     }
 }
 

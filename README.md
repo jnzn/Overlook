@@ -139,6 +139,7 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Settings writes**: the device replaces its whole settings file on each write, and Overlook sent only the keys it knows, so every change erased the keys the device's web UI keeps for itself. A change now reads the device's settings first and writes them back with only its own keys changed.
 - **Long paste**: `⌘V` text was cut at 1,024 characters by the device, and a long paste timed out partway through typing.
 - **Mouse jiggler**: the toggle only wrote the web UI's record of its own switch, so the device's jiggler never started or stopped. It now drives the jiggler and shows what the device reports.
+- **Mouse jiggler on newer firmware**: newer GL.iNet firmware is reported to switch the jiggler with `hid/set_jiggler_config`, which the public kvmd source does not have. Overlook tries it first, falls back to `hid/set_params` when the device answers 404 or 405, and remembers which one the device took for the rest of the connection.
 
 #### Devices and discovery
 
