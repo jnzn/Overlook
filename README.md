@@ -110,6 +110,7 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Device event stream**: an unbounded buffer that was never drained.
 - **HID ordering**: each key and mouse event was sent in its own task, so they raced and reached the device out of order.
 - **HID socket recovery**: a dropped socket stayed dropped until the device was reconnected by hand.
+- **HID socket after a device restart**: after a drop the HID socket was tried for a few seconds at most, then left until the next keystroke, which was lost; Reconnect rebuilt only the video. kvmd runs its video streamer only while a socket that asks for the stream is open, and this socket is that one, so after a longer kvmd or nginx restart Reconnect ended at "Video stream stalled". The socket now asks for the stream by name (`stream=1`) and is tried every 5 s for as long as the session is connected; every video reconnect opens it first if it has died; and Reconnect signs in again (with the saved password, or the password prompt) when kvmd has forgotten the session's token.
 - **Stuck keys**: keys and buttons held when the socket closed stayed held on the target.
 - **Device switching**: switching devices from the menu bar kept a live HID socket open to the previous device.
 - **Quit**: quitting with a key or button held left it held on the target, and the video session lingered on the device until its keepalive expired.

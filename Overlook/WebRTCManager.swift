@@ -479,6 +479,11 @@ class WebRTCManager: NSObject, ObservableObject {
     /// Starts a stall's reconnect. Nil starts the retry loop (`requestReconnect`); a test sets it
     /// to see what a stall asked for without connecting anywhere.
     var startStallReconnect: ((String) -> Bool)?
+    /// Runs before each reconnect brings the video back up: `reconnect(to:reason:)` and every
+    /// attempt of the retry loop. The session points it at its HID socket, which has to be open
+    /// first: kvmd runs the video streamer only while a socket that asks for the stream is open
+    /// (`InputManager.ensureHIDSocket`). Kept as a hook so the stream knows nothing of input.
+    var prepareReconnect: (@MainActor () async -> Void)?
 
     /// Internal so a test can stand in for a created Janus session.
     var janusSessionId: Int?
@@ -1205,6 +1210,12 @@ class WebRTCManager: NSObject, ObservableObject {
         consecutiveStallReconnects = 0
         hasLoggedNativeVideoMode = false
         noteReconnect(reason: reason)
+        if let prepareReconnect {
+            let generation = connectionGeneration
+            await prepareReconnect()
+            // A disconnect or another connect while the HID socket opened: theirs stands.
+            guard generation == connectionGeneration else { return }
+        }
         do {
             try await replaceConnection(with: device)
         } catch {
@@ -1256,6 +1267,10 @@ class WebRTCManager: NSObject, ObservableObject {
                 self.tearDown(cancelReconnect: false)
                 // Keep the "Connection Lost" overlay up between attempts instead of a blank surface.
                 self.showConnectionLost(reason)
+                if let prepareReconnect = self.prepareReconnect {
+                    await prepareReconnect()
+                    guard !Task.isCancelled else { return }
+                }
                 do {
                     try await self.performConnect(to: device)
                     if captureEnabled {
@@ -3157,6 +3172,7 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published private(set) var mediaAddressesInEffect: MediaAddresses?
     @Published private(set) var isTargetSignalLost = false
     var readTargetSource: TargetSourceReader?
+    var prepareReconnect: (@MainActor () async -> Void)?
 
     func noteTargetSourceReport(online: Bool, origin: String, resolution: String? = nil, now: CFTimeInterval = 0) {
     }

@@ -719,12 +719,17 @@ final class GLKVMClient {
         return response.result
     }
 
-    func websocketURL() throws -> URL {
+    /// kvmd's event and HID socket. `stream` is its `stream` query parameter: kvmd runs the video
+    /// streamer only while some client holds this socket with it on (or something else needs a
+    /// frame), so a socket with it off does not keep the video going. kvmd takes it as on when it
+    /// is missing; it is always sent, so what a socket asks for is plain from its URL.
+    func websocketURL(stream: Bool = true) throws -> URL {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw ClientError.invalidURL
         }
         components.scheme = baseURL.scheme == "http" ? "ws" : "wss"
         components.path = "/api/ws"
+        components.queryItems = [URLQueryItem(name: "stream", value: stream ? "1" : "0")]
         guard let url = components.url else {
             throw ClientError.invalidURL
         }
@@ -1297,8 +1302,9 @@ final class URLSessionHIDSocket: HIDSocket, @unchecked Sendable {
 }
 
 extension GLKVMClient {
+    /// A HID client for `/api/ws`; `stream` as for `websocketURL(stream:)`.
     func makeWebSocketClient(stream: Bool = true) throws -> WebSocketClient {
-        let url = try websocketURL()
+        let url = try websocketURL(stream: stream)
 
         var request = URLRequest(url: url)
         if let authToken, !authToken.isEmpty {
@@ -1384,7 +1390,7 @@ extension GLKVMClient {
         private(set) var isConnected = false
         private(set) var isConnecting = false
         /// True once the device has sent a frame or the socket has taken one: the handshake is done.
-        private var isOpen = false
+        private(set) var isOpen = false
 
         // Frames go out one at a time, in the order they were sent: see `transmit`.
         private var isSending = false
@@ -1450,6 +1456,19 @@ extension GLKVMClient {
 
         func disconnect() {
             close(abort: false)
+        }
+
+        /// Waits until the handshake is done (kvmd sends its state as soon as the socket opens),
+        /// for at most `timeout`. False when the socket closes first, is not connecting at all, or
+        /// the time runs out.
+        func waitUntilOpen(timeout: Duration) async -> Bool {
+            let deadline = ContinuousClock.now + timeout
+            while true {
+                guard socket != nil else { return false }
+                if isOpen { return true }
+                guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
 
         /// Clears the keyboard report and releases every mouse button on the device, so a key or

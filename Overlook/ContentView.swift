@@ -163,12 +163,7 @@ struct ContentView: View {
                 isOCRModeEnabled: $session.isOCRModeEnabled,
                 selectedText: $selectedText,
                 isShowingOCRResult: $isShowingOCRResult,
-                onReconnect: {
-                    guard let device = connection.connectedDevice else { return }
-                    Task { @MainActor in
-                        await webRTCManager.reconnect(to: device, reason: "Reconnect button")
-                    }
-                }
+                onReconnect: { reconnect() }
             )
             .ignoresSafeArea(.all, edges: isFullscreen ? .all : [])
             .allowsHitTesting(!panels.isAnyOpen)
@@ -611,46 +606,69 @@ struct ContentView: View {
                 isConnected = true
                 panels.closeIfOpen(.connections)
             }
+            show(outcome, connecting: device, password: password, savePassword: savePassword, savedBefore: savedBefore)
+        }
+    }
 
-            switch outcome {
-            case .connected(let connected, let streamError):
-                // A stream that failed to come up is in the log; the API connection stands. One
-                // that cannot come up in the device's video mode says so here as well.
-                if streamError is NativeWebRTCVideoModeError {
-                    connectionErrorMessage = NativeWebRTCVideoModeError.message
-                    return
-                }
-                linkPrompt = DeviceLinkPrompt.after(
-                    connecting: connected,
-                    savedBefore: savedBefore,
-                    catalog: kvmDeviceManager
-                )
-            case .needsPassword:
-                pendingPasswordDevice = device
-                showingPasswordPrompt = true
-            case .certificateChanged(let host, let port, let fingerprint):
-                isConnected = false
-                certificatePrompt = CertificateChangePrompt(
-                    device: device,
-                    host: host,
-                    port: port,
-                    fingerprint: fingerprint,
-                    password: password,
-                    savePassword: savePassword
-                )
-            case .failed(let error):
-                isConnected = false
-                connectionErrorMessage = ConnectVia.failureMessage(
-                    address: device.address,
-                    deviceHasOtherAddresses: device.addresses.contains { $0 != device.address },
-                    error: error
-                )
-            case .openElsewhere(let other):
-                // One window per device: this one stays disconnected.
-                other.bringWindowForward()
-            case .cancelled:
-                break
+    /// The video's Reconnect button. A device that has forgotten the session's token (kvmd was
+    /// restarted) signs in again through the connect path, and its outcome shows here as a
+    /// connect's does: a password prompt when no saved password works.
+    private func reconnect() {
+        guard let device = connection.connectedDevice else { return }
+        let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
+        Task { @MainActor in
+            if case .signedInAgain(let outcome) = await session.reconnect(reason: "Reconnect button") {
+                show(outcome, connecting: device, password: nil, savePassword: false, savedBefore: savedBefore)
             }
+        }
+    }
+
+    /// How this window shows a connect's outcome.
+    private func show(
+        _ outcome: ConsoleSession.ConnectOutcome,
+        connecting device: KVMDevice,
+        password: String?,
+        savePassword: Bool,
+        savedBefore: KVMDevice?
+    ) {
+        switch outcome {
+        case .connected(let connected, let streamError):
+            // A stream that failed to come up is in the log; the API connection stands. One
+            // that cannot come up in the device's video mode says so here as well.
+            if streamError is NativeWebRTCVideoModeError {
+                connectionErrorMessage = NativeWebRTCVideoModeError.message
+                return
+            }
+            linkPrompt = DeviceLinkPrompt.after(
+                connecting: connected,
+                savedBefore: savedBefore,
+                catalog: kvmDeviceManager
+            )
+        case .needsPassword:
+            pendingPasswordDevice = device
+            showingPasswordPrompt = true
+        case .certificateChanged(let host, let port, let fingerprint):
+            isConnected = false
+            certificatePrompt = CertificateChangePrompt(
+                device: device,
+                host: host,
+                port: port,
+                fingerprint: fingerprint,
+                password: password,
+                savePassword: savePassword
+            )
+        case .failed(let error):
+            isConnected = false
+            connectionErrorMessage = ConnectVia.failureMessage(
+                address: device.address,
+                deviceHasOtherAddresses: device.addresses.contains { $0 != device.address },
+                error: error
+            )
+        case .openElsewhere(let other):
+            // One window per device: this one stays disconnected.
+            other.bringWindowForward()
+        case .cancelled:
+            break
         }
     }
 

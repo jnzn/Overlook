@@ -169,6 +169,8 @@ final class RecordingSessionLink: ConsoleSessionLink {
         case signIn(host: String, password: String?)
         case startInput
         case startStream(host: String)
+        case checkToken
+        case restartStream(host: String, reason: String)
         case hangUp
         case stopInput
         case shutDown
@@ -191,6 +193,8 @@ final class RecordingSessionLink: ConsoleSessionLink {
     var signInError: Error?
     /// Thrown from `startStream`.
     var streamError: Error?
+    /// What `isTokenRejected` answers: whether the device has forgotten the session's token.
+    var rejectsToken = false
     /// The client a sign-in gives the session; one for the device's own address when nil.
     var client: (() throws -> GLKVMClient)?
     /// Runs inside `signIn`, before it returns or throws: while the connect is under way.
@@ -231,6 +235,15 @@ final class RecordingSessionLink: ConsoleSessionLink {
     func startStream(_ session: ConsoleSession, to device: KVMDevice) async throws {
         record(.startStream(host: device.host), session)
         if let streamError { throw streamError }
+    }
+
+    func isTokenRejected(_ session: ConsoleSession) async -> Bool {
+        record(.checkToken, session)
+        return rejectsToken
+    }
+
+    func restartStream(_ session: ConsoleSession, to device: KVMDevice, reason: String) async {
+        record(.restartStream(host: device.host, reason: reason), session)
     }
 
     func hangUp(_ session: ConsoleSession) {

@@ -154,6 +154,127 @@ struct SessionConnectTests {
 
         #expect(link.steps.last == .shutDown)
     }
+
+    // MARK: - Reconnecting
+
+    @Test func aReconnectWithATokenTheDeviceTakesRestartsTheStream() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.54"))
+        let connectCount = session.connectCount
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .restarted = outcome else {
+            Issue.record("Expected a restart, got \(outcome)")
+            return
+        }
+        #expect(Array(link.steps.suffix(2)) == [.checkToken, .restartStream(host: "192.0.2.54", reason: "Reconnect button")])
+        #expect(session.connectCount == connectCount)
+    }
+
+    @Test func aReconnectWithAForgottenTokenGoesThroughTheConnectPath() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.55"))
+        let before = link.steps.count
+        // kvmd restarted and forgot the token; a saved password signs back in.
+        link.rejectsToken = true
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .signedInAgain(.connected(let device, nil)) = outcome else {
+            Issue.record("Expected a new sign-in, got \(outcome)")
+            return
+        }
+        #expect(device.host == "192.0.2.55")
+        #expect(Array(link.steps.dropFirst(before)) == [
+            .checkToken,
+            .signIn(host: "192.0.2.55", password: nil),
+            .startInput,
+            .startStream(host: "192.0.2.55"),
+        ])
+    }
+
+    @Test func aReconnectWithAForgottenTokenAndNoSavedPasswordAsksForOne() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.56"))
+        link.rejectsToken = true
+        link.signInError = KVMError.authenticationFailed
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .signedInAgain(.needsPassword) = outcome else {
+            Issue.record("Expected a password prompt, got \(outcome)")
+            return
+        }
+        #expect(link.steps.last == .signIn(host: "192.0.2.56", password: nil))
+        // The session stays as it was until the password is given.
+        #expect(session.connection.connectedDevice?.host == "192.0.2.56")
+    }
+
+    @Test func aReconnectWithNothingConnectedDoesNothing() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .notConnected = outcome else {
+            Issue.record("Expected nothing to reconnect, got \(outcome)")
+            return
+        }
+        #expect(link.steps.isEmpty)
+    }
+}
+
+/// How the app's link asks whether the device has forgotten the session's token: `api/auth/check`,
+/// with only an auth rejection counting (`SessionConnection.isAuthRejection`). The device is a stub.
+@MainActor
+@Suite("Reconnect token check")
+struct ReconnectTokenCheckTests {
+    let scratch = ScratchDefaults()
+
+    private func isRejected(answering response: StubDevice.Response?) async throws -> Bool {
+        let stub = StubDevice { _ in
+            guard let response else { throw URLError(.timedOut) }
+            return response
+        }
+        let session = ConsoleSession(
+            catalog: Fixtures.catalog(scratch),
+            defaults: scratch.defaults,
+            link: RecordingSessionLink(),
+            connectionLog: .inMemory()
+        )
+        session.connection.glkvmClient = try stub.makeClient()
+        let rejected = await LiveSessionLink().isTokenRejected(session)
+        #expect(stub.requests(to: "/api/auth/check").count == 1)
+        return rejected
+    }
+
+    @Test func aRejectionCounts() async throws {
+        #expect(try await isRejected(answering: ConnectPasswordTests.unauthorized))
+        #expect(try await isRejected(answering: StubDevice.Response(status: 403, body: Data())))
+    }
+
+    @Test func anAcceptedTokenDoesNot() async throws {
+        #expect(try await isRejected(answering: .ok()) == false)
+    }
+
+    @Test func aDeviceThatCannotAnswerDoesNot() async throws {
+        #expect(try await isRejected(answering: StubDevice.Response(status: 502, body: Data())) == false)
+        #expect(try await isRejected(answering: nil) == false)
+    }
+
+    @Test func noClientDoesNot() async {
+        let session = ConsoleSession(
+            catalog: Fixtures.catalog(scratch),
+            defaults: scratch.defaults,
+            link: RecordingSessionLink(),
+            connectionLog: .inMemory()
+        )
+        #expect(await LiveSessionLink().isTokenRejected(session) == false)
+    }
 }
 
 /// Where `SessionConnection.connectToDevice` keeps a typed password: in the catalog's credential

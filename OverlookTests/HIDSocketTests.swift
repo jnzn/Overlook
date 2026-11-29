@@ -81,12 +81,20 @@ final class FakeHIDSocket: HIDSocket, @unchecked Sendable {
     /// Whether the socket opens with kvmd's greeting. One that does not stands for a device that
     /// never answered: the HID link never comes up.
     let greets: Bool
+    /// Whether the handshake fails, as it does while nginx or kvmd is down: the socket closes as
+    /// soon as it starts.
+    let refuses: Bool
 
-    init(greets: Bool = true) {
+    init(greets: Bool = true, refuses: Bool = false) {
         self.greets = greets
+        self.refuses = refuses
     }
 
     func resume() {
+        if refuses {
+            close(how: "refused")
+            return
+        }
         guard greets else { return }
         deliver(#"{"event_type":"hid","event":{}}"#)
     }
@@ -196,6 +204,7 @@ final class FakeHIDSockets: @unchecked Sendable {
     private let lock = NSLock()
     private var made: [FakeHIDSocket] = []
     private var _greet = true
+    private var _refuse = false
 
     var all: [FakeHIDSocket] { lock.withLock { made } }
     var count: Int { all.count }
@@ -205,8 +214,14 @@ final class FakeHIDSockets: @unchecked Sendable {
         set { lock.withLock { _greet = newValue } }
     }
 
+    /// Whether the sockets made from now on fail their handshake.
+    var refuse: Bool {
+        get { lock.withLock { _refuse } }
+        set { lock.withLock { _refuse = newValue } }
+    }
+
     func make() -> FakeHIDSocket {
-        let socket = FakeHIDSocket(greets: greet)
+        let socket = FakeHIDSocket(greets: greet, refuses: refuse)
         lock.withLock { made.append(socket) }
         return socket
     }
@@ -514,5 +529,300 @@ extension HIDSocketTests {
             .binary([0x05, 0x00, 0xFE, 0xFF]),
             .binary([0x05, 0x00, 0x7F, 0x80]),
         ])
+    }
+}
+
+// MARK: - Keeping the socket, and the video, up
+
+/// The HID socket after a kvmd or nginx restart. It is what keeps kvmd's video streamer running
+/// (it asks for the stream), so it is tried again for as long as the session is connected, and a
+/// video reconnect opens it first if it has died.
+@MainActor
+@Suite("HID socket after a device restart")
+struct HIDSocketRestartTests {
+    private static let window = 9_102
+
+    let scratch = ScratchDefaults()
+    let device = StubDevice()
+    let sockets = FakeHIDSockets()
+    let log = SessionLog(destination: .inMemory())
+    let input: InputManager
+
+    /// The URL of each socket's handshake request, in order.
+    final class Requests: @unchecked Sendable {
+        private let lock = NSLock()
+        private var urls: [URL] = []
+        var all: [URL] { lock.withLock { urls } }
+        func note(_ request: URLRequest) {
+            guard let url = request.url else { return }
+            lock.withLock { urls.append(url) }
+        }
+    }
+    let requests = Requests()
+
+    init() {
+        input = InputManager(defaults: scratch.defaults, log: log)
+    }
+
+    private func connect(schedule: InputManager.HIDReconnectSchedule) throws {
+        input.hidReconnectSchedule = schedule
+        let client = try device.makeClient()
+        client.hidSocketTiming = .testing()
+        let sockets = self.sockets
+        let requests = self.requests
+        client.makeHIDSocket = { request in
+            requests.note(request)
+            return sockets.make()
+        }
+        input.setGLKVMClient(client)
+    }
+
+    /// Waits for socket `index` to be made and for the keyboard resync that follows its greeting.
+    private func openedSocket(_ index: Int) async throws -> FakeHIDSocket {
+        #expect(await waitUntil(timeout: .seconds(5)) {
+            sockets.count > index && sockets.all[index].frames.contains(where: \.clearsKeyboard)
+        })
+        return try #require(sockets.all.count > index ? sockets.all[index] : nil)
+    }
+
+    private func linesLogged(_ text: String) -> Int {
+        log.store.events(in: .allDevices).filter { $0.message.contains(text) }.count
+    }
+
+    /// Retries every 100 ms once two quick ones have failed.
+    private static let quick = InputManager.HIDReconnectSchedule(
+        round: [.milliseconds(10)],
+        quickRounds: 2,
+        slowInterval: .milliseconds(100)
+    )
+
+    /// No automatic retry within a test's time.
+    private static let never = InputManager.HIDReconnectSchedule(
+        round: [.seconds(60)],
+        quickRounds: 1,
+        slowInterval: .seconds(60)
+    )
+
+    // MARK: The stream query
+
+    @Test func theSocketURLSaysWhetherItWantsTheStream() throws {
+        let client = try GLKVMClient(host: "kvm.invalid")
+        #expect(try client.websocketURL().absoluteString == "wss://kvm.invalid:443/api/ws?stream=1")
+        #expect(try client.websocketURL(stream: true).absoluteString == "wss://kvm.invalid:443/api/ws?stream=1")
+        #expect(try client.websocketURL(stream: false).absoluteString == "wss://kvm.invalid:443/api/ws?stream=0")
+        let plain = try GLKVMClient(host: "kvm.invalid", port: 80)
+        #expect(try plain.websocketURL(stream: false).absoluteString == "ws://kvm.invalid:80/api/ws?stream=0")
+    }
+
+    @Test func theHIDSocketAsksForTheStream() async throws {
+        try connect(schedule: Self.never)
+        _ = try await openedSocket(0)
+
+        let url = try #require(requests.all.first)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(url.path == "/api/ws")
+        #expect(query == [URLQueryItem(name: "stream", value: "1")])
+        await input.shutdown()
+    }
+
+    // MARK: Before a video reconnect
+
+    @Test func aLiveSocketIsLeftAlone() async throws {
+        try connect(schedule: Self.never)
+        let socket = try await openedSocket(0)
+
+        #expect(await input.ensureHIDSocket(timeout: .seconds(3)))
+
+        #expect(sockets.count == 1)
+        #expect(socket.howClosed == nil)
+        #expect(linesLogged("opening a new one before the video reconnects") == 0)
+        await input.shutdown()
+    }
+
+    @Test func aDeadSocketIsReplacedAndOpenBeforeTheVideoStarts() async throws {
+        sockets.refuse = true
+        try connect(schedule: Self.never)
+        #expect(await waitUntil { linesLogged("HID socket dropped; starting reconnect") == 1 })
+        #expect(sockets.count == 1)
+
+        // nginx and kvmd are back; the drop's next try is a minute off.
+        sockets.refuse = false
+        let start = ContinuousClock.now
+        let opened = await input.ensureHIDSocket(timeout: .seconds(3))
+
+        #expect(opened)
+        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(sockets.count == 2)
+        let replacement = try await openedSocket(1)
+        #expect(replacement.howClosed == nil)
+        #expect(linesLogged("opening a new one before the video reconnects") == 1)
+        await input.shutdown()
+    }
+
+    @Test func aReplacementThatDoesNotOpenInTimeIsWaitedForOnlyUntilTheTimeout() async throws {
+        sockets.refuse = true
+        try connect(schedule: Self.never)
+        #expect(await waitUntil { linesLogged("HID socket dropped; starting reconnect") == 1 })
+
+        // Back, but the handshake never finishes.
+        sockets.refuse = false
+        sockets.greet = false
+        let start = ContinuousClock.now
+        let opened = await input.ensureHIDSocket(timeout: .milliseconds(300))
+
+        #expect(opened == false)
+        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(sockets.count == 2)
+        #expect(await waitUntil { linesLogged("did not open within 300 ms") == 1 })
+        await input.shutdown()
+    }
+
+    @Test func nothingIsOpenedWithoutAClient() async {
+        #expect(await input.ensureHIDSocket(timeout: .seconds(3)) == false)
+        #expect(sockets.count == 0)
+    }
+
+    // MARK: After the quick tries
+
+    @Test func triesGoOnSlowlyAfterTheQuickOnesAndStopOnDisconnect() async throws {
+        sockets.refuse = true
+        try connect(schedule: Self.quick)
+
+        // The first socket, two quick tries, then one every 100 ms.
+        #expect(await waitUntil(timeout: .seconds(5)) { sockets.count >= 7 })
+        #expect(linesLogged("HID socket still down after 2 tries; trying every 100 ms while connected") == 1)
+        // One line each for the drop, not one per try.
+        #expect(linesLogged("HID socket dropped; starting reconnect") == 1)
+        #expect(linesLogged("HID link disconnected") == 1)
+        #expect(linesLogged("HID link connecting") == 1)
+
+        input.setGLKVMClient(nil)
+        let made = sockets.count
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sockets.count == made)
+    }
+
+    @Test func aSocketThatComesBackDuringSlowTriesEndsThem() async throws {
+        sockets.refuse = true
+        try connect(schedule: Self.quick)
+        #expect(await waitUntil(timeout: .seconds(5)) { linesLogged("HID socket still down after") == 1 })
+
+        sockets.refuse = false
+        #expect(await waitUntil(timeout: .seconds(5)) { linesLogged("HID socket is back") == 1 })
+        let socket = try await openedSocket(sockets.count - 1)
+
+        let made = sockets.count
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(sockets.count == made)
+        #expect(socket.howClosed == nil)
+        #expect(linesLogged("HID socket is back") == 1)
+        #expect(linesLogged("HID socket still down after") == 1)
+        await input.shutdown()
+    }
+
+    @Test func quittingStopsTheSlowTries() async throws {
+        sockets.refuse = true
+        try connect(schedule: Self.quick)
+        #expect(await waitUntil(timeout: .seconds(5)) { linesLogged("HID socket still down after") == 1 })
+
+        await input.shutdown()
+        let made = sockets.count
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(sockets.count == made)
+    }
+
+    @Test func theStandardScheduleSlowsToEveryFiveSecondsAfterThreeRounds() {
+        let schedule = InputManager.HIDReconnectSchedule.standard
+        #expect(schedule.quickAttempts == 12)
+        #expect((0..<4).map { schedule.delay(beforeAttempt: $0) } == [.milliseconds(250), .milliseconds(500), .seconds(1), .seconds(2)])
+        #expect(schedule.delay(beforeAttempt: 11) == .seconds(2))
+        #expect(schedule.delay(beforeAttempt: 12) == .seconds(5))
+        #expect(schedule.delay(beforeAttempt: 40) == .seconds(5))
+    }
+}
+
+/// A video reconnect brings the HID socket up before anything of the video's, through the hook
+/// the session sets (`WebRTCManager.prepareReconnect`). Nothing here reaches the network: the
+/// host-name lookup that starts a connect's media route is answered in the test.
+@MainActor
+@Suite("Video reconnect and the HID socket")
+struct VideoReconnectHIDTests {
+    let scratch = ScratchDefaults()
+    let manager: WebRTCManager
+
+    final class Steps: @unchecked Sendable {
+        var all: [String] = []
+    }
+    let steps = Steps()
+
+    init() {
+        manager = WebRTCManager(
+            audioPreferences: AudioPreferences(defaults: scratch.defaults),
+            networkPreferences: NetworkPreferences(defaults: scratch.defaults),
+            log: SessionLog(destination: .inMemory())
+        )
+        manager.localInterfaces = { [] }
+    }
+
+    @Test func theHIDSocketComesFirst() async {
+        let steps = self.steps
+        manager.prepareReconnect = { steps.all.append("hid") }
+        // The media route is the first step of the video's connect. Disconnecting there ends the
+        // attempt before any signaling.
+        let manager = self.manager
+        manager.resolveHost = { [weak manager] _ in
+            steps.all.append("video")
+            await manager?.disconnect()
+            return []
+        }
+
+        await manager.reconnect(to: Fixtures.device(host: "kvm.invalid"), reason: "Reconnect button")
+
+        #expect(steps.all == ["hid", "video"])
+    }
+
+    @Test func aDisconnectWhileTheHIDSocketOpensStopsTheReconnect() async {
+        let steps = self.steps
+        let manager = self.manager
+        manager.prepareReconnect = { [weak manager] in
+            steps.all.append("hid")
+            manager?.disconnect()
+        }
+        manager.resolveHost = { _ in
+            steps.all.append("video")
+            return []
+        }
+
+        await manager.reconnect(to: Fixtures.device(host: "kvm.invalid"), reason: "Reconnect button")
+
+        #expect(steps.all == ["hid"])
+        #expect(manager.isConnecting == false)
+    }
+
+    @Test func theSessionPointsTheHookAtItsHIDSocket() async throws {
+        let session = ConsoleSession(
+            catalog: Fixtures.catalog(scratch),
+            defaults: scratch.defaults,
+            link: RecordingSessionLink(),
+            connectionLog: .inMemory()
+        )
+        let hook = try #require(session.webRTCManager.prepareReconnect)
+        let sockets = FakeHIDSockets()
+        let stub = StubDevice()
+        let client = try stub.makeClient()
+        client.hidSocketTiming = .testing()
+        client.makeHIDSocket = { _ in sockets.make() }
+        sockets.refuse = true
+        session.inputManager.hidReconnectSchedule = .init(round: [.seconds(60)], quickRounds: 1, slowInterval: .seconds(60))
+        session.inputManager.setGLKVMClient(client)
+        #expect(await waitUntil { sockets.count == 1 && sockets.all[0].howClosed == "refused" })
+        try await Task.sleep(for: .milliseconds(100))
+
+        sockets.refuse = false
+        await hook()
+
+        #expect(sockets.count == 2)
+        #expect(sockets.all[1].howClosed == nil)
+        await session.inputManager.shutdown()
     }
 }

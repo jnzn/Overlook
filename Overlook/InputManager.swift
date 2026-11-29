@@ -174,14 +174,16 @@ class InputManager: ObservableObject {
     private let remotePaste = RemotePasteQueue()
     /// True when no paste is queued or being typed.
     var isPasteIdle: Bool { remotePaste.isIdle }
+    /// Tries the HID socket again after it drops, until one opens (`scheduleHIDReconnect`).
     private var hidReconnectTask: Task<Void, Never>?
+    /// When those tries happen. Internal so tests can shorten it.
+    var hidReconnectSchedule = HIDReconnectSchedule.standard
+    /// True from when the quick tries run out until a socket opens: one log line says the retries
+    /// have slowed down and one says the socket is back, however long that takes.
+    private var isRetryingHIDSlowly = false
     private var acceptsHIDCommands = true
     /// Commands queued on `hidCommandTail` and not yet sent; sampled into telemetry with each pong.
     private var hidQueueDepth = 0
-    /// Reconnect rounds started because the socket dropped on its own (no input involved). Bounded,
-    /// so a device that keeps refusing is not hammered forever; the next keystroke tries again.
-    private var hidDropReconnectRounds = 0
-    private static let maxHIDDropReconnectRounds = 3
     /// The mouse mode the device itself last reported in a `hid` event. When present it wins over
     /// the WebUI config value: relative reports sent to a device in absolute mode are dropped.
     private var deviceReportedAbsoluteMouse: Bool?
@@ -374,7 +376,6 @@ class InputManager: ObservableObject {
         resetRemoteKeyboardState()
         deviceReportedAbsoluteMouse = nil
         deviceJiggler = nil
-        hidDropReconnectRounds = 0
         isGLKVMAbsoluteMouseMode = true
         pendingAbsoluteMouseMove = nil
         pendingRelativeMouseMove = nil
@@ -656,6 +657,7 @@ class InputManager: ObservableObject {
         deviceEventTask = nil
         hidReconnectTask?.cancel()
         hidReconnectTask = nil
+        isRetryingHIDSlowly = false
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
         telemetry?.update { $0.clearDevice() }
@@ -692,6 +694,7 @@ class InputManager: ObservableObject {
         deviceEventTask = nil
         hidReconnectTask?.cancel()
         hidReconnectTask = nil
+        isRetryingHIDSlowly = false
 
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
@@ -1518,13 +1521,16 @@ class InputManager: ObservableObject {
         // and install the replacement before closing the old one so no second caller can race in.
         guard !Task.isCancelled, glkvmClient === client, glkvmWebSocketClient === existing else { return }
 
-        let ws = try? client.makeWebSocketClient(stream: false)
+        // stream=1: kvmd runs the video streamer only while a socket that asks for the stream is
+        // open, and in WebRTC mode this socket is the one that keeps it running.
+        let ws = try? client.makeWebSocketClient(stream: true)
         glkvmWebSocketClient = ws
         await ws?.connect()  // now `isConnecting`, so a concurrent caller backs off
         await existing?.disconnect()
         if let ws {
             startDeviceEventListener(ws)
-            publishHIDLink(.connecting)
+            // While retrying, the link stays "reconnecting" rather than logging every try.
+            publishHIDLink(hidReconnectTask == nil ? .connecting : .reconnecting)
         } else {
             publishHIDLink(.disconnected)
         }
@@ -1552,30 +1558,125 @@ class InputManager: ObservableObject {
                 try await operation()
             } catch {
                 log.warning(.hid, "HID \(label) failed: \(error.localizedDescription)")
-                self?.scheduleHIDReconnect()
+                self?.scheduleHIDReconnect(afterFailedInput: true)
             }
         }
         hidCommandTail = task
         return task
     }
 
-    private func scheduleHIDReconnect() {
-        guard acceptsHIDCommands, hidReconnectTask == nil, glkvmClient != nil else { return }
-        self.log.warning(.hid, "HID socket dropped; starting reconnect")
+    /// Tries the HID socket again until one opens: the schedule's quick rounds first, then every
+    /// `slowInterval` for as long as the session is connected, so the socket comes back by itself
+    /// after a kvmd or nginx restart of any length. (It used to give up after the quick rounds
+    /// and wait for a keystroke, which was lost.) The first event on a new socket ends the tries
+    /// (`startDeviceEventListener`); a disconnect or teardown cancels them. A failed input
+    /// while retrying slowly starts again with the quick rounds: someone is typing.
+    private func scheduleHIDReconnect(afterFailedInput: Bool = false) {
+        guard acceptsHIDCommands, glkvmClient != nil else { return }
+        if afterFailedInput, isRetryingHIDSlowly, let slow = hidReconnectTask {
+            slow.cancel()
+            hidReconnectTask = nil
+        }
+        guard hidReconnectTask == nil else { return }
+        if !isRetryingHIDSlowly {
+            self.log.warning(.hid, "HID socket dropped; starting reconnect")
+        }
         publishHIDLink(.reconnecting)
+        let schedule = hidReconnectSchedule
         hidReconnectTask = Task { [weak self] in
-            let delays: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000, 2_000_000_000]
-            for delay in delays {
-                guard !Task.isCancelled, let self else { return }
-                try? await Task.sleep(nanoseconds: delay)
+            var attempt = 0
+            while !Task.isCancelled {
+                let delay = schedule.delay(beforeAttempt: attempt)
+                if attempt == schedule.quickAttempts, let self, !self.isRetryingHIDSlowly {
+                    self.isRetryingHIDSlowly = true
+                    self.log.warning(
+                        .hid,
+                        "HID socket still down after \(attempt) tries; trying every \(HIDReconnectSchedule.describe(delay)) while connected"
+                    )
+                }
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
-                await self.reconnectGLKVMWebSocketIfNeeded()
-                if await self.glkvmWebSocketClient?.isConnected == true {
-                    self.hidReconnectTask = nil
+                guard let self, self.acceptsHIDCommands,
+                      self.transportMode == .glkvmWebSocket, self.glkvmClient != nil else {
+                    // Nobody cancelled these tries, so they are still the current ones.
+                    self?.hidReconnectTask = nil
                     return
                 }
+                await self.reconnectGLKVMWebSocketIfNeeded()
+                attempt += 1
             }
-            self?.hidReconnectTask = nil
+        }
+    }
+
+    /// The socket the tries were for has opened: they end here, and a long outage gets its
+    /// closing log line.
+    private func hidSocketOpened() {
+        hidReconnectTask?.cancel()
+        hidReconnectTask = nil
+        if isRetryingHIDSlowly {
+            isRetryingHIDSlowly = false
+            log.notice(.hid, "HID socket is back")
+        }
+    }
+
+    /// Before a reconnect starts the video: makes sure the HID socket is up, and waits up to
+    /// `timeout` for a new one to open. kvmd runs the video streamer only while a socket that
+    /// asks for the stream is open, and in WebRTC mode that socket is this one, so a video
+    /// reconnect over a dead socket ends at "Video stream stalled". A socket that is connected,
+    /// or still connecting, is left alone. A dead one is replaced at once, and the tries that
+    /// follow a drop start again from their quick rounds. Returns whether a socket is open (or
+    /// connecting, for one left alone). Internal so tests can call it; the session runs it
+    /// through `WebRTCManager.prepareReconnect`.
+    @discardableResult
+    func ensureHIDSocket(timeout: Duration) async -> Bool {
+        guard acceptsHIDCommands, transportMode == .glkvmWebSocket, let client = glkvmClient else { return false }
+        if let existing = glkvmWebSocketClient {
+            let connected = await existing.isConnected
+            let connecting = await existing.isConnecting
+            if connected || connecting { return true }
+        }
+        guard glkvmClient === client else { return false }
+        hidReconnectTask?.cancel()
+        hidReconnectTask = nil
+        log.notice(.hid, "HID socket is down; opening a new one before the video reconnects")
+        await reconnectGLKVMWebSocketIfNeeded()
+        guard let ws = glkvmWebSocketClient else { return false }
+        let opened = await ws.waitUntilOpen(timeout: timeout)
+        if !opened {
+            log.warning(.hid, "HID socket did not open within \(HIDReconnectSchedule.describe(timeout)); reconnecting the video anyway")
+        }
+        return opened
+    }
+
+    /// When the HID socket is tried again after it drops.
+    struct HIDReconnectSchedule: Sendable {
+        /// One round of quick tries, the delay before each.
+        var round: [Duration]
+        /// How many quick rounds before slowing down.
+        var quickRounds: Int
+        /// Between tries after that.
+        var slowInterval: Duration
+
+        /// Four tries in under 4 s, three times over (about 11 s), covers a Wi-Fi hiccup or a
+        /// device slow to take the socket back. Past that the device is down or restarting, and
+        /// a try every 5 s finds it soon after it is back without hammering it.
+        static let standard = HIDReconnectSchedule(
+            round: [.milliseconds(250), .milliseconds(500), .seconds(1), .seconds(2)],
+            quickRounds: 3,
+            slowInterval: .seconds(5)
+        )
+
+        var quickAttempts: Int { round.count * quickRounds }
+
+        func delay(beforeAttempt attempt: Int) -> Duration {
+            guard attempt < quickAttempts, !round.isEmpty else { return slowInterval }
+            return round[attempt % round.count]
+        }
+
+        /// "5 s", "250 ms".
+        static func describe(_ duration: Duration) -> String {
+            let ms = Int((duration / .milliseconds(1)).rounded())
+            return ms % 1000 == 0 ? "\(ms / 1000) s" : "\(ms) ms"
         }
     }
 
@@ -1763,9 +1864,9 @@ class InputManager: ObservableObject {
                 if isFirstEvent {
                     // The device answered: the socket is up. (kvmd sends its full state on open.)
                     isFirstEvent = false
-                    self.hidDropReconnectRounds = 0
                     self.publishHIDLink(.connected)
                     if self.glkvmWebSocketClient === ws {
+                        self.hidSocketOpened()
                         self.resyncRemoteKeys(through: ws)
                         self.wakeTargetDisplayIfWanted(through: ws)
                     }
@@ -1776,11 +1877,11 @@ class InputManager: ObservableObject {
             // dead connection). Only the current socket's listener may react; a replaced socket's
             // listener ends too, and must not touch its successor.
             guard !Task.isCancelled, let self, self.glkvmWebSocketClient === ws else { return }
+            // A socket opened by the tries that failed: they go on by themselves, and the link
+            // stays "reconnecting".
+            guard self.hidReconnectTask == nil else { return }
             self.publishHIDLink(.disconnected)
-            if self.hidDropReconnectRounds < Self.maxHIDDropReconnectRounds {
-                self.hidDropReconnectRounds += 1
-                self.scheduleHIDReconnect()
-            }
+            self.scheduleHIDReconnect()
         }
     }
 

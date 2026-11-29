@@ -138,6 +138,12 @@ final class ConsoleSession: ObservableObject {
             guard let client = connection?.glkvmClient else { throw TargetSourceReadError.noClient }
             return try await client.getStreamerState().source
         }
+        // Every reconnect of the video opens the HID socket first if it has died: kvmd runs the
+        // video streamer only while that socket is open (`InputManager.ensureHIDSocket`).
+        let hidInput = inputManager
+        webRTCManager.prepareReconnect = { [weak hidInput] in
+            _ = await hidInput?.ensureHIDSocket(timeout: ConsoleSession.hidSocketWaitBeforeVideo)
+        }
 
         // Straight off the connection, not mirrored from `ContentView`: the menu-bar agent can
         // connect a session before its window has appeared, and a view-scoped mirror would leave
@@ -387,6 +393,41 @@ final class ConsoleSession: ObservableObject {
         return .connected(connected, streamError: nil)
     }
 
+    // MARK: - Reconnecting
+
+    /// How long a reconnect waits for a new HID socket to open before it starts the video anyway.
+    /// The socket opens in well under a second once nginx and kvmd are up.
+    static let hidSocketWaitBeforeVideo: Duration = .seconds(3)
+
+    /// What the Reconnect button led to.
+    enum ReconnectOutcome {
+        /// The session is not connected; there is nothing to reconnect.
+        case notConnected
+        /// The device still takes the session's token. The HID socket, if it had died, and the
+        /// video were brought back up.
+        case restarted
+        /// The device turned the token down, so the session signed in again through `connect`;
+        /// this is how that ended.
+        case signedInAgain(ConnectOutcome)
+    }
+
+    /// The Reconnect button. kvmd keeps its tokens in memory, so once kvmd restarts it turns down
+    /// the token this session signed in with, and the HID socket and the video can only fail
+    /// until the session signs in again. The token is checked first. If the device turns it down
+    /// the session goes through `connect`, which signs back in with a saved password without
+    /// asking, or ends in `.needsPassword` for the window's prompt. Otherwise the video is
+    /// reconnected, HID socket first. A check that fails some other way (the device not
+    /// answering) reconnects as before, and the stream says what went wrong.
+    func reconnect(reason: String) async -> ReconnectOutcome {
+        guard let device = connection.connectedDevice else { return .notConnected }
+        if await link.isTokenRejected(self) {
+            log.notice(.lifecycle, "\(reason): the device turned down the session's token; signing in again")
+            return .signedInAgain(await connect(to: device))
+        }
+        await link.restartStream(self, to: device, reason: reason)
+        return .restarted
+    }
+
     /// A sign-in the device did not accept leaves the session as it was: still connected to
     /// whatever it had before, or with nothing for a later teardown to log as a disconnect.
     private func signInDidNotLand() {
@@ -584,6 +625,13 @@ protocol ConsoleSessionLink {
     func startInput(_ session: ConsoleSession) async
     /// Brings up the video. A newer connect superseding this one is not an error.
     func startStream(_ session: ConsoleSession, to device: KVMDevice) async throws
+    /// Whether the device turns down the token the session signed in with: an auth rejection
+    /// (`SessionConnection.isAuthRejection`) of `api/auth/check`. False when it takes the token,
+    /// when it could not be asked, and when there is no client.
+    func isTokenRejected(_ session: ConsoleSession) async -> Bool
+    /// Reconnects the video of a signed-in session; the stream opens the HID socket first if it
+    /// has died (`WebRTCManager.prepareReconnect`).
+    func restartStream(_ session: ConsoleSession, to device: KVMDevice, reason: String) async
     /// Hangs up the stream and tells the device the console has gone. Runs while the connection
     /// still holds the device and its client.
     func hangUp(_ session: ConsoleSession)
@@ -623,6 +671,20 @@ struct LiveSessionLink: ConsoleSessionLink {
             throw error
         }
 #endif
+    }
+
+    func isTokenRejected(_ session: ConsoleSession) async -> Bool {
+        guard let client = session.connection.glkvmClient else { return false }
+        do {
+            try await client.authCheck()
+            return false
+        } catch {
+            return SessionConnection.isAuthRejection(error)
+        }
+    }
+
+    func restartStream(_ session: ConsoleSession, to device: KVMDevice, reason: String) async {
+        await session.webRTCManager.reconnect(to: device, reason: reason)
     }
 
     func hangUp(_ session: ConsoleSession) {
