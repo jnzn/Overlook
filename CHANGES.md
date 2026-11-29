@@ -1,0 +1,120 @@
+# Changes from upstream
+
+Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/rcawston/Overlook), grouped by area. Each line says what was wrong and, where it isn't obvious, what Overlook does now.
+
+## Security
+
+- **Certificate trust**: every device connection (HTTP API, HID WebSocket, Janus signaling) accepted any TLS certificate.
+- **Token storage**: device auth tokens — full keyboard and mouse control — were kept in UserDefaults, readable by any process running as the user.
+- **Auth errors**: any connection failure (timeout, refusal, 5xx) was reported as "Authentication failed" and prompted for a password; a wrong password surfaced as a generic connection error.
+- **Password retention**: typed passwords stayed in view state after a connect sheet closed, and reappeared in the field next time.
+- **Save password**: when the device still took the saved token, a connect skipped the sign-in, so a password typed with Save password on was silently not saved (Manual Connect to a device whose token was still good, for example). The password is now checked by signing in with it: saved when the device takes it, reported as wrong when it does not.
+- **Tailscale install**: installTailscale() downloaded a binary over the network, chmod +x'd it in a temp directory and ran it. The installer, and the unused Tailscale manager it was part of, are gone.
+- **Global key monitor**: the menu bar agent's global keyDown monitor was never stored or removed, so it received every keystroke system-wide for the life of the process. It is gone altogether now: the menu bar has no global shortcuts (see “Menu bar menu” under Keyboard shortcuts).
+- **libwebrtc**: pinned to an early-2023 M109 build with memory-safety fixes outstanding. It is now stasel/WebRTC 154.
+
+## Signaling and connection
+
+- **Keepalive timer mode**: Janus keepalives ran on .default, so an open menu, a window drag, or a scroll tracking loop stopped them long enough for the server to reap the session.
+- **Keepalive failures**: send errors were swallowed ("next user action will reconnect"), so a dead session just sat there.
+- **Janus notifications**: hangup, timeout, media, slowlink and error were dropped by an early janusType != "event" bail, so a server-side disconnect never carried a reason.
+- **App Nap**: no activity assertion, so occluding the window widened every timer's coalescing window — including the keepalive's.
+- **Sleep/wake**: sockets don't survive sleep and nothing noticed until a read failed, which a black-holed path can delay for minutes.
+- **Network path changes**: a Wi-Fi/Ethernet switch or a Tailscale direct↔DERP transition looked like an unexplained drop.
+- **STUN**: a public STUN server was queried even for LAN, link-local and Tailscale peers, adding a round trip to every connect and stalling where UDP/3478 is filtered outbound.
+- **Janus transactions**: waitForJanusTransaction waited forever when the device never answered.
+- **Stale listeners**: a signaling listener belonging to a torn-down socket could act on its successor's state.
+- **URLSession leak**: the signaling session retains itself until invalidated and was leaked on every connect.
+- **Superseded connects**: an attempt superseded by a newer connect tore down its successor from its own error path.
+- **Janus waiter**: create and attach registered their waiter only after sending, so a fast answer on the LAN was missed and the connect timed out after 8 s.
+- **Stale candidates**: a candidate gathered just before a reconnect could be trickled to the new connection's video handle.
+- **Stale stats**: a stats tick that outlived its connection wrote the old peer's counters over the new one's: a kbps spike, and the old connection's numbers shown for the new one.
+- **Signaling sends**: keepalives, candidates and the SDP answer went to the socket all at once with no deadline. They now go one at a time, each with a deadline, and a missed deadline reconnects.
+- **Unknown senders**: a candidate or offer from a handle other than the current audio or video one was applied to the video peer. It is now dropped and logged.
+- **Old video tracks**: the video view stayed attached to every earlier connection's video track, so late frames from it fed the next connection's freeze detection, frame rate and screenshots.
+- **Media network**: on a LAN connect, video started on the LAN and the KVM moved it to Tailscale about half a second in: a brief freeze, and a 3–6 s outage if Tailscale dropped. Video and audio now stay on the network of the address connected through (Settings › Network › Video and audio addresses), and only the KVM's private-range LAN addresses are used.
+- **STUN for Tailscale names**: a bare MagicDNS name such as `mdesktopkvm` or a `*.ts.net` name still queried Google's STUN server. They are now treated as directly reachable, like 100.x addresses.
+- **WebRTC (Native) mode**: connecting to a KVM set to the WebRTC (Native) video mode failed with a generic signaling error. It now says which setting to change on the KVM.
+- **Target reboots**: when the target lost its picture (a reboot, sleep), the stall looked like a broken stream and Overlook reconnected over and over. It now asks the KVM first; while the target sends no picture the session stays up with "No Signal from Target".
+- **Late tracks**: a track from a torn-down connection was handled off the main thread and could change the new connection's audio and playout settings.
+
+## Input and HID
+
+- **Relative mode**: the vertical delta was inverted.
+- **Sub-pixel deltas**: fractional movement was rounded away, so slow movement never moved the remote cursor.
+- **Cursor capture**: the local cursor was never captured in relative mode, so deltas stopped at the screen edge.
+- **Mouse mode sync**: the mode was read once on connect from the WebUI config — a stored preference, not the gadget's live mode — and the toggle only wrote that config back; kvmd silently drops relative reports sent to a gadget in absolute mode.
+- **Device event stream**: an unbounded buffer that was never drained.
+- **HID ordering**: each key and mouse event was sent in its own task, so they raced and reached the device out of order.
+- **HID socket recovery**: a dropped socket stayed dropped until the device was reconnected by hand.
+- **HID socket after a device restart**: after a drop the HID socket was tried for a few seconds at most, then left until the next keystroke, which was lost; Reconnect rebuilt only the video. kvmd runs its video streamer only while a socket that asks for the stream is open, and this socket is that one, so after a longer kvmd or nginx restart Reconnect ended at "Video stream stalled". The socket now asks for the stream by name (`stream=1`) and is tried every 5 s for as long as the session is connected; every video reconnect opens it first if it has died; and Reconnect signs in again (with the saved password, or the password prompt) when kvmd has forgotten the session's token.
+- **Stuck keys**: keys and buttons held when the socket closed stayed held on the target.
+- **Device switching**: switching devices from the menu bar kept a live HID socket open to the previous device.
+- **Quit**: quitting with a key or button held left it held on the target, and the video session lingered on the device until its keepalive expired.
+- **⌘Q**: reached the target as Meta+Q while input was captured, leaving no keyboard way to quit.
+- **HID send deadlines**: a frame the HID socket never took stalled all input behind it, and quit waited on it. Each frame now has a deadline, and a socket whose pongs stop coming back is closed and reconnected.
+- **ISO, JIS and F18–F20 keys**: the extra ISO key, JIS Yen and Ro, and F18–F20 were dropped. On an ISO keyboard the key left of 1 and the key by left Shift are swapped back, so each reaches the target at its position.
+- **Shortcuts on other layouts**: Overlook's chords were matched by key position, so on Dvorak or AZERTY `⇧⌘C`, `⇧⌘V` and `⌘Q` were on the wrong keys. They now follow the letters the layout types, as menu shortcuts do.
+- **Exact-modifier shortcuts**: Overlook's chords fired whenever ⌘ was held, so `⌃⌘V`, `⌥⌘C` or `⇧⌘V` never reached the target.
+- **Held chords**: holding `⌘V` pasted the clipboard again on every key repeat, and holding `⌘C` toggled copy mode on and off. Each chord now acts once per press.
+- **Help key**: the Mac's Help key, where a PC keyboard has Insert, was sent as "Help", which the device drops. It is now sent as Insert.
+- **Caps Lock and modifiers**: macOS reports Caps Lock once per toggle, so forwarding it as a press and a release made the target toggle on every other press; releasing one Shift while holding the other read as a press. Each toggle is now a full press, and left and right modifiers are tracked separately.
+- **Input from other windows**: with two console windows, typing in one could reach both targets, and keys could reach a target from a sheet open over its window. Input now comes only from the window in front.
+- **Keypad =**: sent as NumpadEqual, which kvmd drops. It is now sent as Equal.
+- **Slow wheel notches**: one slow notch arrived as a fraction of a line and rounded to nothing. Every notch now scrolls.
+- **Horizontal scrolling**: went to the target backwards; the Mac and USB disagree on which way is positive.
+- **Natural Scrolling**: this Mac's Natural Scrolling was passed on, so a target with its own setting applied a second one. Overlook now sends the physical direction and the target applies its own preference.
+- **Trackpad scrolling**: a trackpad's point deltas went out as wheel steps, so trackpad scrolling ran far too fast on the target. They are now gathered at 10 points per wheel step.
+- **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
+
+## Audio
+
+- **Microphone entitlement**: the hardened-runtime build carried no audio-input entitlement, so a Release build could never be granted the microphone.
+- **Mic without audio**: the device only carries the mic on its audio session, so Microphone with Audio off negotiated a session with no audio m-line and the mic went nowhere.
+- **Stereo**: the SDP answer omitted stereo=1, so the device's stereo audio was decoded as mono.
+- **CoreAudio sample rate**: a chosen input/output was asked for 48 kHz regardless of its nominal rate, so a 44.1 kHz DAC or a 16 kHz Bluetooth headset failed to initialize.
+- **CoreAudio playback**: the custom device played mono.
+- **CoreAudio capture buffer**: the capture buffer was reused with a byte size that shrank to the first callback's frame count.
+- **Audio toggles**: Audio and Microphone reset to off at every launch while the device choices persisted.
+- **Handle collision**: video offered on the audio handle was also rendered, so the two sessions fought over the view.
+- **Audio unit setup**: a playout or recording unit that failed setup stayed stored, so the next call reported success and audio never played or captured. A failed unit is now discarded and the next call sets it up again.
+
+## Device settings
+
+- **Settings writes**: the device replaces its whole settings file on each write, and Overlook sent only the keys it knows, so every change erased the keys the device's web UI keeps for itself. A change now reads the device's settings first and writes them back with only its own keys changed.
+- **Long paste**: `⌘V` text was cut at 1,024 characters by the device, and a long paste timed out partway through typing.
+- **Mouse jiggler**: the toggle only wrote the web UI's record of its own switch, so the device's jiggler never started or stopped. It now drives the jiggler and shows what the device reports.
+- **Mouse jiggler on newer firmware**: newer GL.iNet firmware is reported to switch the jiggler with `hid/set_jiggler_config`, which the public kvmd source does not have. Overlook tries it first, falls back to `hid/set_params` when the device answers 404 or 405, and remembers which one the device took for the rest of the connection.
+- **Quality presets**: Overlook's presets didn't match the web UI's (Insane instead of Lossless, and different values), and a missing or unreadable quality showed as Medium. They now match, an unknown quality shows Custom, and on the 4K EDID every preset halves the GOP as the web UI does.
+- **EDID labels**: the picker's names didn't match the EDID data: "Samsung" 1920×1200 is Epson, and refresh rates were rounded (59.95 shown as 60). Labels are now read from each EDID, and GL.iNet's own presets are named GLKVM.
+- **EDID data**: the 2560×1664 AOC entry was missing a byte, so the device received it shifted by one from the serial number on.
+
+## Devices and discovery
+
+- **Nicknames and addresses**: a saved device can have a nickname, shown wherever the device is named, and several addresses (a LAN address and a Tailscale name, for example). **Connect** uses the last address used; its **Connect via** menu picks a specific one. A connect tries only that one address.
+- **192.168.200.x**: Scan always swept 192.168.200.x (the GLKVM's setup network) and listed anything answering on .1 or .5 as a GLKVM. It is now swept only when the Mac is on that network.
+- **Interfaces swept**: Scan swept VM bridges and Internet Sharing networks, and guessed at common subnets when it found none. It now sweeps only the Mac's own Ethernet and Wi-Fi (en*) networks.
+- **Local Network**: the app did not declare its local network use or the Bonjour services it browses, which macOS 15 requires.
+- **Duplicate results**: one KVM could be listed several times after a scan (two Bonjour services, a sweep hit, ports 443 and 80). Each host is now listed once.
+- **Tailscale addresses**: a connect by a Tailscale address (100.x) or a full `*.ts.net` name failed with NSURLErrorDomain -1200: App Transport Security refused the device's self-signed certificate before Overlook's own check was asked. The Info.plist now names Tailscale's address ranges and `ts.net` as ATS exceptions, and the certificate pin (see Certificate trust) is the check there, as on the LAN.
+- **Scan results**: Scan listed any host answering on the swept ports, such as a router or a NAS, and anything advertising a KVM Bonjour service. A host is now listed only when it answers as kvmd, and a sweep takes about 10 s instead of about a minute.
+- **Linking an open device**: **Add address** on a device already open in another window left two windows connected to one device. That window now comes forward and the linking window disconnects.
+
+## Telemetry and UI
+
+- **Latency**: the Connections panel pinged over a WebRTC data channel nothing on the device answers, so it read 0 forever.
+- **ICE RTT**: the selected candidate pair was found by a selected flag libwebrtc never sets, so ICE RTT was always blank.
+- **Stats re-render**: ~15 scalar stats published several times per second re-evaluated the whole view hierarchy and leaked SwiftUI observation state — 101% CPU, footprint climbing past 450 MB.
+- **Status menu**: items auto-enabled, so Disconnect's isEnabled never took effect; the connection sink also read the connected device back from the manager before `@Published` had updated it, so the status line was one step stale.
+- **Connect sheets**: Return did nothing in the Manual Connect and Password sheets.
+- **Release builds**: hardened-runtime library validation rejected the vendor-signed WebRTC.framework, so any Release build signed without a Team ID died at launch with a dyld Team ID mismatch.
+- **Scan cancellation**: a scan could not be cancelled, and results from an abandoned scan still landed in the device list.
+- **Scan probes**: 64 concurrent probes tripped router rate limiting and starved the mDNS browsers; each dead address cost up to six HTTP timeouts.
+- **OCR busy state**: an OCR that found no text left the busy state set.
+- **Empty OCR result**: a drag over an area with no text opened an empty Recognized Text sheet. It now shows a "No text found" notice instead.
+- **Disconnected title**: a disconnected window was titled "Overlook - Overlook / Disconnected". It now names the device chosen in that window ("Overlook - mdesktop / Disconnected"), or is just "Overlook" when none is.
+- **Unused code**: removed `HardwareControlManager` and `ContentControlBar`, which nothing used.
+- **Reading order**: Copy Text from Area copied pieces of text in the order Vision found them, splitting lines at wide gaps. Text is now copied top to bottom, left to right, one line per screen line.
+- **Capture menu**: Save Screenshot and Start Recording were enabled without video, then showed a "No video" notice. They are now greyed out until the window's video is showing.
+- **Quick screenshots**: two screenshots in the same second got the same name, and the second overwrote the first. The second is now saved as "(2)".
+- **OCR hang**: detecting text could leave its caller waiting forever if the OCR manager went away mid-call.
