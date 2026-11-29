@@ -153,13 +153,37 @@ final class SessionRecorder: @unchecked Sendable {
     private let pendingVideoFrames = OSAllocatedUnfairLock(initialState: 0)
     private static let maxPendingVideoFrames = 6
 
-    private struct AudioTimeline {
+    /// Where audio goes on the movie's clock. Internal so its steps can be tested on their own.
+    struct AudioTimeline: Equatable {
         /// Movie-clock seconds where the next buffer goes; advances by the samples written.
         var nextSampleTime: Double
         /// Host-clock seconds (relative to the press) the next buffer should carry if the stream
         /// is continuous: previous buffer's playout time plus its length. Compared per buffer, so
         /// slow clock drift never reads as a gap — only a real hole does.
         var expectedNextPlayoutTime: Double
+
+        /// The timeline the first buffer starts: its first sample goes where it plays.
+        static func anchored(at playoutSeconds: Double) -> AudioTimeline {
+            AudioTimeline(nextSampleTime: playoutSeconds, expectedNextPlayoutTime: playoutSeconds)
+        }
+
+        /// The silence to write before a buffer that plays at `playoutSeconds`: the hole since the
+        /// previous buffer ended, when it is more than `threshold`; nil when the stream is
+        /// continuous (jitter and slow drift included).
+        func silence(before playoutSeconds: Double, threshold: Double) -> Double? {
+            let gap = playoutSeconds - expectedNextPlayoutTime
+            return gap > threshold ? gap : nil
+        }
+
+        /// A buffer of `duration` seconds plays at `playoutSeconds`; the next is compared with its end.
+        mutating func notePlayout(at playoutSeconds: Double, duration: Double) {
+            expectedNextPlayoutTime = playoutSeconds + duration
+        }
+
+        /// Moves the write position on: by the samples written, or by a dropped buffer's length.
+        mutating func advance(by seconds: Double) {
+            nextSampleTime += seconds
+        }
     }
     private var audio: AudioTimeline?
     private var audioFrameCount: Int64 = 0
@@ -167,8 +191,9 @@ final class SessionRecorder: @unchecked Sendable {
     /// that comes back at another rate after a reconnect is resampled to it here first.
     private var audioFormatDescription: CMAudioFormatDescription?
     private var audioConverter: AVAudioConverter?
-    private static let audioGapThreshold: Double = 0.25
-    private static let videoTimescale: CMTimeScale = 90_000
+    /// Internal for the tests of the timeline.
+    static let audioGapThreshold: Double = 0.25
+    static let videoTimescale: CMTimeScale = 90_000
 
     init(
         url: URL,
@@ -184,9 +209,10 @@ final class SessionRecorder: @unchecked Sendable {
         self.codec = codec
         self.cropRegion = cropRegion
         self.cropper = cropRegion.map { FrameCropper(region: $0) }
-        self.audioChannels = max(1, min(2, audioChannels))
-        // AAC takes 8–96 kHz; anything else (or a missing rate) gets 48 kHz and a resample.
-        self.audioSampleRate = (8_000...96_000).contains(audioSampleRate) ? audioSampleRate : 48_000
+        // Named, not `Self`: the stored properties are not all set yet.
+        let trackFormat = SessionRecorder.trackAudioFormat(channels: audioChannels, sampleRate: audioSampleRate)
+        self.audioChannels = trackFormat.channels
+        self.audioSampleRate = trackFormat.sampleRate
         self.startHostTime = HostClock.now
 
         try FileManager.default.createDirectory(
@@ -226,8 +252,7 @@ final class SessionRecorder: @unchecked Sendable {
         // mach_absolute_time on Apple platforms — the same clock as `hostTime`. Trust it only when
         // the two agree to within a couple of seconds, so a build with a different clock source
         // degrades to arrival time instead of producing a movie with a wild timeline.
-        let renderTime = Double(frame.timeStampNs) / 1_000_000_000
-        let frameTime = abs(renderTime - hostTime) < 2.0 ? renderTime : hostTime
+        let frameTime = Self.frameTime(renderTimeNs: frame.timeStampNs, hostTime: hostTime)
 
         queue.async { [self] in
             defer { pendingVideoFrames.withLock { $0 -= 1 } }
@@ -327,39 +352,7 @@ final class SessionRecorder: @unchecked Sendable {
     // MARK: Queue-confined internals
 
     private func addVideoInput(size: CGSize) {
-        // Encoders want even dimensions.
-        let width = max(16, Int(size.width) & ~1)
-        let height = max(16, Int(size.height) & ~1)
-
-        // Screen content at 30 fps: ~0.12 bits per pixel per frame for H.264 (1080p ≈ 7.5 Mbps,
-        // 4K ≈ 30 Mbps), HEVC at roughly 60% of that.
-        let bitsPerPixelPerFrame = codec == .h264 ? 0.12 : 0.075
-        let bitrate = Int(Double(width * height) * 30 * bitsPerPixelPerFrame)
-        let clampedBitrate = min(max(bitrate, 2_000_000), 40_000_000)
-
-        var compression: [String: Any] = [
-            AVVideoAverageBitRateKey: clampedBitrate,
-            AVVideoExpectedSourceFrameRateKey: 60,
-            AVVideoMaxKeyFrameIntervalKey: 120,
-        ]
-        switch codec {
-        case .h264:
-            compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
-        case .hevc:
-            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main_AutoLevel as String
-        }
-
-        let settings: [String: Any] = [
-            AVVideoCodecKey: codec.avCodecType,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-            // A guest that changes resolution mid-recording is letterboxed into the original frame
-            // rather than stretched; the input cannot be resized once writing has begun.
-            AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-            AVVideoCompressionPropertiesKey: compression,
-        ]
-
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: Self.videoSettings(size: size, codec: codec))
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else {
             failure = RecordingError.writerFailed(writer.error)
@@ -374,13 +367,10 @@ final class SessionRecorder: @unchecked Sendable {
     }
 
     private func addAudioInput() {
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: audioSampleRate,
-            AVNumberOfChannelsKey: audioChannels,
-            AVEncoderBitRateKey: audioChannels == 1 ? 96_000 : 160_000,
-        ]
-        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+        let input = AVAssetWriterInput(
+            mediaType: .audio,
+            outputSettings: Self.audioSettings(channels: audioChannels, sampleRate: audioSampleRate)
+        )
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else {
             failure = RecordingError.writerFailed(writer.error)
@@ -414,11 +404,7 @@ final class SessionRecorder: @unchecked Sendable {
         }
         guard isWriting, let videoInput, let pixelBufferAdaptor else { return }
 
-        let seconds = frameTime - startHostTime
-        guard seconds >= 0 else { return }   // decoded before the press
-        let pts = CMTime(seconds: seconds, preferredTimescale: Self.videoTimescale)
-        // Presentation times must strictly increase per track.
-        if lastVideoPTS.isValid, pts <= lastVideoPTS { return }
+        guard let pts = Self.videoPresentationTime(frameTime: frameTime, startHostTime: startHostTime, after: lastVideoPTS) else { return }
 
         guard videoInput.isReadyForMoreMediaData else { return }   // encoder behind: drop
         guard var pixelBuffer = VideoFrameConversion.pixelBuffer(for: frame) else { return }
@@ -461,16 +447,15 @@ final class SessionRecorder: @unchecked Sendable {
             audioConverter = nil
         }
 
-        var timeline = audio ?? AudioTimeline(nextSampleTime: playoutSeconds, expectedNextPlayoutTime: playoutSeconds)
+        var timeline = audio ?? .anchored(at: playoutSeconds)
 
         // A buffer that plays well after the previous one ended means samples went missing (the
         // unit was stopped around a reconnect): fill the hole with silence so what follows stays
         // aligned with the video.
-        let gap = playoutSeconds - timeline.expectedNextPlayoutTime
-        if gap > Self.audioGapThreshold {
+        if let gap = timeline.silence(before: playoutSeconds, threshold: Self.audioGapThreshold) {
             appendSilence(seconds: gap, into: &timeline, input: audioInput)
         }
-        timeline.expectedNextPlayoutTime = playoutSeconds + sourceDuration
+        timeline.notePlayout(at: playoutSeconds, duration: sourceDuration)
 
         guard frameCount > 0 else {
             audio = timeline
@@ -479,7 +464,7 @@ final class SessionRecorder: @unchecked Sendable {
         guard audioInput.isReadyForMoreMediaData else {
             // Dropped while the encoder was busy: leave a hole of its length rather than pulling
             // everything after it earlier than it played.
-            timeline.nextSampleTime += sourceDuration
+            timeline.advance(by: sourceDuration)
             audio = timeline
             return
         }
@@ -495,7 +480,7 @@ final class SessionRecorder: @unchecked Sendable {
         }
 
         if audioInput.append(sampleBuffer) {
-            timeline.nextSampleTime += Double(frameCount) / audioSampleRate
+            timeline.advance(by: Double(frameCount) / audioSampleRate)
             audioFrameCount += Int64(frameCount)
         } else if writer.status == .failed {
             failure = RecordingError.writerFailed(writer.error)
@@ -519,7 +504,7 @@ final class SessionRecorder: @unchecked Sendable {
                 format: format,
                 presentationTime: CMTime(seconds: timeline.nextSampleTime, preferredTimescale: CMTimeScale(audioSampleRate))
             ), input.append(sampleBuffer) else { return }
-            timeline.nextSampleTime += Double(frames) / audioSampleRate
+            timeline.advance(by: Double(frames) / audioSampleRate)
             audioFrameCount += Int64(frames)
             remaining -= frames
         }
@@ -581,6 +566,76 @@ final class SessionRecorder: @unchecked Sendable {
 
     private func removeFile() {
         try? FileManager.default.removeItem(at: url)
+    }
+
+    // MARK: Timing and settings (pure; internal for tests)
+
+    /// The time a frame goes in the movie at, on the host clock: libwebrtc's render time when it is
+    /// within two seconds of `hostTime` (so on the same clock), else the arrival time.
+    static func frameTime(renderTimeNs: Int64, hostTime: CFTimeInterval) -> CFTimeInterval {
+        let renderTime = Double(renderTimeNs) / 1_000_000_000
+        return abs(renderTime - hostTime) < 2.0 ? renderTime : hostTime
+    }
+
+    /// Where a frame at `frameTime` goes on the movie's clock, or nil to drop it: decoded before
+    /// the press, or not after the last frame written (times must strictly increase per track).
+    static func videoPresentationTime(frameTime: CFTimeInterval, startHostTime: CFTimeInterval, after last: CMTime) -> CMTime? {
+        let seconds = frameTime - startHostTime
+        guard seconds >= 0 else { return nil }
+        let pts = CMTime(seconds: seconds, preferredTimescale: videoTimescale)
+        if last.isValid, pts <= last { return nil }
+        return pts
+    }
+
+    /// The audio track's format for what the device reports: one or two channels, and the rate
+    /// itself when AAC takes it (8–96 kHz), else 48 kHz (and a resample).
+    static func trackAudioFormat(channels: Int, sampleRate: Double) -> (channels: Int, sampleRate: Double) {
+        (max(1, min(2, channels)), (8_000...96_000).contains(sampleRate) ? sampleRate : 48_000)
+    }
+
+    /// The video input's settings for frames of `size`.
+    static func videoSettings(size: CGSize, codec: RecordingVideoCodec) -> [String: Any] {
+        // Encoders want even dimensions.
+        let width = max(16, Int(size.width) & ~1)
+        let height = max(16, Int(size.height) & ~1)
+
+        // Screen content at 30 fps: ~0.12 bits per pixel per frame for H.264 (1080p ≈ 7.5 Mbps,
+        // 4K ≈ 30 Mbps), HEVC at roughly 60% of that.
+        let bitsPerPixelPerFrame = codec == .h264 ? 0.12 : 0.075
+        let bitrate = Int(Double(width * height) * 30 * bitsPerPixelPerFrame)
+        let clampedBitrate = min(max(bitrate, 2_000_000), 40_000_000)
+
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: clampedBitrate,
+            AVVideoExpectedSourceFrameRateKey: 60,
+            AVVideoMaxKeyFrameIntervalKey: 120,
+        ]
+        switch codec {
+        case .h264:
+            compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+        case .hevc:
+            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main_AutoLevel as String
+        }
+
+        return [
+            AVVideoCodecKey: codec.avCodecType,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            // A guest that changes resolution mid-recording is letterboxed into the original frame
+            // rather than stretched; the input cannot be resized once writing has begun.
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+            AVVideoCompressionPropertiesKey: compression,
+        ]
+    }
+
+    /// The audio input's settings: AAC at the track's rate and channel count.
+    static func audioSettings(channels: Int, sampleRate: Double) -> [String: Any] {
+        [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channels,
+            AVEncoderBitRateKey: channels == 1 ? 96_000 : 160_000,
+        ]
     }
 
     // MARK: CoreMedia plumbing

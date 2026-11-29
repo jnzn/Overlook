@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 @testable import Overlook
 
@@ -733,4 +734,93 @@ struct DecodedEDID: Equatable {
 /// The bytes of a hex blob in the catalog's format: two-digit hex bytes separated by whitespace.
 func edidBytes(_ blob: String) -> [UInt8] {
     blob.split(whereSeparator: { $0.isWhitespace }).compactMap { UInt8($0, radix: 16) }
+}
+
+// MARK: - Synthetic frames
+
+/// Small pixel buffers with a known pattern, for the recorder, the cropper and screenshots: each
+/// luma (or BGRA) value says where in the frame it came from, so a crop can be checked by reading
+/// its first pixel.
+enum SyntheticFrames {
+    /// The luma at (x, y): distinct along a row and down a column for small frames.
+    static func luma(x: Int, y: Int) -> UInt8 {
+        UInt8(truncatingIfNeeded: x &+ 3 &* y)
+    }
+
+    /// The Cb/Cr pair at chroma position (x, y), one per 2 × 2 luma block.
+    static func chroma(x: Int, y: Int) -> (cb: UInt8, cr: UInt8) {
+        (UInt8(truncatingIfNeeded: 5 &* x &+ y), UInt8(truncatingIfNeeded: x &+ 7 &* y))
+    }
+
+    /// The BGRA pixel at (x, y): blue is x, green is y (each mod 256), red 0x40, opaque.
+    static func bgra(x: Int, y: Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8) {
+        (UInt8(truncatingIfNeeded: x), UInt8(truncatingIfNeeded: y), 0x40, 0xff)
+    }
+
+    /// A `width` × `height` buffer in `format` (NV12 in either range, or 32BGRA) filled with the
+    /// pattern; nil for another format or if it can't be made.
+    static func pixelBuffer(
+        width: Int,
+        height: Int,
+        format: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    ) -> CVPixelBuffer? {
+        var created: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attributes as CFDictionary, &created) == kCVReturnSuccess,
+              let buffer = created else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+
+        switch format {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            guard let lumaBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+                  let chromaBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+            let lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            for y in 0..<height {
+                let row = (lumaBase + y * lumaStride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<width {
+                    row[x] = luma(x: x, y: y)
+                }
+            }
+            let chromaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+            for y in 0..<CVPixelBufferGetHeightOfPlane(buffer, 1) {
+                let row = (chromaBase + y * chromaStride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<CVPixelBufferGetWidthOfPlane(buffer, 1) {
+                    let pair = chroma(x: x, y: y)
+                    row[2 * x] = pair.cb
+                    row[2 * x + 1] = pair.cr
+                }
+            }
+        case kCVPixelFormatType_32BGRA:
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            for y in 0..<height {
+                let row = (base + y * stride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<width {
+                    let pixel = bgra(x: x, y: y)
+                    row[4 * x] = pixel.b
+                    row[4 * x + 1] = pixel.g
+                    row[4 * x + 2] = pixel.r
+                    row[4 * x + 3] = pixel.a
+                }
+            }
+        default:
+            return nil
+        }
+        return buffer
+    }
+
+    /// The byte at (x, y) of `plane` (0 for a packed buffer), or nil outside it.
+    static func byte(in buffer: CVPixelBuffer, plane: Int, x: Int, y: Int) -> UInt8? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, plane) : CVPixelBufferGetBaseAddress(buffer) else {
+            return nil
+        }
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) : CVPixelBufferGetBytesPerRow(buffer)
+        let rows = planar ? CVPixelBufferGetHeightOfPlane(buffer, plane) : CVPixelBufferGetHeight(buffer)
+        guard x >= 0, y >= 0, y < rows, x < stride else { return nil }
+        return base.load(fromByteOffset: y * stride + x, as: UInt8.self)
+    }
 }
