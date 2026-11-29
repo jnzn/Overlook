@@ -12,7 +12,7 @@ import CryptoKit
 final class DeviceTrustStore {
     static let shared = DeviceTrustStore()
 
-    enum Decision {
+    enum Decision: Equatable {
         case systemTrusted
         case pinnedMatch
         case pinnedOnFirstUse(fingerprint: String)
@@ -111,11 +111,34 @@ final class DeviceTrustStore {
     /// server-trust challenges get default handling.
     func resolve(_ challenge: URLAuthenticationChallenge, log: SessionLog? = nil) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = space.serverTrust else {
+        return resolve(
+            authenticationMethod: space.authenticationMethod,
+            serverTrust: space.serverTrust,
+            host: space.host,
+            port: space.port,
+            log: log
+        )
+    }
+
+    /// The same answer from a challenge's parts. A protection space can't be built with a
+    /// `serverTrust` of the caller's own, so this is what tests drive with a `SecTrust`.
+    func resolve(
+        authenticationMethod: String,
+        serverTrust: SecTrust?,
+        host: String,
+        port: Int,
+        log: SessionLog? = nil
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = serverTrust else {
             return (.performDefaultHandling, nil)
         }
-        switch evaluate(trust, host: space.host, port: space.port, log: log) {
+        return Self.answer(to: evaluate(trust, host: host, port: port, log: log), trust: trust)
+    }
+
+    /// How a challenge is answered for each decision: the trust as the credential when it is
+    /// accepted, the challenge cancelled when it is not.
+    static func answer(to decision: Decision, trust: SecTrust) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        switch decision {
         case .systemTrusted, .pinnedMatch, .pinnedOnFirstUse:
             return (.useCredential, URLCredential(trust: trust))
         case .mismatch, .noCertificate:

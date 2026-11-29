@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0100016C /* DeviceTrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016C /* DeviceTrustStoreTests.swift */; };
 		0100016B /* SystemShortcutTapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016B /* SystemShortcutTapTests.swift */; };
 		0100016A /* SystemShortcutTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016A /* SystemShortcutTap.swift */; };
 		01000169 /* CtrlAltDeleteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000169 /* CtrlAltDeleteTests.swift */; };
@@ -155,6 +156,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		0200016C /* DeviceTrustStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceTrustStoreTests.swift; sourceTree = "<group>"; };
 		02000163 /* ViewModes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModes.swift; sourceTree = "<group>"; };
 		02000164 /* ViewOnlyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewOnlyTests.swift; sourceTree = "<group>"; };
 		02000165 /* CleanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanView.swift; sourceTree = "<group>"; };
@@ -469,6 +471,7 @@
 				0200015F /* TargetSignalTests.swift */,
 				02000162 /* BootKeyTappingTests.swift */,
 				0200016B /* SystemShortcutTapTests.swift */,
+				0200016C /* DeviceTrustStoreTests.swift */,
 				02000169 /* CtrlAltDeleteTests.swift */,
 				02000168 /* WindowSizeMenuTests.swift */,
 				02000166 /* CleanViewTests.swift */,
@@ -737,6 +740,7 @@
 				0100015F /* TargetSignalTests.swift in Sources */,
 				01000162 /* BootKeyTappingTests.swift in Sources */,
 				0100016B /* SystemShortcutTapTests.swift in Sources */,
+				0100016C /* DeviceTrustStoreTests.swift in Sources */,
 				01000169 /* CtrlAltDeleteTests.swift in Sources */,
 				01000168 /* WindowSizeMenuTests.swift in Sources */,
 				01000166 /* CleanViewTests.swift in Sources */,
