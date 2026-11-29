@@ -17,7 +17,10 @@ final class RecordingClock: ObservableObject {
     private var startedAt: Date?
     private var timer: Timer?
 
-    var elapsedText: String {
+    var elapsedText: String { Self.text(for: elapsed) }
+
+    /// "0:07", "12:34", "1:02:05": whole seconds, rounded down, as the toolbar shows them.
+    nonisolated static func text(for elapsed: TimeInterval) -> String {
         let total = Int(elapsed.rounded(.down))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
@@ -173,6 +176,9 @@ final class CaptureManager: ObservableObject {
     private var hub: MediaCaptureHub { webRTCManager.captureHub }
 
     private var recorder: SessionRecorder?
+    /// Paths of screenshots named but not yet written (the PNG is written off the main actor), so
+    /// a second screenshot in the same second does not take the first one's name.
+    private var pendingScreenshotPaths: Set<String> = []
     private var noticeDismissTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
@@ -227,16 +233,19 @@ final class CaptureManager: ObservableObject {
 
         let url = makeFileURL(in: screenshotsFolder, extension: "png")
         let region = captureRegion
+        pendingScreenshotPaths.insert(url.path)
         screenshotFlashCount += 1
 
         Task.detached(priority: .userInitiated) {
             do {
                 try ScreenshotWriter.writePNG(frame: frame, region: region, to: url)
                 await MainActor.run {
+                    self.pendingScreenshotPaths.remove(url.path)
                     self.showNotice(title: "Screenshot saved", detail: url.lastPathComponent, fileURL: url, isError: false)
                 }
             } catch {
                 await MainActor.run {
+                    self.pendingScreenshotPaths.remove(url.path)
                     self.showNotice(title: "Screenshot failed", detail: error.localizedDescription, fileURL: nil, isError: true)
                 }
             }
@@ -527,7 +536,8 @@ final class CaptureManager: ObservableObject {
 
     // MARK: Names
 
-    /// `Overlook <device> 2026-09-13 at 14.05.22.png`, made unique with " (2)" etc. if needed.
+    /// `Overlook <device> 2026-09-13 at 14.05.22.png`, made unique with " (2)" etc. if needed,
+    /// against the files in the folder and the screenshots still being written.
     /// `date` is a parameter so tests can pin the timestamp.
     func makeFileURL(in folder: URL, extension ext: String, date: Date = Date()) -> URL {
         var stem = "Overlook"
@@ -541,7 +551,7 @@ final class CaptureManager: ObservableObject {
 
         var candidate = folder.appendingPathComponent(stem).appendingPathExtension(ext)
         var counter = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        while FileManager.default.fileExists(atPath: candidate.path) || pendingScreenshotPaths.contains(candidate.path) {
             candidate = folder.appendingPathComponent("\(stem) (\(counter))").appendingPathExtension(ext)
             counter += 1
         }

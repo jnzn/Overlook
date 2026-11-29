@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0100016E /* CaptureOutputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016E /* CaptureOutputTests.swift */; };
 		0100016D /* SessionRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016D /* SessionRecorderTests.swift */; };
 		0100016C /* DeviceTrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016C /* DeviceTrustStoreTests.swift */; };
 		0100016B /* SystemShortcutTapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016B /* SystemShortcutTapTests.swift */; };
@@ -157,6 +158,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		0200016E /* CaptureOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureOutputTests.swift; sourceTree = "<group>"; };
 		0200016D /* SessionRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorderTests.swift; sourceTree = "<group>"; };
 		0200016C /* DeviceTrustStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceTrustStoreTests.swift; sourceTree = "<group>"; };
 		02000163 /* ViewModes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModes.swift; sourceTree = "<group>"; };
@@ -475,6 +477,7 @@
 				0200016B /* SystemShortcutTapTests.swift */,
 				0200016C /* DeviceTrustStoreTests.swift */,
 				0200016D /* SessionRecorderTests.swift */,
+				0200016E /* CaptureOutputTests.swift */,
 				02000169 /* CtrlAltDeleteTests.swift */,
 				02000168 /* WindowSizeMenuTests.swift */,
 				02000166 /* CleanViewTests.swift */,
@@ -745,6 +748,7 @@
 				0100016B /* SystemShortcutTapTests.swift in Sources */,
 				0100016C /* DeviceTrustStoreTests.swift in Sources */,
 				0100016D /* SessionRecorderTests.swift in Sources */,
+				0100016E /* CaptureOutputTests.swift in Sources */,
 				01000169 /* CtrlAltDeleteTests.swift in Sources */,
 				01000168 /* WindowSizeMenuTests.swift in Sources */,
 				01000166 /* CleanViewTests.swift in Sources */,
