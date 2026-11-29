@@ -1,7 +1,5 @@
 # Overlook
 
-[![Xcode - Build](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml/badge.svg)](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml)
-
 Overlook is a macOS-native remote console for GL.iNet GLKVM / Comet-style KVM devices.
 
 If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine that's *just* out of reach", Overlook aims to make the remote console feel like a first-class Mac app.
@@ -43,18 +41,11 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 
 ### Supported devices
 
-Overlook is built around GL.iNet's GLKVM/Comet HTTP + WebRTC stack.
+Overlook is built around GL.iNet's GLKVM / Comet HTTP and WebRTC stack. It's tested with the **GL.iNet GL-RM10 (Comet Pro)**, and should work with any GLKVM-compatible KVM that serves Janus signaling at `wss://<host>:<port>/janus/ws`.
 
-In code, devices are modeled as `KVMDevice` and discovered/managed by `KVMDeviceManager`.
-
-If you have:
-
-- GL.iNet Comet / GLKVM
-- A GLKVM-compatible device exposing Janus signaling at `wss://<host>:<port>/janus/ws`
-
-…Overlook is intended to work.
-
-For now, it's only designed for local network use or direct IP connections (e.g. over VPN).
+- Connect on the local network, or from anywhere over a VPN such as Tailscale (by MagicDNS name, `*.ts.net` name or 100.x address).
+- The KVM's video mode must be **WebRTC**. Its **WebRTC (Native)** mode isn't supported; Overlook says so if it meets it.
+- Other makers' KVMs, such as Sipeed's NanoKVM, aren't supported yet.
 
 ### Requirements
 
@@ -147,7 +138,7 @@ It's handy for one-time passwords, serial numbers, IP and MAC addresses, termina
 
 You can enable OCR mode from:
 
-- The main toolbar button (document/text icon).
+- The toolbar's OCR button (a magnifying glass over text).
 - The full-screen toolbar or controls bar (see [Full-screen controls](#full-screen-controls)).
 - **Edit › Toggle OCR Selection**, or `⇧⌘C` (also while keys are being sent to the target).
 - The menu bar item's **Enable OCR**.
@@ -292,11 +283,9 @@ To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks
 
 ### Stream stats and the connection log
 
-Overlook uses WebRTC for streaming and collects receiver stats (bitrate, fps, jitter buffer / playout delay, decode time, packet loss, ICE RTT).
+The window title shows how the connection is doing: `Overlook - <KVM> / Connected / 3 ms RTT / 8120 kbps / 60 fps dynamic / Mouse: Relative`. The round trip is the keyboard and mouse link's, the number that says whether typing will feel right. The Connections panel adds the rest: resolution, jitter buffer and playout delay, decode time, packet loss and the ICE round trip.
 
-These stats are surfaced in the window title, which makes diagnosing latency issues and tuning quality settings much easier.
-
-- **Log Panel**: View low level details to help troubleshoot connectivity issues. **This window** shows the window's own connection (and the app's own events); **All devices** shows every window's, each line tagged with its device. In `~/Library/Logs/Overlook/connection.log` a connection's lines name the device after the category: `[ice] [192.168.0.131] …`.
+The connection log (the toolbar's log button) shows what each connection did, step by step. **This window** shows this window's connection and the app's own events; **All devices** shows every window's, each line tagged with its KVM. The same lines go to `~/Library/Logs/Overlook/connection.log`, where a connection's lines name the KVM after the category: `[ice] [192.168.0.131] …`.
 
 ---
 
@@ -435,33 +424,55 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 
 ### Scan doesn't find my KVM
 
-- Make sure your Mac is on the same network as the KVM.
-- Try **Manual Connect…** with the host/IP and port.
-- Some networks block mDNS; Overlook also does a best-effort port scan and probes common targets.
+- Make sure your Mac is on the same network as the KVM. Scan sweeps only the Mac's own Ethernet and Wi-Fi networks, not a VPN.
+- Some networks block Bonjour (mDNS); the sweep still finds KVMs on your own subnet.
+- Use **Manual Connect…** with the KVM's host name or IP address.
 
 ### Video is blank or unstable
 
-- Confirm the device's WebUI works.
-- Try toggling reconnect.
-- Check the window title stats (bitrate/fps) to confirm frames are arriving.
+- Check that the KVM's own web UI shows video.
+- Click **Reconnect**, or disconnect and connect again.
+- Watch the kbps and fps in the window title to see whether frames are arriving, and the [connection log](#stream-stats-and-the-connection-log) for what the connection did.
+- If the error mentions **WebRTC (Native)**, set the KVM's video mode back to **WebRTC** in its web UI.
+
+### "No Signal from Target"
+
+The KVM is connected, but the target isn't sending a picture: it's off, asleep or rebooting, or its HDMI cable is loose. The session stays up and video comes back by itself. See [When the target reboots](#when-the-target-reboots).
+
+### "Certificate Changed"
+
+The KVM presented a different certificate from the one Overlook remembered for it, after a factory reset or a firmware update, say. Choose **Trust New Certificate** only if you know why it changed; otherwise choose **Cancel**. See [Security](#security).
+
+### Connecting over Tailscale fails
+
+- Check that Tailscale is connected on this Mac.
+- Connect by the KVM's MagicDNS name, its full `*.ts.net` name or its 100.x address.
+
+### macOS shortcuts don't reach the target
+
+- **Settings › Input** must show Accessibility access **Allowed**. After installing a new build, macOS may keep the old build's entry: remove Overlook from **System Settings › Privacy & Security › Accessibility** and add it again.
+- They go to the target only while keys do: the window is in front, connected, not view only, and no panel is open.
 
 ### OCR doesn't find text
 
-- Increase stream quality (higher bitrate helps OCR).
-- Make the text larger on the remote side.
-- Avoid heavy compression artifacts (try High/Ultra-high/Lossless).
+- Raise the stream quality (a higher bitrate helps OCR); High, Ultra-high or Lossless avoid heavy compression artifacts.
+- Make the text larger on the target.
 
 ### In relative mode the cursor drifts, stalls or moves the wrong way
 
-- Check the window title says **Mouse: Relative**. If it says Absolute, Overlook hasn't picked up the KVM's setting yet — open Settings once, or disconnect and reconnect.
-- Click the video to capture the pointer; movement is only forwarded while captured.
-- Disable pointer acceleration on the target (Windows: "Enhance pointer precision"), then tune **Local sensitivity**.
+- Check that the window title says **Mouse: Relative**. If it says Absolute, Overlook hasn't picked up the KVM's setting yet: open the KVM's panel once, or disconnect and connect again.
+- Click the video to capture the pointer; movement is forwarded only while it's captured.
+- Turn off pointer acceleration on the target (Windows: "Enhance pointer precision"), then tune **Local sensitivity** in **Settings › Input**.
 
 ### Paste doesn't work
 
-- Ensure you're connected.
-- Ensure input capture is active.
-- Confirm the remote cursor focuses a text field.
+- Make sure the window is connected.
+- Click into a text field on the target first.
+- Characters the target's keymap has no key for (emoji, for example) are skipped.
+
+### The keychain keeps asking for access
+
+A build signed without a Team changes identity every time it's built, so the keychain asks again whether Overlook may read its saved tokens and passwords. Choose **Always Allow**, or set a Team; see [Install a build in /Applications](#install-a-build-in-applications).
 
 ---
 
@@ -518,6 +529,28 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
   - Menu bar UI + quick actions.
 - `Overlook/StatusMenuModel.swift`
   - What the menu bar menu lists about the windows (connected sessions, the active one, recording) and its action labels, kept current from the registry.
+- `Overlook/ViewModes.swift`, `Overlook/CleanView.swift`
+  - View only and clean view: the toggles, the menu items, and clean view's window changes and drag strip.
+- `Overlook/WindowSizeMenu.swift`, `Overlook/FullScreenControls.swift`
+  - Window › Window Size, and the full-screen controls bar.
+- `Overlook/FitThisMac.swift`, `Overlook/FitThisMacScreen.swift`, `Overlook/EDIDGenerator.swift`, `Overlook/EDIDCatalog.swift`, `Overlook/EDIDPicker.swift`, `Overlook/RefitOffer.swift`
+  - Fit this Mac sizes for the window's screen, EDIDs built for them, the preset catalog, the picker, and the refit offer on connect.
+- `Overlook/TargetSignal.swift`, `Overlook/BootKeyTapping.swift`, `Overlook/BootKeyViews.swift`
+  - Telling a target with no picture from a broken stream, and tapping a boot key.
+- `Overlook/SystemShortcutTap.swift`, `Overlook/ShortcutKeyLayout.swift`, `Overlook/ScrollAccumulator.swift`
+  - The event tap that sends macOS shortcuts to the target, matching Overlook's chords by layout, and turning scroll events into wheel steps.
+- `Overlook/JanusSignaling.swift`, `Overlook/MediaNetwork.swift`
+  - Janus transactions and sends, and keeping video and audio on the chosen network.
+- `Overlook/DeviceIdentity.swift`, `Overlook/DeviceViews.swift`, `Overlook/DiscoveryRules.swift`
+  - Nicknames and addresses, the device menu and Edit sheet, and what Scan lists.
+- `Overlook/DeviceTrustStore.swift`, `Overlook/KeychainTokenStore.swift`, `Overlook/DevicePasswordStore.swift`
+  - Certificate pins, and tokens and passwords in the keychain.
+- `Overlook/ConnectionLog.swift`, `Overlook/ConnectionLogPanel.swift`, `Overlook/StreamTelemetry.swift`
+  - The connection log and its panel, and the stream stats.
+- `Overlook/SettingsWindow.swift`, `Overlook/MacPreferences.swift`
+  - Overlook › Settings… and the preferences behind it.
+- `Overlook/OCRSnippet.swift`
+  - Copy Text from Area.
 - `Overlook/MediaCaptureHub.swift`, `Overlook/SessionRecorder.swift`, `Overlook/CaptureManager.swift`, `Overlook/CaptureViews.swift`
   - Screenshots and recordings. `MediaCaptureHub` is where decoded frames (`WebRTCManager.renderFrame`) and playout PCM (`WebRTCAudioDevice`) are handed over, and holds `CaptureRegionGeometry` / `FrameCropper` (region → even-aligned pixel rect; per-frame NV12/BGRA plane copy into a pooled buffer); `SessionRecorder` muxes them with `AVAssetWriter`, cropping to the region it was started with; `CaptureManager` owns the UI state (including the session-only capture region), folders and file names; `CaptureViews` has the toolbar controls, the region selection overlay and outline, the Capture menu and the settings section. The drag itself lives in `VideoSurfaceView`, next to the OCR drag.
 
@@ -546,4 +579,4 @@ Fixes and improvements over [rcawston/Overlook](https://github.com/rcawston/Over
 
 This project is licensed under the **GNU General Public License v3.0**.
 
-See [`LICENSE.md`](./LICENSE.MD).
+See [`LICENSE.MD`](./LICENSE.MD).
