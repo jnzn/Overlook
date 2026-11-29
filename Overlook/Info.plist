@@ -11,5 +11,40 @@
 		<string>_comet._tcp</string>
 		<string>_kvm._tcp</string>
 	</array>
+	<!-- App Transport Security. A GLKVM serves a self-signed CN=localhost certificate dated
+	     1970–1979. ATS refuses it (-1200, -9802) before our trust delegate is asked, except for
+	     hosts ATS leaves alone. NSAllowsLocalNetworking leaves alone unqualified names (a bare
+	     MagicDNS name such as mdesktopkvm), .local names and local IP addresses. Tailscale's
+	     *.ts.net names are not among them, and Apple's notes say that since macOS 14 an IP
+	     address is let in by naming it or its range here, so Tailscale's ranges (100.64.0.0/10,
+	     fd7a:115c:a1e0::/48) are named. NSExceptionAllowsInsecureHTTPLoads is the key that lets
+	     the trust delegate accept a certificate system trust rejects; DeviceTrustStore's
+	     trust-on-first-use pin stays the check. The device's TLS 1.2/1.3 with ECDHE ciphers meets
+	     ATS's TLS version and forward-secrecy rules, so those stay on. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>100.64.0.0/10</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>fd7a:115c:a1e0::/48</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 </dict>
 </plist>

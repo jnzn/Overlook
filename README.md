@@ -146,6 +146,7 @@ The Settings UI is intentionally aligned with GLKVM’s WebUI behavior where it 
 - **Interfaces swept**: Scan swept VM bridges and Internet Sharing networks, and guessed at common subnets when it found none. It now sweeps only the Mac's own Ethernet and Wi-Fi (en*) networks.
 - **Local Network**: the app did not declare its local network use or the Bonjour services it browses, which macOS 15 requires.
 - **Duplicate results**: one KVM could be listed several times after a scan (two Bonjour services, a sweep hit, ports 443 and 80). Each host is now listed once.
+- **Tailscale addresses**: a connect by a Tailscale address (100.x) or a full `*.ts.net` name failed with NSURLErrorDomain -1200: App Transport Security refused the device's self-signed certificate before Overlook's own check was asked. The Info.plist now names Tailscale's address ranges and `ts.net` as ATS exceptions, and the certificate pin (see Certificate trust) is the check there, as on the LAN.
 
 #### Telemetry and UI
 
