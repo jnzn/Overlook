@@ -303,33 +303,6 @@ class OCRManager: ObservableObject {
         return lines
     }
 
-    func copyTextToClipboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-    
-    func getTextAtLocation(_ point: CGPoint, in pixelBuffer: CVPixelBuffer?) async throws -> String {
-        // First detect all text regions
-        let regions = try await detectTextRegions(in: pixelBuffer)
-        
-        // Find the region that contains the click point
-        for region in regions {
-            if region.boundingBox.contains(point) {
-                return region.text
-            }
-        }
-        
-        // If no region contains the point, perform OCR in a small area around the point
-        let smallRegion = CGRect(
-            x: max(0, point.x - 0.05),
-            y: max(0, point.y - 0.05),
-            width: min(0.1, 1.0),
-            height: min(0.1, 1.0)
-        )
-        
-        return try await recognizeTextInRegion(smallRegion, in: pixelBuffer)
-    }
 }
 
 // MARK: - Line order
@@ -466,44 +439,6 @@ enum OCRError: Error, LocalizedError {
         case .processingFailed:
             return "OCR processing failed"
         }
-    }
-}
-
-// MARK: - OCR Configuration
-extension OCRManager {
-    func updateRecognitionLanguages(_ languages: [String]) {
-        textRecognitionRequest?.recognitionLanguages = languages
-        textObservationRequest?.recognitionLanguages = languages
-    }
-    
-    func setRecognitionLevel(_ level: VNRequestTextRecognitionLevel) {
-        textRecognitionRequest?.recognitionLevel = level
-    }
-    
-    func enableLanguageCorrection(_ enabled: Bool) {
-        textRecognitionRequest?.usesLanguageCorrection = enabled
-    }
-    
-    func setMinimumTextHeight(_ height: Float) {
-        textRecognitionRequest?.minimumTextHeight = height
-        textObservationRequest?.minimumTextHeight = height
-    }
-}
-
-// MARK: - Performance Optimization
-extension OCRManager {
-    func optimizeForRealTime() {
-        textRecognitionRequest?.recognitionLevel = .fast
-        textObservationRequest?.recognitionLevel = .fast
-        textRecognitionRequest?.usesLanguageCorrection = false
-        textObservationRequest?.usesLanguageCorrection = false
-    }
-    
-    func optimizeForAccuracy() {
-        textRecognitionRequest?.recognitionLevel = .accurate
-        textObservationRequest?.recognitionLevel = .accurate
-        textRecognitionRequest?.usesLanguageCorrection = true
-        textObservationRequest?.usesLanguageCorrection = true
     }
 }
 

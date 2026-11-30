@@ -765,17 +765,6 @@ final class GLKVMClient {
         return url
     }
 
-    func mediaWebsocketURL() throws -> URL {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw ClientError.invalidURL
-        }
-        components.scheme = baseURL.scheme == "http" ? "ws" : "wss"
-        components.path = "/api/media/ws"
-        guard let url = components.url else {
-            throw ClientError.invalidURL
-        }
-        return url
-    }
 }
 
 private func authTokenFromSetCookieHeaders(in response: HTTPURLResponse, for url: URL) -> String? {
@@ -1005,17 +994,6 @@ extension GLKVMClient {
             contentType: "text/plain; charset=utf-8",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self,
             on: printURLSession.session
-        )
-    }
-
-    func sendHidShortcut(keys: [String]) async throws {
-        _ = try await request(
-            method: "POST",
-            path: "api/hid/events/send_shortcut",
-            query: [URLQueryItem(name: "keys", value: keys.joined(separator: ","))],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
     }
 
