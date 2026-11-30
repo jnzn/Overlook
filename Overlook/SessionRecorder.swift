@@ -152,6 +152,10 @@ final class SessionRecorder: @unchecked Sendable {
     /// encoder is behind and new frames are dropped rather than queued without bound.
     private let pendingVideoFrames = OSAllocatedUnfairLock(initialState: 0)
     private static let maxPendingVideoFrames = 6
+    /// Playout PCM on its way from the HAL's real-time thread, which must not allocate or
+    /// dispatch, to this queue, which empties it every 10 ms (`audioDrain`) and once more at stop.
+    private let audioRing: PlayoutAudioRing?
+    private var audioDrain: DispatchSourceTimer?
 
     /// Where audio goes on the movie's clock. Internal so its steps can be tested on their own.
     struct AudioTimeline: Equatable {
@@ -214,6 +218,7 @@ final class SessionRecorder: @unchecked Sendable {
         self.audioChannels = trackFormat.channels
         self.audioSampleRate = trackFormat.sampleRate
         self.startHostTime = HostClock.now
+        self.audioRing = mode.recordsAudio ? PlayoutAudioRing() : nil
 
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -233,6 +238,13 @@ final class SessionRecorder: @unchecked Sendable {
         if let failure {
             removeFile()
             throw failure
+        }
+        if audioRing != nil {
+            let drain = DispatchSource.makeTimerSource(queue: queue)
+            drain.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10), leeway: .milliseconds(5))
+            drain.setEventHandler { [weak self] in self?.drainAudio() }
+            drain.resume()
+            audioDrain = drain
         }
     }
 
@@ -278,13 +290,29 @@ final class SessionRecorder: @unchecked Sendable {
         guard byteCount >= bytesPerFrame else { return }
         let frames = byteCount / bytesPerFrame
 
-        // The copy has to happen here: the HAL reuses `bufferList` as soon as this returns.
-        let data = Data(bytes: source, count: frames * bytesPerFrame)
-        let playoutTime = HostClock.seconds(from: timestamp.pointee)
+        // The copy has to happen here: the HAL reuses `bufferList` as soon as this returns. It
+        // goes into a slot the ring allocated up front; a full ring drops the buffer, and the
+        // timeline treats it as a hole.
+        audioRing?.write(
+            source,
+            byteCount: frames * bytesPerFrame,
+            frames: frames,
+            playoutTime: HostClock.seconds(from: timestamp.pointee),
+            sampleRate: sampleRate,
+            channels: channels
+        )
+    }
 
-        queue.async { [self] in
-            appendAudioOnQueue(data, frames: frames, playoutTime: playoutTime, sampleRate: sampleRate, channels: channels)
+    /// On the queue: the buffers the ring holds, in the order they played.
+    private func drainAudio() {
+        guard let audioRing else { return }
+        for chunk in audioRing.drain() {
+            appendAudioOnQueue(chunk.data, frames: chunk.frames, playoutTime: chunk.playoutTime, sampleRate: chunk.sampleRate, channels: chunk.channels)
         }
+    }
+
+    deinit {
+        audioDrain?.cancel()
     }
 
     // MARK: Stop
@@ -293,6 +321,10 @@ final class SessionRecorder: @unchecked Sendable {
     func stop(completion: @escaping (Result<RecordingResult, Error>) -> Void) {
         queue.async { [self] in
             guard !isStopping else { return }
+            // What the HAL handed over up to now goes in before the file is finished.
+            drainAudio()
+            audioDrain?.cancel()
+            audioDrain = nil
             isStopping = true
 
             // `cancelWriting` is only legal while writing; a writer that never started or has
@@ -722,5 +754,115 @@ final class SessionRecorder: @unchecked Sendable {
             sampleBufferOut: &sampleBuffer
         )
         return status == noErr ? sampleBuffer : nil
+    }
+}
+
+/// Playout PCM handed from the HAL's real-time thread to the recorder's queue.
+///
+/// The real-time thread must not allocate, wait on a queue or take a lock for long: a late
+/// buffer is an audible dropout. The recorder used to copy each buffer into a new `Data` and
+/// dispatch it to its queue there. Here every slot is allocated up front; `write` copies into a
+/// free slot and takes the lock only to claim and publish it, and `drain`, on the recorder's
+/// queue, copies the filled slots out. One writer (the HAL thread) and one reader (the queue).
+final class PlayoutAudioRing: @unchecked Sendable {
+    struct Chunk {
+        let data: Data
+        let frames: Int
+        let playoutTime: CFTimeInterval
+        let sampleRate: Double
+        let channels: Int
+    }
+
+    private struct Slot {
+        var byteCount = 0
+        var frames = 0
+        var playoutTime: CFTimeInterval = 0
+        var sampleRate: Double = 0
+        var channels = 0
+    }
+
+    private struct Indices {
+        var read = 0
+        var write = 0
+        var filled = 0
+        var dropped = 0
+    }
+
+    let slotCount: Int
+    let slotCapacity: Int
+    private let storage: UnsafeMutableRawPointer
+    private let slots: UnsafeMutablePointer<Slot>
+    private let indices = OSAllocatedUnfairLock(initialState: Indices())
+
+    /// 32 slots of 32 KB: a HAL buffer is a few KB, and the queue empties the ring every 10 ms.
+    init(slotCount: Int = 32, slotCapacity: Int = 32 * 1024) {
+        self.slotCount = slotCount
+        self.slotCapacity = slotCapacity
+        storage = UnsafeMutableRawPointer.allocate(byteCount: slotCount * slotCapacity, alignment: 16)
+        slots = UnsafeMutablePointer<Slot>.allocate(capacity: slotCount)
+        slots.initialize(repeating: Slot(), count: slotCount)
+    }
+
+    deinit {
+        slots.deinitialize(count: slotCount)
+        slots.deallocate()
+        storage.deallocate()
+    }
+
+    /// Buffers dropped because the ring was full or a buffer was larger than a slot.
+    var droppedCount: Int { indices.withLock { $0.dropped } }
+
+    /// The real-time thread. False, and nothing kept, when the ring is full or the buffer is
+    /// larger than a slot.
+    @discardableResult
+    func write(
+        _ source: UnsafeRawPointer,
+        byteCount: Int,
+        frames: Int,
+        playoutTime: CFTimeInterval,
+        sampleRate: Double,
+        channels: Int
+    ) -> Bool {
+        let slotCount = slotCount
+        let claimed = indices.withLock { state -> Int? in
+            guard byteCount <= slotCapacity, state.filled < slotCount else {
+                state.dropped += 1
+                return nil
+            }
+            return state.write
+        }
+        guard let index = claimed else { return false }
+        // The slot is not the reader's until it is published below.
+        memcpy(storage + index * slotCapacity, source, byteCount)
+        slots[index] = Slot(byteCount: byteCount, frames: frames, playoutTime: playoutTime, sampleRate: sampleRate, channels: channels)
+        indices.withLock { state in
+            state.write = (state.write + 1) % slotCount
+            state.filled += 1
+        }
+        return true
+    }
+
+    /// The recorder's queue: every filled slot, oldest first, copied out and freed.
+    func drain() -> [Chunk] {
+        let (start, count) = indices.withLock { ($0.read, $0.filled) }
+        guard count > 0 else { return [] }
+        var chunks: [Chunk] = []
+        chunks.reserveCapacity(count)
+        for offset in 0..<count {
+            let index = (start + offset) % slotCount
+            let slot = slots[index]
+            chunks.append(Chunk(
+                data: Data(bytes: storage + index * slotCapacity, count: slot.byteCount),
+                frames: slot.frames,
+                playoutTime: slot.playoutTime,
+                sampleRate: slot.sampleRate,
+                channels: slot.channels
+            ))
+        }
+        indices.withLock { state in
+            state.read = (start + count) % slotCount
+            state.filled -= count
+        }
+        return chunks
     }
 }

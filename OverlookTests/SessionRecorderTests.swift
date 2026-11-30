@@ -542,3 +542,47 @@ struct SessionRecorderFileTests {
         #expect(size == CGSize(width: 320, height: 240))
     }
 }
+
+/// The hand-off from the HAL's real-time thread to the recorder's queue.
+@Suite("Playout audio ring")
+struct PlayoutAudioRingTests {
+    private func write(_ ring: PlayoutAudioRing, _ bytes: [UInt8], at time: CFTimeInterval) -> Bool {
+        bytes.withUnsafeBytes { buffer in
+            ring.write(buffer.baseAddress!, byteCount: buffer.count, frames: buffer.count / 4, playoutTime: time, sampleRate: 48_000, channels: 2)
+        }
+    }
+
+    @Test func buffersComeOutInOrderAndIntact() {
+        let ring = PlayoutAudioRing(slotCount: 4, slotCapacity: 16)
+        #expect(write(ring, [1, 2, 3, 4], at: 1))
+        #expect(write(ring, [5, 6, 7, 8, 9, 10, 11, 12], at: 2))
+
+        let chunks = ring.drain()
+
+        #expect(chunks.map { [UInt8]($0.data) } == [[1, 2, 3, 4], [5, 6, 7, 8, 9, 10, 11, 12]])
+        #expect(chunks.map(\.playoutTime) == [1, 2])
+        #expect(chunks.map(\.frames) == [1, 2])
+        #expect(ring.drain().isEmpty)
+    }
+
+    @Test func aFullRingDropsAndCountsIt() {
+        let ring = PlayoutAudioRing(slotCount: 2, slotCapacity: 16)
+        #expect(write(ring, [1], at: 1))
+        #expect(write(ring, [2], at: 2))
+        #expect(write(ring, [3], at: 3) == false)
+        #expect(ring.droppedCount == 1)
+
+        #expect(ring.drain().map(\.playoutTime) == [1, 2])
+        // Emptied: room again, and the slots are reused in order.
+        #expect(write(ring, [4], at: 4))
+        #expect(write(ring, [5], at: 5))
+        #expect(ring.drain().map { [UInt8]($0.data) } == [[4], [5]])
+    }
+
+    @Test func aBufferLargerThanASlotIsDropped() {
+        let ring = PlayoutAudioRing(slotCount: 2, slotCapacity: 4)
+        #expect(write(ring, [1, 2, 3, 4, 5], at: 1) == false)
+        #expect(ring.droppedCount == 1)
+        #expect(ring.drain().isEmpty)
+    }
+}
