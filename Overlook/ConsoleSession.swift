@@ -20,6 +20,9 @@ final class ConsoleSession: ObservableObject {
     /// scope, where a view's `@State` is out of reach. The key window hands its session's to the
     /// menu (`focusedSceneObject`).
     let panels: PanelPresentation
+    /// The Files panel's storage, transfers and operations; the session's, so a transfer carries
+    /// on while the panel is closed.
+    let files: KVMFilesModel
 
     /// This session's handle on the connection log, which tags every line with the session and
     /// its device. Each of its objects that logs is handed this one.
@@ -125,6 +128,8 @@ final class ConsoleSession: ObservableObject {
             preferences: capturePreferences
         )
         panels = PanelPresentation(defaults: defaults)
+        files = KVMFilesModel { [weak connection] in connection?.glkvmClient }
+        files.follow(connection.$glkvmClient.eraseToAnyPublisher())
         // The newest decoded frame at full resolution, as a screenshot saves it — not the scaled,
         // throttled frames OCR mode keeps, which are only there while OCR mode is on.
         ocrSnippet = OCRSnippet(ocrManager: self.ocrManager, captureManager: captureManager) { [weak webRTCManager] in
@@ -792,6 +797,7 @@ extension View {
             .environmentObject(session.captureManager)
             .environmentObject(session.ocrSnippet)
             .environmentObject(session.panels)
+            .environmentObject(session.files)
             .environmentObject(session.refitOffer)
             .environmentObject(session.windowState)
             .environmentObject(session.webRTCManager.audioPreferences)

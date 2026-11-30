@@ -680,6 +680,11 @@ final class GLKVMClient {
     /// check that.
     let printURLSession: GLKVMURLSession
 
+    /// The URLSession for file transfers to and from the KVM's storage: an ISO takes minutes, so
+    /// the whole transfer may run for hours, but two minutes with nothing moving still ends it.
+    /// Kept apart for the same reason as `printURLSession`.
+    let transferURLSession: GLKVMURLSession
+
     /// Deadlines for the HID sockets made from this client. Tests shorten them.
     var hidSocketTiming = WebSocketClient.Timing.standard
     /// Makes the socket under each HID client made from this one; nil for a URLSession WebSocket
@@ -749,7 +754,19 @@ final class GLKVMClient {
         self.printURLSession = GLKVMURLSession(
             URLSession(configuration: printConfig, delegate: DeviceTrustSessionDelegate(trustStore: trustStore, log: log), delegateQueue: nil)
         )
+
+        let transferConfig = (config.copy() as? URLSessionConfiguration) ?? config
+        transferConfig.timeoutIntervalForRequest = Self.transferIdleTimeout
+        transferConfig.timeoutIntervalForResource = Self.transferResourceTimeout
+        self.transferURLSession = GLKVMURLSession(
+            URLSession(configuration: transferConfig, delegate: DeviceTrustSessionDelegate(trustStore: trustStore, log: log), delegateQueue: nil)
+        )
     }
+
+    /// How long a file transfer may go with nothing moving. The KVM syncs a finished upload to
+    /// its storage before it answers, which takes a while for a large one.
+    static let transferIdleTimeout: TimeInterval = 120
+    static let transferResourceTimeout: TimeInterval = 24 * 3600
 
     /// `base`, keeping nothing on disk: no URL cache (a device's config and TURN credentials are
     /// replies) and no cookie store. The token goes in a header set on each request, and a
@@ -1586,28 +1603,35 @@ extension GLKVMClient {
         return response.result
     }
 
+    /// Plugs the KVM's storage into the target as a USB drive. The KVM unmounts it first and
+    /// syncs, so this goes over `printURLSession` rather than the 15-second one.
     func msdPartitionConnect() async throws {
         _ = try await request(
             method: "GET",
             path: "api/msd/partition_connect",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self,
+            on: printURLSession.session
         )
     }
 
+    /// Unplugs it, and the KVM mounts it again (about a second, then a remount).
     func msdPartitionDisconnect() async throws {
         _ = try await request(
             method: "GET",
             path: "api/msd/partition_disconnect",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self,
+            on: printURLSession.session
         )
     }
 
-    func msdPartitionFormat(path: String) async throws {
+    /// Erases a partition (exFAT). No path erases the KVM's own storage, as the web UI does.
+    func msdPartitionFormat(path: String? = nil) async throws {
         _ = try await request(
             method: "GET",
             path: "api/msd/partition_format",
-            query: [URLQueryItem(name: "path", value: path)],
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            query: path.map { [URLQueryItem(name: "path", value: $0)] } ?? [],
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self,
+            on: printURLSession.session
         )
     }
 
@@ -1707,6 +1731,244 @@ extension GLKVMClient {
             path: "api/msd/reset",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+    }
+}
+
+// MARK: - The KVM's storage (Files panel)
+
+extension GLKVMClient {
+    /// How far a transfer has got: bytes moved so far, and the total when known (0 when not).
+    typealias TransferProgress = @Sendable (_ done: Int64, _ total: Int64) -> Void
+
+    /// `GET api/msd`, read into what the Files panel shows.
+    func getStorageState() async throws -> KVMStorageState {
+        let reply = try await request(
+            method: "GET",
+            path: "api/msd",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+        return KVMStorageState(reply.result)
+    }
+
+    /// `POST api/msd/set_enabled`: turns the storage feature on or off in the KVM's software.
+    func setMsdEnabled(_ enabled: Bool) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/msd/set_enabled",
+            query: [URLQueryItem(name: "enabled", value: enabled ? "true" : "false")],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
+    }
+
+    /// `GET api/system/otg_functions`: which USB functions the KVM presents to the target. Image
+    /// mounting needs the CD-ROM function and sharing the flash one; both are off out of the box.
+    func getUSBFunctions() async throws -> KVMUSBFunctions {
+        let reply = try await request(
+            method: "GET",
+            path: "api/system/otg_functions",
+            query: [URLQueryItem(name: "wait_ready", value: "false")],
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+        return KVMUSBFunctions(reply.result)
+    }
+
+    /// `POST api/system/otg_functions` for one function. The KVM rebuilds its USB device, so the
+    /// target sees the keyboard and mouse go and come back.
+    func setUSBFunction(_ function: KVMUSBFunctions.Function, enabled: Bool) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/otg_functions",
+            query: [URLQueryItem(name: function.rawValue, value: enabled ? "true" : "false")],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self,
+            on: printURLSession.session
+        )
+    }
+
+    /// Uploads the file at `fileURL` to the KVM's storage as `image`, streaming it from disk.
+    /// An upload that stops partway is removed rather than left half-written.
+    func msdUpload(fileAt fileURL: URL, as image: String, progress: TransferProgress? = nil) async throws -> GLKVMMSDWriteResult {
+        let url = try makeURL(path: "api/msd/write", queryItems: [
+            URLQueryItem(name: "image", value: image),
+            URLQueryItem(name: "remove_incomplete", value: "true"),
+        ])
+        var request = transferRequest(url, method: "POST")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let session = transferURLSession.session
+        let (data, response): (Data, URLResponse) = try await runTransfer(direction: .upload, progress: progress) { finish in
+            session.uploadTask(with: request, fromFile: fileURL) { data, response, error in
+                if let error {
+                    finish(.failure(error))
+                } else if let response {
+                    finish(.success((data ?? Data(), response)))
+                } else {
+                    finish(.failure(ClientError.decodingFailed))
+                }
+            }
+        }
+        try Self.throwIfRefused(data, response)
+        guard let reply = try? JSONDecoder().decode(GLKVMResponse<GLKVMMSDWriteResult>.self, from: data) else {
+            throw ClientError.decodingFailed
+        }
+        return reply.result
+    }
+
+    /// Downloads `image` from the KVM's storage into `folder`, under its own name, or with a
+    /// number added when that name is taken there. Returns where it was saved.
+    func msdDownload(image: String, into folder: URL, progress: TransferProgress? = nil) async throws -> URL {
+        let url = try makeURL(path: "api/msd/read", queryItems: [URLQueryItem(name: "image", value: image)])
+        let request = transferRequest(url, method: "GET")
+        let session = transferURLSession.session
+        let fileName = KVMFileNames.downloadName(for: image)
+        return try await runTransfer(direction: .download, progress: progress) { finish in
+            session.downloadTask(with: request) { location, response, error in
+                // The file at `location` is gone once this returns, so it is moved here.
+                if let error {
+                    finish(.failure(error))
+                    return
+                }
+                guard let location, let response else {
+                    finish(.failure(ClientError.decodingFailed))
+                    return
+                }
+                do {
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        let body = (try? Data(contentsOf: location)) ?? Data()
+                        try Self.throwIfRefused(body, response)
+                    }
+                    let destination = KVMFileNames.unusedURL(for: fileName, in: folder)
+                    try FileManager.default.moveItem(at: location, to: destination)
+                    finish(.success(destination))
+                } catch {
+                    finish(.failure(error))
+                }
+            }
+        }
+    }
+
+    /// A request for a transfer, signed in as the other requests are.
+    private func transferRequest(_ url: URL, method: String) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let authToken, !authToken.isEmpty {
+            request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
+        }
+        return request
+    }
+
+    /// Throws the KVM's refusal, as `request` does: an error status, or `ok: false`.
+    static func throwIfRefused(_ data: Data, _ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw ClientError.decodingFailed }
+        let refused = !(200...299).contains(http.statusCode)
+            || (try? JSONDecoder().decode(GLKVMReplyStatus.self, from: data)).map { !$0.ok } == true
+        if refused {
+            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage(in: data) ?? String(data: data, encoding: .utf8))
+        }
+    }
+
+    enum TransferDirection {
+        case upload
+        case download
+    }
+
+    /// Runs a task made by `makeTask`, reporting its bytes as they move and cancelling it when the
+    /// calling task is cancelled. A completion-handler task rather than the async calls, which do
+    /// not hand over the task whose byte counts the progress is read from.
+    private func runTransfer<Value: Sendable>(
+        direction: TransferDirection,
+        progress: TransferProgress?,
+        makeTask: (@escaping @Sendable (Result<Value, Error>) -> Void) -> URLSessionTask
+    ) async throws -> Value {
+        let running = RunningTransfer()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
+                let task = makeTask { result in
+                    running.finish()
+                    continuation.resume(with: result)
+                }
+                if let progress {
+                    running.observe(task, direction: direction, report: progress)
+                }
+                running.start(task)
+            }
+        } onCancel: {
+            running.cancel()
+        }
+    }
+}
+
+/// One transfer's task, its progress observations, and whether it was cancelled before it began.
+private final class RunningTransfer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var observations: [NSKeyValueObservation] = []
+    private var isCancelled = false
+    private var lastReport = Date.distantPast
+
+    /// At most this often, plus the last.
+    private static let reportInterval: TimeInterval = 0.2
+
+    func start(_ task: URLSessionTask) {
+        let cancelled = lock.withLock {
+            self.task = task
+            return isCancelled
+        }
+        task.resume()
+        // Cancelled before it began: resumed first, so its completion handler still runs.
+        if cancelled {
+            task.cancel()
+        }
+    }
+
+    func observe(_ task: URLSessionTask, direction: GLKVMClient.TransferDirection, report: @escaping GLKVMClient.TransferProgress) {
+        let send: (URLSessionTask, Bool) -> Void = { [weak self] task, force in
+            guard let self else { return }
+            let now = Date()
+            let due = self.lock.withLock {
+                guard force || now.timeIntervalSince(self.lastReport) >= Self.reportInterval else { return false }
+                self.lastReport = now
+                return true
+            }
+            guard due else { return }
+            switch direction {
+            case .upload:
+                report(task.countOfBytesSent, max(task.countOfBytesExpectedToSend, 0))
+            case .download:
+                report(task.countOfBytesReceived, max(task.countOfBytesExpectedToReceive, 0))
+            }
+        }
+        let observation: NSKeyValueObservation
+        switch direction {
+        case .upload:
+            observation = task.observe(\.countOfBytesSent) { task, _ in
+                send(task, task.countOfBytesSent == task.countOfBytesExpectedToSend)
+            }
+        case .download:
+            observation = task.observe(\.countOfBytesReceived) { task, _ in
+                send(task, task.countOfBytesReceived == task.countOfBytesExpectedToReceive)
+            }
+        }
+        lock.withLock { observations.append(observation) }
+    }
+
+    func finish() {
+        let finished = lock.withLock {
+            let finished = observations
+            observations = []
+            return finished
+        }
+        finished.forEach { $0.invalidate() }
+    }
+
+    func cancel() {
+        let task = lock.withLock {
+            isCancelled = true
+            return self.task
+        }
+        task?.cancel()
     }
 }
 

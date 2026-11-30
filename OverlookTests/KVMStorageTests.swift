@@ -1,0 +1,462 @@
+import Foundation
+import Testing
+@testable import Overlook
+
+/// kvmd's `GET /api/msd` replies (the otg MSD plugin's `get_state`).
+private enum StorageReplies {
+    /// Two files, one image mounted as a CD/DVD, the storage not shared.
+    static let mounted: JSONValue = .object([
+        "enabled": .bool(true),
+        "online": .bool(true),
+        "busy": .bool(false),
+        "storage": .object([
+            "images": .object([
+                "debian.iso": .object(["complete": .bool(true), "removable": .bool(true), "size": .int(661_651_456), "mod_ts": .double(1_764_400_000.5)]),
+                "notes.txt": .object(["complete": .bool(false), "removable": .bool(true), "size": .int(1_024), "mod_ts": .double(1_764_300_000)]),
+                "Backups/b.img": .object(["complete": .bool(true), "removable": .bool(true), "size": .int(2_048), "mod_ts": .int(1_764_200_000)]),
+            ]),
+            "parts": .object(["": .object(["size": .int(31_914_983_424), "free": .int(31_000_000_000), "writable": .bool(true)])]),
+            "downloading": .null,
+            "uploading": .object(["name": .string("big.iso"), "size": .int(4_000), "written": .int(1_000)]),
+        ]),
+        "drive": .object([
+            "image": .object(["name": .string("debian.iso"), "complete": .bool(true), "in_storage": .bool(true), "size": .int(661_651_456), "mod_ts": .double(1_764_400_000.5)]),
+            "connected": .bool(true),
+            "cdrom": .bool(true),
+            "rw": .bool(false),
+        ]),
+        "drive_partition": .object(["image": .null, "connected": .bool(false), "cdrom": .bool(false), "rw": .bool(true)]),
+        "available_devices": .object([:]),
+    ])
+
+    /// MSD turned off (`set_enabled?enabled=false`): kvmd nulls the storage and the drives.
+    static let disabled: JSONValue = .object([
+        "enabled": .bool(false),
+        "online": .bool(false),
+        "busy": .bool(false),
+        "storage": .null,
+        "drive": .null,
+        "drive_partition": .null,
+        "available_devices": .object([:]),
+    ])
+
+    /// Shared with the target as a USB drive.
+    static let shared: JSONValue = .object([
+        "enabled": .bool(true),
+        "busy": .bool(false),
+        "storage": .object(["images": .object([:]), "parts": .object(["": .object(["size": .int(1_000), "free": .int(1_000)])])]),
+        "drive": .object(["image": .null, "connected": .bool(false), "cdrom": .bool(false), "rw": .bool(false)]),
+        "drive_partition": .object(["image": .object(["name": .string("media")]), "connected": .bool(true), "cdrom": .bool(false), "rw": .bool(true)]),
+    ])
+
+    static func state(files: [String: Int], free: Int = 1_000_000, mounted: String? = nil) -> JSONValue {
+        var images: [String: JSONValue] = [:]
+        for (name, size) in files {
+            images[name] = .object(["complete": .bool(true), "removable": .bool(true), "size": .int(size), "mod_ts": .int(1_764_000_000)])
+        }
+        return .object([
+            "enabled": .bool(true),
+            "busy": .bool(false),
+            "storage": .object(["images": .object(images), "parts": .object(["": .object(["size": .int(2_000_000), "free": .int(free)])])]),
+            "drive": .object([
+                "image": mounted.map { .object(["name": .string($0)]) } ?? .null,
+                "connected": .bool(mounted != nil),
+                "cdrom": .bool(true),
+                "rw": .bool(false),
+            ]),
+            "drive_partition": .object(["connected": .bool(false)]),
+        ])
+    }
+}
+
+private func ok(_ result: JSONValue = .object([:])) -> StubDevice.Response { .ok(result) }
+
+private func temporaryFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("KVMStorageTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder
+}
+
+// MARK: - Reading the state
+
+struct KVMStorageStateTests {
+    @Test func filesSpaceAndTheMountedImage() {
+        let state = KVMStorageState(StorageReplies.mounted)
+        #expect(state.isEnabled)
+        #expect(state.hasStorage)
+        #expect(!state.isShared)
+        // Sorted as the Finder sorts names.
+        #expect(state.files.map(\.name) == ["Backups/b.img", "debian.iso", "notes.txt"])
+        #expect(state.size == 31_914_983_424)
+        #expect(state.free == 31_000_000_000)
+        #expect(state.used == 914_983_424)
+        #expect(state.mountedImage == "debian.iso")
+        #expect(state.drive.map(KVMMountMode.init(drive:)) == .cdrom)
+        #expect(state.uploading == KVMStorageState.Transfer(name: "big.iso", size: 4_000, done: 1_000))
+        #expect(state.downloading == nil)
+
+        let iso = state.files[1]
+        #expect(iso.size == 661_651_456)
+        #expect(iso.modified == Date(timeIntervalSince1970: 1_764_400_000.5))
+        #expect(iso.isDiskImage)
+        #expect(iso.defaultMount == .cdrom)
+        #expect(state.files[0].isDiskImage)
+        #expect(state.files[0].defaultMount == .usbStick)
+        #expect(!state.files[2].isComplete)
+        #expect(!state.files[2].isDiskImage)
+    }
+
+    @Test func turnedOffHasNoStorage() {
+        let state = KVMStorageState(StorageReplies.disabled)
+        #expect(!state.isEnabled)
+        #expect(!state.hasStorage)
+        #expect(state.files.isEmpty)
+        #expect(state.drive == nil)
+        #expect(state.mountedImage == nil)
+    }
+
+    @Test func sharedWithTheTarget() {
+        let state = KVMStorageState(StorageReplies.shared)
+        #expect(state.isShared)
+        #expect(state.mountedImage == nil)
+        #expect(state.free == 1_000)
+    }
+
+    @Test func aChosenImageIsMountedOnlyWhenConnected() {
+        let drive = KVMStorageState.Drive(imageName: "a.iso", isConnected: false, isCDROM: false, isWritable: true)
+        let state = KVMStorageState(drive: drive)
+        #expect(state.mountedImage == nil)
+        #expect(KVMMountMode(drive: drive) == .writableUSBStick)
+    }
+
+    @Test func usbFunctions() {
+        let functions = KVMUSBFunctions(.object(["start_cdrom": .bool(false), "start_flash": .bool(true), "enable_keyboard": .bool(true)]))
+        #expect(functions.isOff(.imageDrive))
+        #expect(!functions.isOff(.storageDrive))
+        // Not reported: nothing is held back.
+        #expect(!KVMUSBFunctions(.object([:])).isOff(.imageDrive))
+        #expect(!KVMUSBFunctions.unknown.isOff(.storageDrive))
+    }
+}
+
+// MARK: - The eject reminder
+
+struct KVMEjectReminderTests {
+    @Test func shownUntilTurnedOff() throws {
+        let suite = "KVMEjectReminderTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(KVMEjectReminder.isWanted(in: defaults))
+        KVMEjectReminder.turnOff(in: defaults)
+        #expect(!KVMEjectReminder.isWanted(in: defaults))
+    }
+
+    @Test func wording() {
+        #expect(KVMEjectReminder.sharing.messageText == "Eject the drive on the target first")
+        #expect(KVMEjectReminder.sharing.confirmTitle == "Turn Off Sharing")
+        #expect(KVMEjectReminder.image("debian.iso").messageText == "Eject debian.iso on the target first")
+        #expect(KVMEjectReminder.image("debian.iso").confirmTitle == "Eject")
+        #expect(KVMEjectReminder.suppressionTitle == "Never show me this again")
+        // The reason, a blank line, then how to eject on each kind of target.
+        let sharing = KVMEjectReminder.sharing.informativeText.components(separatedBy: "\n")
+        #expect(sharing[0].hasPrefix("Turning off sharing"))
+        #expect(Array(sharing.dropFirst()) == [
+            "",
+            "Eject it on the target first:",
+            "• Linux: Unmount the drive",
+            "• Mac: Eject it in the Finder",
+            "• Windows: Use Safely Remove Hardware from the taskbar",
+        ])
+        #expect(KVMEjectReminder.image("a.iso").informativeText.hasSuffix(KVMEjectReminder.howToEject))
+    }
+}
+
+// MARK: - Names
+
+struct KVMFileNamesTests {
+    @Test func uploadNamesKvmdAccepts() {
+        #expect(KVMFileNames.uploadName(for: URL(fileURLWithPath: "/tmp/debian.iso")) == "debian.iso")
+        #expect(KVMFileNames.uploadName(for: URL(fileURLWithPath: "/tmp/.profile")) == "_profile")
+        #expect(KVMFileNames.uploadName(for: URL(fileURLWithPath: "/tmp/lost+found")) == "_lost+found")
+    }
+
+    @Test func aTakenNameGetsANumber() {
+        #expect(KVMFileNames.unusedName("a.iso", taken: []) == "a.iso")
+        #expect(KVMFileNames.unusedName("a.iso", taken: ["a.iso"]) == "a 2.iso")
+        #expect(KVMFileNames.unusedName("a.iso", taken: ["a.iso", "a 2.iso"]) == "a 3.iso")
+        #expect(KVMFileNames.unusedName("README", taken: ["README"]) == "README 2")
+    }
+
+    @Test func downloadsUseTheLastPartOfTheName() {
+        #expect(KVMFileNames.downloadName(for: "Backups/b.img") == "b.img")
+        #expect(KVMFileNames.downloadName(for: "c.txt") == "c.txt")
+    }
+
+    @Test func aDownloadDoesNotReplaceAFile() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(KVMFileNames.unusedURL(for: "x.txt", in: folder).lastPathComponent == "x.txt")
+        try Data("one".utf8).write(to: folder.appendingPathComponent("x.txt"))
+        try Data("two".utf8).write(to: folder.appendingPathComponent("x 2.txt"))
+        #expect(KVMFileNames.unusedURL(for: "x.txt", in: folder).lastPathComponent == "x 3.txt")
+    }
+}
+
+// MARK: - Through the client
+
+struct KVMStorageClientTests {
+    @Test func theStateIsReadFromMSD() async throws {
+        let stub = StubDevice { _ in ok(StorageReplies.mounted) }
+        let state = try await stub.makeClient().getStorageState()
+        #expect(state.files.count == 3)
+        #expect(stub.requests(to: "/api/msd").first?.method == "GET")
+    }
+
+    @Test func anUploadRemovesWhatItLeavesHalfWritten() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("disk.img")
+        try Data(count: 2_048).write(to: source)
+
+        let stub = StubDevice { _ in
+            ok(.object(["image": .object(["name": .string("disk.img"), "size": .int(2_048), "written": .int(2_048)])]))
+        }
+        let result = try await stub.makeClient().msdUpload(fileAt: source, as: "disk.img")
+        #expect(result.image.written == 2_048)
+        let request = try #require(stub.requests(to: "/api/msd/write").first)
+        #expect(request.method == "POST")
+        #expect(request.query == ["image": "disk.img", "remove_incomplete": "true"])
+    }
+
+    @Test func aRefusedUploadThrowsTheKVMsReason() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("big.iso")
+        try Data(count: 16).write(to: source)
+
+        let stub = StubDevice { _ in
+            StubDevice.Response(status: 507, body: Data(#"{"ok": false, "result": {"error": "MsdNoSpaceError", "error_msg": "Not enough free space"}}"#.utf8))
+        }
+        do {
+            _ = try await stub.makeClient().msdUpload(fileAt: source, as: "big.iso")
+            Issue.record("The upload should have been refused")
+        } catch let error as GLKVMClient.ClientError {
+            guard case .httpError(507, let body) = error else {
+                Issue.record("Expected a 507, got \(error)")
+                return
+            }
+            #expect(body == "Not enough free space")
+            #expect(KVMFilesModel.describe(error) == "There isn't enough space on the KVM.")
+        }
+    }
+
+    @Test func aDownloadIsSavedUnderItsName() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("old".utf8).write(to: folder.appendingPathComponent("b.img"))
+
+        let stub = StubDevice { _ in StubDevice.Response(body: Data("image bytes".utf8)) }
+        let saved = try await stub.makeClient().msdDownload(image: "Backups/b.img", into: folder)
+        #expect(saved.lastPathComponent == "b 2.img")
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "image bytes")
+        #expect(stub.requests(to: "/api/msd/read").first?.query == ["image": "Backups/b.img"])
+    }
+
+    @Test func aRefusedDownloadSavesNothing() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stub = StubDevice { _ in
+            StubDevice.Response(status: 400, body: Data(#"{"ok": false, "result": {"error": "MsdUnknownImageError", "error_msg": "The image is not found in the storage"}}"#.utf8))
+        }
+        await #expect(throws: GLKVMClient.ClientError.self) {
+            _ = try await stub.makeClient().msdDownload(image: "gone.iso", into: folder)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    @Test func eraseFormatsTheKVMsOwnStorage() async throws {
+        let stub = StubDevice { _ in ok() }
+        try await stub.makeClient().msdPartitionFormat()
+        #expect(stub.requests(to: "/api/msd/partition_format").first?.query == [:])
+    }
+
+    @Test func usbFunctionsAreReadWithoutWaiting() async throws {
+        let stub = StubDevice { _ in ok(.object(["start_cdrom": .bool(true), "start_flash": .bool(false)])) }
+        let client = try stub.makeClient()
+        let functions = try await client.getUSBFunctions()
+        #expect(functions == KVMUSBFunctions(imageDrive: true, storageDrive: false))
+        #expect(stub.requests(to: "/api/system/otg_functions").first?.query == ["wait_ready": "false"])
+
+        try await client.setUSBFunction(.storageDrive, enabled: true)
+        let set = try #require(stub.requests(to: "/api/system/otg_functions").last)
+        #expect(set.method == "POST")
+        #expect(set.query == ["start_flash": "true"])
+    }
+}
+
+// MARK: - The Files panel's model
+
+@MainActor
+struct KVMFilesModelTests {
+    /// A KVM whose storage holds `files`, answering the calls the model makes.
+    private func kvm(files: [String: Int] = [:], free: Int = 1_000_000, mounted: String? = nil) -> StubDevice {
+        StubDevice { request in
+            switch request.path {
+            case "/api/msd":
+                return ok(StorageReplies.state(files: files, free: free, mounted: mounted))
+            case "/api/system/otg_functions":
+                return ok(.object(["start_cdrom": .bool(true), "start_flash": .bool(true)]))
+            case "/api/msd/write":
+                let name = request.query["image"] ?? ""
+                return ok(.object(["image": .object(["name": .string(name), "size": .int(0), "written": .int(0)])]))
+            default:
+                return ok()
+            }
+        }
+    }
+
+    @Test func refreshReadsTheStateAndTheUSBFunctions() async throws {
+        let stub = kvm(files: ["a.txt": 10])
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+        #expect(model.state?.files.map(\.name) == ["a.txt"])
+        #expect(model.functions == KVMUSBFunctions(imageDrive: true, storageDrive: true))
+        #expect(model.loadError == nil)
+    }
+
+    @Test func uploadsGoOneAtATimeAndATakenNameGetsANumber() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("a.txt")
+        let second = folder.appendingPathComponent("b.txt")
+        try Data(count: 10).write(to: first)
+        try Data(count: 20).write(to: second)
+
+        let stub = kvm(files: ["a.txt": 10])
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+
+        model.upload([first, second, folder])
+        // The folder is skipped, with a word about it.
+        #expect(model.transfers.count == 2)
+        #expect(model.message?.contains("is a folder") == true)
+
+        #expect(await waitUntil { model.transfers.isEmpty })
+        let names = stub.requests(to: "/api/msd/write").map { $0.query["image"] }
+        #expect(names == ["a 2.txt", "b.txt"])
+    }
+
+    @Test func anUploadLargerThanTheFreeSpaceIsNotSent() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let big = folder.appendingPathComponent("big.iso")
+        try Data(count: 500).write(to: big)
+
+        let stub = kvm(free: 100)
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+
+        model.upload([big])
+        #expect(await waitUntil {
+            if case .failed = model.transfers.first?.status { return true }
+            return false
+        })
+        guard case .failed(let reason)? = model.transfers.first?.status else { return }
+        #expect(reason.hasPrefix("Not enough space on the KVM"))
+        #expect(stub.requests(to: "/api/msd/write").isEmpty)
+    }
+
+    @Test func aDownloadGoesToTheDownloadsFolder() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stub = kvm(files: ["c.txt": 5])
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        model.downloadsFolder = { folder }
+        await model.refresh()
+
+        model.download(try #require(model.state?.files.first))
+        #expect(await waitUntil {
+            if case .saved = model.transfers.first?.status { return true }
+            return false
+        })
+        guard case .saved(let url)? = model.transfers.first?.status else { return }
+        #expect(url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL)
+        #expect(url.lastPathComponent == "c.txt")
+
+        model.clearFinished()
+        #expect(model.transfers.isEmpty)
+    }
+
+    @Test func mountingEjectsWhatWasMountedFirst() async throws {
+        let stub = kvm(files: ["a.iso": 10, "b.img": 10], mounted: "a.iso")
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+
+        let image = try #require(model.state?.files.first { $0.name == "b.img" })
+        await model.mount(image, as: .usbStick)
+
+        let calls = stub.requests.filter { $0.path.hasPrefix("/api/msd/set_") }
+        #expect(calls.map(\.path) == ["/api/msd/set_connected", "/api/msd/set_params", "/api/msd/set_connected"])
+        #expect(calls.map(\.query) == [
+            ["connected": "false"],
+            ["image": "b.img", "cdrom": "false", "rw": "false"],
+            ["connected": "true"],
+        ])
+        #expect(model.busy == nil)
+    }
+
+    @Test func sharingPlugsTheStorageIn() async throws {
+        let stub = kvm()
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.setShared(true)
+        await model.setShared(false)
+        #expect(stub.requests(to: "/api/msd/partition_connect").count == 1)
+        #expect(stub.requests(to: "/api/msd/partition_disconnect").count == 1)
+    }
+
+    @Test func aRefusalIsShownAndTheModelIsFreeAgain() async throws {
+        let stub = StubDevice { request in
+            if request.path == "/api/msd/remove" {
+                return StubDevice.Response(status: 400, body: Data(#"{"ok": false, "result": {"error_msg": "MSD is busy"}}"#.utf8))
+            }
+            return ok(StorageReplies.state(files: ["a.txt": 1]))
+        }
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+        await model.delete(try #require(model.state?.files.first))
+        #expect(model.message == "MSD is busy")
+        #expect(model.busy == nil)
+    }
+
+    @Test func aNewClientStopsTheTransfers() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("slow.iso")
+        try Data(count: 10).write(to: source)
+
+        let stub = StubDevice { request in
+            if request.path == "/api/msd/write" {
+                try await Task.sleep(for: .seconds(30))
+            }
+            return ok(StorageReplies.state(files: [:]))
+        }
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+        model.upload([source])
+        #expect(await waitUntil { model.isTransferring })
+
+        model.reset()
+        #expect(model.transfers.isEmpty)
+        #expect(model.state == nil)
+        #expect(await waitUntil { !stub.cancelledRequests.isEmpty })
+    }
+}

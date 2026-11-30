@@ -53,6 +53,7 @@ struct FullScreenControls: View {
     let onConnections: () -> Void
     let onLog: () -> Void
     let onSettings: () -> Void
+    let onFiles: () -> Void
 
     /// The space between the notch (or the screen's top) and the bar, in points.
     static let barGap: CGFloat = 6
@@ -108,7 +109,13 @@ struct FullScreenControls: View {
             Divider()
                 .frame(height: 18)
 
-            // Tools: the log, then Settings.
+            // Tools: Files, the log, then Settings.
+            Button(action: onFiles) {
+                KVMFilesToolbarIcon()
+            }
+            .disabled(!isConnected)
+            .help("Files on the KVM")
+
             ConnectionLogToolbarButton(action: onLog)
 
             Button(action: onSettings) {

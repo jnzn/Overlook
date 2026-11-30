@@ -72,21 +72,23 @@ struct PanelPresentationTests {
 
     // MARK: - What needs a session
 
-    @Test func onlySettingsNeedsASession() {
+    @Test func onlySettingsAndFilesNeedASession() {
         let panels = makePanels()
         #expect(panels.isEnabled(.connections))
         #expect(panels.isEnabled(.log))
         #expect(panels.isEnabled(.settings) == false)
+        #expect(panels.isEnabled(.files) == false)
 
         panels.isSessionActive = true
         #expect(panels.isEnabled(.settings))
+        #expect(panels.isEnabled(.files))
     }
 
     @Test func menuTitlesAreStable() {
         #expect(PanelPresentation.Panel.allCases.map(\.menuTitle) == [
-            "Show Connections Panel", "Show Log Panel", "Show Settings Panel",
+            "Show Connections Panel", "Show Log Panel", "Show Settings Panel", "Show Files Panel",
         ])
-        #expect(PanelPresentation.Panel.allCases.map(\.title) == ["Connections", "Connection Log", "Settings"])
+        #expect(PanelPresentation.Panel.allCases.map(\.title) == ["Connections", "Connection Log", "Settings", "Files"])
     }
 
     // MARK: - Width

@@ -55,6 +55,7 @@ struct ContentView: View {
     private var showingSettings: Bool { panels.isOpen(.settings) }
     private var showingConnections: Bool { panels.isOpen(.connections) }
     private var showingLog: Bool { panels.isOpen(.log) }
+    private var showingFiles: Bool { panels.isOpen(.files) }
 
     /// The catalog's current entry for the chosen device. The connected device's entry when the
     /// address chosen is no longer any device's: the Edit sheet can remove the address a session
@@ -249,7 +250,8 @@ struct ContentView: View {
                     isConnected: isConnected,
                     onConnections: { togglePanel(.connections) },
                     onLog: { togglePanel(.log) },
-                    onSettings: { togglePanel(.settings) }
+                    onSettings: { togglePanel(.settings) },
+                    onFiles: { togglePanel(.files) }
                 )
                 .transition(.opacity)
             }
@@ -325,6 +327,13 @@ struct ContentView: View {
             // `settingsPanelModel`; the connections list comes from `KVMDeviceManager`.
             if showingSettings {
                 WebUISettingsPanel(isPresented: panels.isPresented(.settings), model: settingsPanelModel)
+                    .frame(width: panelWidth)
+                    .resizablePanel(availableWidth: availablePanelWidth)
+                    .transition(.move(edge: .trailing))
+            }
+
+            if showingFiles {
+                KVMFilesPanel(files: session.files, isPresented: panels.isPresented(.files))
                     .frame(width: panelWidth)
                     .resizablePanel(availableWidth: availablePanelWidth)
                     .transition(.move(edge: .trailing))
@@ -739,6 +748,12 @@ struct ContentView: View {
             }
 
             ToolbarItemGroup(placement: .automatic) {
+                Button(action: { togglePanel(.files) }) {
+                    KVMFilesToolbarIcon()
+                }
+                .disabled(!isConnected)
+                .help("Files on the KVM")
+
                 ConnectionLogToolbarButton(action: { togglePanel(.log) })
 
                 Button(action: { togglePanel(.settings) }) {

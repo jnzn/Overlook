@@ -33,6 +33,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 - **Full screen and window modes**: [Fit this Mac](#fit-this-mac) EDIDs, [full-screen controls](#full-screen-controls), [Window Size](#window-size), [clean view](#clean-view) for meetings, and [view only](#view-only).
 - **Keyboard**: `⌘C` and `⌘V` go to the target, [macOS shortcuts](#macos-shortcuts-on-the-target) such as `⌘Tab` can too, and [Send Ctrl+Alt+Delete](#send-ctrlaltdelete).
 - **Target reboots**: the session stays up while the target has no picture, and Tap Boot Key gets you into the BIOS. See [When the target reboots](#when-the-target-reboots).
+- **Files on the KVM**: upload files to the KVM's storage, download them, mount a disk image on the target, or share the storage with the target as a USB drive. See [Files on the KVM](#files-on-the-kvm).
 - **Per-KVM settings** aligned with GLKVM's web UI, and this Mac's settings in one window. See [Settings](#settings).
 
 ---
@@ -215,6 +216,20 @@ It's handy for commands, URLs, password manager output (use responsibly), and sh
 - **Record** (record button, `⇧⌘R`): saves the received stream as it plays. The button's menu picks what is kept — **Video and Audio** or **Video Only** (`.mp4`, H.264 by default or HEVC) or **Audio Only** (`.m4a`, AAC).
 - Files land in `~/Pictures/Overlook` and `~/Movies/Overlook` under timestamped names (folders and codec are in Settings › Capture); a toast with **Show** appears after each save.
 - **Capture region** (dashed-rectangle button): Drag a rectangle on the screen to only capture a portion of the window in screenshots and recordings. The region lasts until you turn it off or quit Overlook.
+
+### Files on the KVM
+
+The KVM has storage of its own. The toolbar's drive button (also in the full-screen controls bar, and View › Show Files Panel) opens the **Files** panel, which shows what's on it, how much space is used, and the files themselves with their sizes and dates.
+
+- **Upload…**, or drop files on the panel, copies files from your Mac to the KVM, one at a time, with progress, speed and a Stop button. A name already on the KVM gets a number ("debian 2.iso"). Folders aren't uploaded; drop the files in them. An upload carries on with the panel closed (the drive button shows a dot), and one that stops partway is removed from the KVM.
+- The download button saves a file to your Downloads folder, numbered if the name is taken there. **Show in Finder** (magnifying glass) points at it.
+- The trash button deletes a file from the KVM, after asking.
+- **Mount** (on .iso, .img, .bin and .raw files) gives the target the image as a CD/DVD (the default for .iso) or a USB stick, read-only or writable, as if you'd plugged it in: install an OS, or boot a rescue disk. One image at a time; mounting another ejects the first. **Eject** unplugs it.
+- **Share with the target as a USB drive** plugs the whole storage into the target instead, so the target can read and write its files. While it's shared, the KVM can't change the files, so the panel's file buttons are off; eject the drive on the target before you turn sharing off. Sharing and a mounted image can't be on at once.
+- Before Overlook unplugs a drive from the target (turning sharing off, **Eject**, or mounting another image in place of the one mounted), it reminds you to eject the drive on the target first, as unplugging one the target is writing to can lose files. Tick **Never show me this again** to go straight ahead from then on.
+- **Erase Storage…** formats the storage, deleting every file on it, after asking.
+
+Mounting an image and sharing the storage each need a USB function the KVM has off out of the box (its USB CD-ROM drive and USB storage drive). The panel says when one is off and offers to turn it on; the target sees its keyboard and mouse disconnect and reconnect for a moment while the KVM changes it.
 
 ### Several KVMs at once
 
@@ -546,7 +561,7 @@ A build signed without a Team changes identity every time it's built, so the key
 - `Overlook/ContentView.swift`
   - Main app UI and full-screen experience, the window title, and the window's connect, Reconnect and Search for KVM paths.
 - `Overlook/ConsoleWindowState.swift`, `Overlook/PanelPresentation.swift`
-  - The window a console is in (full screen, clean view, whether it can be seen), and which of the three trailing panels is open.
+  - The window a console is in (full screen, clean view, whether it can be seen), and which of the trailing panels is open.
 - `Overlook/VideoSurfaceView.swift`
   - Hosts the video view.
   - Routes mouse/scroll events.
@@ -572,7 +587,7 @@ A build signed without a Team changes identity every time it's built, so the key
   - Apple Vision OCR pipeline.
   - Text region overlay + "Recognized Text" sheet.
 - `Overlook/GLKVMClient.swift`, `Overlook/JSONValue.swift`
-  - Device HTTP APIs (streamer params, system config, EDID, HID print, firmware version, update and install, etc.), and the JSON values kvmd replies with.
+  - Device HTTP APIs (streamer params, system config, EDID, HID print, firmware version, update and install, the storage and file transfers, etc.), and the JSON values kvmd replies with.
 - `Overlook/ConsoleSession.swift`
   - Everything one console window drives: its connection, stream, input, OCR, capture and panels, and the one connect/disconnect path the window and the menu bar share.
 - `Overlook/SessionRegistry.swift`
@@ -613,6 +628,8 @@ A build signed without a Team changes identity every time it's built, so the key
   - Certificate pins, and tokens and passwords in the keychain.
 - `Overlook/ConnectionLog.swift`, `Overlook/ConnectionLogPanel.swift`, `Overlook/ConnectionLogView.swift`, `Overlook/StreamTelemetry.swift`, `Overlook/StreamTelemetryViews.swift`
   - The connection log, its panel and its summary in the Connections panel, and the stream stats and their labels.
+- `Overlook/KVMStorage.swift`, `Overlook/KVMFilesPanel.swift`
+  - The Files panel: the KVM's storage as kvmd reports it, upload and download names, the session's transfers in line and the operations on the storage (`KVMFilesModel`), and the panel's views.
 - `Overlook/WebUISettingsPanel.swift`, `Overlook/WebUISettingsPanelModel.swift`, `Overlook/WebUISettingsSections.swift`, `Overlook/WebUISettingsActions.swift`, `Overlook/QualityPreset.swift`
   - The KVM's panel: its chrome, the state that survives closing it, one view per section (the Firmware row and its update included), what loading and changing each setting does, and the web UI's quality presets.
 - `Overlook/SettingsWindow.swift`, `Overlook/MacPreferences.swift`

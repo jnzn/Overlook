@@ -1,10 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// Which of the three trailing-edge panels is open.
+/// Which of the trailing-edge panels is open.
 ///
-/// Connections, the connection log and Settings all slide into the same 360-point strip, so at
-/// most one can be on screen. Modelling that as one optional rather than three booleans makes
+/// Connections, the connection log, Settings and Files all slide into the same strip, so at
+/// most one can be on screen. Modelling that as one optional rather than a boolean each makes
 /// the rule structural: there is no state in which two are open, so no call site has to
 /// remember to close the others.
 ///
@@ -17,6 +17,7 @@ final class PanelPresentation: ObservableObject {
         case connections
         case log
         case settings
+        case files
 
         var id: String { rawValue }
 
@@ -26,6 +27,7 @@ final class PanelPresentation: ObservableObject {
             case .connections: return "Connections"
             case .log: return "Connection Log"
             case .settings: return "Settings"
+            case .files: return "Files"
             }
         }
 
@@ -37,6 +39,7 @@ final class PanelPresentation: ObservableObject {
             case .connections: return "Show Connections Panel"
             case .log: return "Show Log Panel"
             case .settings: return "Show Settings Panel"
+            case .files: return "Show Files Panel"
             }
         }
 
@@ -45,7 +48,7 @@ final class PanelPresentation: ObservableObject {
         var requiresSession: Bool {
             switch self {
             case .connections, .log: return false
-            case .settings: return true
+            case .settings, .files: return true
             }
         }
     }
@@ -71,7 +74,7 @@ final class PanelPresentation: ObservableObject {
 
     // MARK: - Width
 
-    /// How wide the strip is. Shared by all three panels — they are the same strip — and
+    /// How wide the strip is. Shared by all the panels — they are the same strip — and
     /// persisted, so a width chosen for reading long log lines survives a relaunch.
     @Published var width: Double
 
@@ -287,7 +290,7 @@ extension View {
 /// The panel entries in the View menu, above Show Toolbar.
 ///
 /// The menu is the only way to reach these when the window is in fullscreen and the operator has
-/// not summoned the auto-hiding control strip, so all three belong here whether or not they have
+/// not summoned the auto-hiding control strip, so all of them belong here whether or not they have
 /// a toolbar button on screen at the time.
 ///
 /// `before: .toolbar` anchors to the group `ToolbarCommands()` contributes, which is why the app
@@ -295,7 +298,7 @@ extension View {
 ///
 /// Deliberately no key equivalents. Every chord the app claims is one the remote target stops
 /// receiving, and this codebase already spends ⇧⌘S and ⇧⌘R on capture and ⇧⌘C and ⇧⌘V on OCR
-/// and paste; three more for panels
+/// and paste; more for panels
 /// that are one click away is a poor trade. (Same reasoning as the capture-region commands.)
 struct PanelCommands: Commands {
     /// The key window's panels; nil, and every entry greyed out, while no console window is key.
