@@ -334,13 +334,12 @@ struct VideoSurfaceView: View {
     }
 
     private func setOCRMode(_ enabled: Bool) {
-        webRTCManager.setFrameCaptureEnabled(enabled)
         if enabled {
             inputManager.unlockPointer()
             ocrRegionsTask?.cancel()
             ocrRegionsTask = Task { @MainActor in
                 while !Task.isCancelled && isOCRModeEnabled {
-                    _ = try? await ocrManager.detectTextRegions(in: webRTCManager.currentFrame)
+                    _ = try? await ocrManager.detectTextRegions(in: webRTCManager.latestPixelBuffer())
                     try? await Task.sleep(nanoseconds: 650_000_000)
                 }
             }
@@ -363,15 +362,10 @@ struct VideoSurfaceView: View {
             return size
         }
 
-        guard let pixelBuffer = webRTCManager.currentFrame else {
+        guard let size = webRTCManager.latestFrameSize, size.width > 0, size.height > 0 else {
             return nil
         }
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        if width <= 0 || height <= 0 {
-            return nil
-        }
-        return CGSize(width: width, height: height)
+        return size
     }
 
     // MARK: Capture region geometry
@@ -448,7 +442,7 @@ struct VideoSurfaceView: View {
 
         Task { @MainActor in
             do {
-                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.currentFrame))))
+                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.latestPixelBuffer()))))
             } catch {
                 showOCROutcome(OCROutcome(.failure(error)))
             }
@@ -484,7 +478,7 @@ struct VideoSurfaceView: View {
 
         Task { @MainActor in
             do {
-                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.currentFrame))))
+                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.latestPixelBuffer()))))
             } catch {
                 showOCROutcome(OCROutcome(.failure(error)))
             }

@@ -315,7 +315,6 @@ struct StatsEntry {
 class WebRTCManager: NSObject, ObservableObject {
     @Published var videoView: RTCMTLNSVideoView?
     @Published var isConnected = false
-    @Published var currentFrame: CVPixelBuffer?
     @Published var videoSize: CGSize?
     /// The app's audio settings, shared by every window's manager. Audio and Microphone both take
     /// effect on the next connect (the peer connections are built then); turning either off acts
@@ -527,7 +526,6 @@ class WebRTCManager: NSObject, ObservableObject {
     /// one line per second.
     private var lastLoggedCandidatePath: String?
 
-    private var isFrameCaptureEnabled: Bool = false
     
     private var cancellables = Set<AnyCancellable>()
 
@@ -1023,15 +1021,10 @@ class WebRTCManager: NSObject, ObservableObject {
         )
     }
 
-    /// Tears down the current connection and connects to `device`, carrying the frame-capture
-    /// setting across because teardown clears it.
+    /// Tears down the current connection and connects to `device`.
     private func replaceConnection(with device: KVMDevice) async throws {
-        let captureEnabled = isFrameCaptureEnabled
         tearDown(cancelReconnect: true)
         try await performConnect(to: device)
-        if captureEnabled {
-            setFrameCaptureEnabled(true)
-        }
     }
 
     private func performConnect(to device: KVMDevice) async throws {
@@ -1249,7 +1242,6 @@ class WebRTCManager: NSObject, ObservableObject {
             guard let self else { return }
             // Whoever cancelled this loop has already replaced the handle; don't wipe theirs.
             defer { if !Task.isCancelled { self.reconnectTask = nil } }
-            let captureEnabled = self.isFrameCaptureEnabled
             let delays: [UInt64] = [delayNanoseconds, 1_000_000_000, 2_000_000_000, 4_000_000_000]
             for (index, delay) in delays.enumerated() {
                 try? await Task.sleep(nanoseconds: delay)
@@ -1274,9 +1266,6 @@ class WebRTCManager: NSObject, ObservableObject {
                 }
                 do {
                     try await self.performConnect(to: device)
-                    if captureEnabled {
-                        self.setFrameCaptureEnabled(true)
-                    }
                     self.log.notice(.lifecycle, "Reconnect succeeded on attempt \(index + 1)")
                     // A session whose first connect failed starts its clock here.
                     self.telemetry.update { if $0.sessionConnectedAt == nil { $0.sessionConnectedAt = Date() } }
@@ -1341,13 +1330,15 @@ class WebRTCManager: NSObject, ObservableObject {
         return requestReconnect(reason: reason)
     }
 
-    func setFrameCaptureEnabled(_ enabled: Bool) {
-        isFrameCaptureEnabled = enabled
-        frameMeter.setKeepsFrames(enabled)
+    /// The most recent decoded frame as a pixel buffer, for OCR: read when OCR needs it rather
+    /// than copied out of every frame. Nil before the first frame and after teardown.
+    func latestPixelBuffer() -> CVPixelBuffer? {
+        captureHub.latestFrame.flatMap { VideoFrameConversion.pixelBuffer(for: $0) }
+    }
 
-        if enabled == false {
-            currentFrame = nil
-        }
+    /// The most recent decoded frame's size, or nil before the first frame.
+    var latestFrameSize: CGSize? {
+        captureHub.latestFrame.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
     }
     
     private func setupDataChannel() {
@@ -2824,8 +2815,6 @@ class WebRTCManager: NSObject, ObservableObject {
         lastVideoFrameAgeSeconds = nil
         connectedIceTime = nil
         videoSize = nil
-        isFrameCaptureEnabled = false
-        frameMeter.setKeepsFrames(false)
         // The video view is gone too; a screenshot now would show a stream that no longer exists.
         captureHub.clearLatestFrame()
         telemetry.clearStreamStats()
@@ -2903,13 +2892,6 @@ class WebRTCManager: NSObject, ObservableObject {
             Task { @MainActor in
                 guard generation == self.connectionGeneration else { return }
                 self.telemetry.update { $0.videoFps = fps }
-            }
-        }
-        if tick.keepsFrame, let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
-            let pixelBuffer = cvBuffer.pixelBuffer
-            Task { @MainActor in
-                guard generation == self.connectionGeneration, self.isFrameCaptureEnabled else { return }
-                self.currentFrame = pixelBuffer
             }
         }
     }
@@ -3170,7 +3152,6 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published var isStreamStalled = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
-    @Published var currentFrame: CVPixelBuffer?
     let audioPreferences: AudioPreferences
     var audioEnabled: Bool { audioPreferences.audioEnabled }
     var micEnabled: Bool { audioPreferences.micEnabled }
@@ -3221,6 +3202,10 @@ final class WebRTCManager: NSObject, ObservableObject {
     
     func sendInputEvent(_ event: InputEvent) {
     }
+
+    func latestPixelBuffer() -> CVPixelBuffer? { nil }
+
+    var latestFrameSize: CGSize? { nil }
     
     func disconnect() {
         isConnected = false
@@ -3231,7 +3216,6 @@ final class WebRTCManager: NSObject, ObservableObject {
         lastDisconnectReason = nil
         lastVideoFrameAgeSeconds = nil
         telemetry.clearStreamStats()
-        currentFrame = nil
     }
 }
 

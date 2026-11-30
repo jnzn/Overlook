@@ -1,5 +1,6 @@
 import Foundation
 import QuartzCore
+import CoreVideo
 import AppKit
 import MetalKit
 import Testing
@@ -130,6 +131,24 @@ struct VideoTrackTeardownTests {
         #expect(new.relay !== old.relay)
     }
 
+    @Test func ocrReadsTheLatestFrameWhenItNeedsIt() throws {
+        // OCR used to have a copy of the frame published 12 times a second; it now reads the one
+        // the capture hub keeps, and only when it runs.
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        #expect(manager.latestPixelBuffer() == nil)
+        #expect(manager.latestFrameSize == nil)
+
+        try #require(track.relay).renderFrame(makeFrame())
+
+        let buffer = try #require(manager.latestPixelBuffer())
+        #expect(CVPixelBufferGetWidth(buffer) == 2)
+        #expect(manager.latestFrameSize == CGSize(width: 2, height: 2))
+
+        manager.disconnect()
+        #expect(manager.latestPixelBuffer() == nil)
+    }
+
     @Test func aTeardownTakesEveryRendererOffTheTrack() {
         // The bug this guards: the manager and the video view stayed on the old track for good.
         let track = FakeVideoTrack()
@@ -231,19 +250,4 @@ struct VideoFrameMeterTests {
         #expect(published.allSatisfy { (28...32).contains($0) })
     }
 
-    @Test func framesAreKeptOnlyWhenAskedAndAtMostTwelveASecond() {
-        let meter = VideoFrameMeter()
-        meter.reset(generation: 1)
-        #expect(meter.record(at: 1, generation: 1)?.keepsFrame == false)
-
-        meter.setKeepsFrames(true)
-        var kept = 0
-        for index in 0..<60 {
-            if meter.record(at: 2 + Double(index) / 60, generation: 1)?.keepsFrame == true { kept += 1 }
-        }
-        #expect((11...13).contains(kept))
-
-        meter.reset(generation: 2)  // the setting outlives a reconnect
-        #expect(meter.record(at: 5, generation: 2)?.keepsFrame == true)
-    }
 }

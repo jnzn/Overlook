@@ -10,8 +10,8 @@ import AppKit
 import MetalKit
 #endif
 
-/// When a connection's frames arrive: the last one's time (what freeze detection reads), the frame
-/// rate the stats panel shows, and when a frame was last kept for OCR.
+/// When a connection's frames arrive: the last one's time (what freeze detection reads) and the
+/// frame rate the stats panel shows.
 ///
 /// Frames are counted on libwebrtc's decoder thread and the counts are read and reset on the main
 /// actor, hence the lock. The counts belong to one connection, named by its generation: a frame
@@ -23,12 +23,9 @@ final class VideoFrameMeter: @unchecked Sendable {
     struct Tick: Equatable {
         /// A frame rate to publish, about every half second.
         var fps: Int?
-        /// Whether to keep this frame for OCR (at most 12 a second, and only while asked for).
-        var keepsFrame: Bool
     }
 
     static let fpsPublishInterval: CFTimeInterval = 0.5
-    static let keptFrameInterval: CFTimeInterval = 1.0 / 12.0
 
     private let lock = NSLock()
     private var generation = 0
@@ -36,8 +33,6 @@ final class VideoFrameMeter: @unchecked Sendable {
     private var fpsWindowStart: CFTimeInterval = 0
     private var fpsFrameCount = 0
     private var lastFpsPublish: CFTimeInterval = 0
-    private var keepsFrames = false
-    private var lastKeptFrame: CFTimeInterval = 0
 
     /// When the current connection's last frame arrived, or nil before its first.
     var lastFrameTime: CFTimeInterval? {
@@ -53,13 +48,7 @@ final class VideoFrameMeter: @unchecked Sendable {
             fpsWindowStart = 0
             fpsFrameCount = 0
             lastFpsPublish = 0
-            lastKeptFrame = 0
         }
-    }
-
-    /// Whether frames are kept for OCR. Left alone by `reset`: the setting outlives a reconnect.
-    func setKeepsFrames(_ keeps: Bool) {
-        lock.withLock { keepsFrames = keeps }
     }
 
     /// Counts a frame from `generation`'s track that arrived at `now`; nil, and nothing counted,
@@ -74,7 +63,7 @@ final class VideoFrameMeter: @unchecked Sendable {
             }
             fpsFrameCount += 1
 
-            var tick = Tick(fps: nil, keepsFrame: false)
+            var tick = Tick(fps: nil)
             if now - lastFpsPublish >= Self.fpsPublishInterval {
                 let elapsed = now - fpsWindowStart
                 if elapsed > 0 {
@@ -83,10 +72,6 @@ final class VideoFrameMeter: @unchecked Sendable {
                 fpsWindowStart = now
                 fpsFrameCount = 0
                 lastFpsPublish = now
-            }
-            if keepsFrames, now - lastKeptFrame >= Self.keptFrameInterval {
-                lastKeptFrame = now
-                tick.keepsFrame = true
             }
             return tick
         }
