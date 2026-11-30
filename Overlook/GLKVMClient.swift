@@ -9,6 +9,11 @@ struct GLKVMResponse<Result: Decodable>: Decodable {
 
 struct GLKVMEmptyResult: Decodable {}
 
+/// Only a kvmd reply's `ok`: whether the device did what was asked.
+struct GLKVMReplyStatus: Decodable {
+    let ok: Bool
+}
+
 struct GLKVMInitStatus: Decodable {
     let countryCode: String
     let isInited: Bool
@@ -548,16 +553,12 @@ final class GLKVMClient {
         }
 
         guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            var errorMessage: String? = nil
-            if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
-                if case .string(let s) = wrapped.result["error_msg"] {
-                    errorMessage = s
-                } else if case .string(let s) = wrapped.result["message"] {
-                    errorMessage = s
-                }
-            }
-            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage ?? bodyString)
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
+        }
+        // kvmd pairs `ok: false` with an error status, but a refusal is a refusal whatever the
+        // status: thrown as one, as a login does, rather than read as a reply.
+        if let status = try? JSONDecoder().decode(GLKVMReplyStatus.self, from: data), !status.ok {
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
         }
 
         let decoder = JSONDecoder()
@@ -568,6 +569,14 @@ final class GLKVMClient {
             NSLog("[Overlook glkvm] decode failed for %@ (status=%d): %@ | body: %@", url.absoluteString, http.statusCode, "\(error)", preview)
             throw ClientError.decodingFailed
         }
+    }
+
+    /// The message in a kvmd error reply (`error_msg`, or `message`), if the body is one.
+    static func errorMessage(in data: Data) -> String? {
+        guard let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) else { return nil }
+        if case .string(let message) = wrapped.result["error_msg"] { return message }
+        if case .string(let message) = wrapped.result["message"] { return message }
+        return nil
     }
 
     func isInited() async throws -> GLKVMInitStatus {
@@ -827,16 +836,12 @@ extension GLKVMClient {
         }
 
         guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            var errorMessage: String? = nil
-            if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
-                if case .string(let s) = wrapped.result["error_msg"] {
-                    errorMessage = s
-                } else if case .string(let s) = wrapped.result["message"] {
-                    errorMessage = s
-                }
-            }
-            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage ?? bodyString)
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
+        }
+        // kvmd pairs `ok: false` with an error status, but a refusal is a refusal whatever the
+        // status: thrown as one, as a login does, rather than read as a reply.
+        if let status = try? JSONDecoder().decode(GLKVMReplyStatus.self, from: data), !status.ok {
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
         }
 
         return data

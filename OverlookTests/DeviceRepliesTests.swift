@@ -400,16 +400,31 @@ struct DeviceReplyClientTests {
         #expect(body == "<html><body>502 Bad Gateway</body></html>")
     }
 
-    @Test func anErrorObjectWithAnOKStatusDoesNotDecodeAsAReply() async {
-        // kvmd never sends `ok: false` with 200, but if something did, a typed reply fails.
+    @Test func anErrorObjectWithAnOKStatusIsARefusal() async {
+        // kvmd never sends `ok: false` with 200, but if something did, it is the device saying no,
+        // with its message, as a login's is.
         let stub = device(KvmdReplies.unauthorized)
 
         let error = await clientError { _ = try await stub.makeClient().getHidKeymaps() }
 
-        guard case .decodingFailed? = error else {
-            Issue.record("Expected decodingFailed, got \(String(describing: error))")
+        guard case .httpError(200, let body)? = error else {
+            Issue.record("Expected a refusal with status 200, got \(String(describing: error))")
             return
         }
+        #expect(body == "Unauthorized")
+    }
+
+    @Test func aRefusalOfAWriteWithAnOKStatusIsNotASuccess() async {
+        // A write whose reply has nothing to decode used to succeed on any 200.
+        let stub = device(KvmdReplies.forbidden)
+
+        let error = await clientError { try await stub.makeClient().setEDID("00") }
+
+        guard case .httpError(200, let body)? = error else {
+            Issue.record("Expected a refusal with status 200, got \(String(describing: error))")
+            return
+        }
+        #expect(body == "Forbidden")
     }
 
     @Test func streamerState() async throws {
