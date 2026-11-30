@@ -34,6 +34,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     private lazy var idleConnection = SessionConnection(catalog: kvmDeviceManager)
     
     @Published var isConnected = false
+    /// A connected KVM has a firmware update on offer: an orange dot on the icon.
+    private var hasFirmwareUpdate = false
     @Published var currentDevice: KVMDevice?
     @Published var availableDevices: [KVMDevice] = []
     
@@ -116,6 +118,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     /// rather than closing.
     private func apply(_ model: StatusMenuModel) {
         isConnected = model.isAnyConnected
+        hasFirmwareUpdate = model.hasAnyFirmwareUpdate
         updateStatusIcon()
 
         screenshotItem?.isEnabled = model.canSaveScreenshot
@@ -149,18 +152,24 @@ class MenuBarAgent: NSObject, ObservableObject {
             item.target = self
             item.representedObject = entry.id
             item.state = entry.isActive ? .on : .off
-            if entry.isRecording {
+            if entry.isRecording || entry.hasFirmwareUpdate {
                 let title = NSMutableAttributedString(
-                    string: entry.deviceName + "  ",
+                    string: entry.deviceName,
                     attributes: [.font: NSFont.menuFont(ofSize: 0)]
                 )
-                title.append(NSAttributedString(
-                    string: StatusMenuModel.recordingMarker,
-                    attributes: [
-                        .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                        .foregroundColor: NSColor.systemRed,
-                    ]
-                ))
+                var markers: [(String, NSColor)] = []
+                if entry.isRecording { markers.append((StatusMenuModel.recordingMarker, .systemRed)) }
+                if entry.hasFirmwareUpdate { markers.append((StatusMenuModel.firmwareUpdateMarker, .systemOrange)) }
+                for (marker, color) in markers {
+                    title.append(NSAttributedString(string: "  ", attributes: [.font: NSFont.menuFont(ofSize: 0)]))
+                    title.append(NSAttributedString(
+                        string: marker,
+                        attributes: [
+                            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                            .foregroundColor: color,
+                        ]
+                    ))
+                }
                 item.attributedTitle = title
             }
             return item
@@ -765,12 +774,35 @@ class MenuBarAgent: NSObject, ObservableObject {
         guard let button = statusItem?.button else { return }
         
         if isConnected {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Connected")
+            let description = hasFirmwareUpdate ? "Overlook - Connected, firmware update available" : "Overlook - Connected"
+            button.image = Self.statusImage(description: description, withUpdateDot: hasFirmwareUpdate)
             button.contentTintColor = .systemGreen
         } else {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Disconnected")
+            button.image = Self.statusImage(description: "Overlook - Disconnected", withUpdateDot: false)
             button.contentTintColor = .labelColor
         }
+    }
+
+    /// The status item's symbol, with an orange dot at its top right while a connected KVM has a
+    /// firmware update on offer. An image with a dot cannot be a template (the dot would take the
+    /// tint), so the symbol is drawn in the connected green itself.
+    private static func statusImage(description: String, withUpdateDot: Bool) -> NSImage? {
+        guard let symbol = NSImage(systemSymbolName: "display.2", accessibilityDescription: description) else { return nil }
+        guard withUpdateDot else { return symbol }
+        let size = symbol.size
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.systemGreen.set()
+            symbol.draw(in: rect)
+            rect.fill(using: .sourceAtop)
+            let diameter = max(5, size.height * 0.4)
+            let dot = NSRect(x: rect.maxX - diameter, y: rect.maxY - diameter, width: diameter, height: diameter)
+            NSColor.systemOrange.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = description
+        return image
     }
     
     func updateAvailableDevices(_ devices: [KVMDevice]) {

@@ -24,6 +24,9 @@ enum KvmdReplies {
     /// `GET /api/2fa/is_enabled` with two-factor sign-in on. The login page asks it before
     /// signing in, and then sends the password with the 6-digit code after it in `passwd`.
     static let twoFactorEnabled = #"{"ok": true, "result": {"enabled": true}}"#
+    /// `GET /api/upgrade/compare` with a newer release offered. Field names from the RM10's web
+    /// interface, which reads `local_version`, `server_version` and `release_note` from it.
+    static let firmwareCompare = #"{"ok": true, "result": {"local_version": "V1.4.1 release2", "local_model": "RM10", "server_version": "V1.5.0", "release_note": "1. Fixes.\n2. More fixes.", "release_note_cn": "", "beta_version": "", "beta_release_note": "", "beta_release_note_cn": ""}}"#
     /// A wrong password: `raise ForbiddenError()`, through `make_json_exception`.
     static let forbidden = #"{"ok": false, "result": {"error": "ForbiddenError", "error_msg": "Forbidden"}}"#
     /// Too many tries: status 429 with the seconds left.
@@ -289,6 +292,35 @@ struct DeviceReplyDecodingTests {
 /// The client's calls against a stubbed device giving the replies above.
 @Suite("Device replies: client")
 struct DeviceReplyClientTests {
+    @Test func firmwareVersionsOrderAsTheWebInterfaceOrdersThem() throws {
+        func v(_ text: String) throws -> FirmwareVersion { try #require(FirmwareVersion(text)) }
+        #expect(try v("V1.4.1") < v("V1.4.2"))
+        #expect(try v("V1.4.9") < v("V1.10.0"))
+        #expect(try v("V1.5.0 alpha3") < v("V1.5.0 beta1"))
+        #expect(try v("V1.5.0 beta2") < v("V1.5.0 release"))
+        #expect(try v("V1.5.0 release1") < v("V1.5.0 release2"))
+        #expect(try v("V1.5.0 release9") < v("V1.5.0"))
+        #expect(try v("V1.5.0") == v("V1.5.0"))
+        for unreadable in ["", "1.5.0", "V1.5", "V1.5.0.1", "V1.5.x", "V1.5.0 gamma", "V1.5.0 beta2x", "V+1.5.0"] {
+            #expect(FirmwareVersion(unreadable) == nil, "\(unreadable)")
+        }
+    }
+
+    @Test func firmwareUpdateRule() {
+        func status(_ local: String?, _ server: String?) -> FirmwareStatus {
+            FirmwareStatus(GLKVMFirmwareVersions(localVersion: local, localModel: "RM10", serverVersion: server, releaseNote: nil))
+        }
+        #expect(status("V1.4.1", "V1.5.0").isUpdateAvailable)
+        #expect(status("V1.5.0", "V1.5.0").isUpdateAvailable == false)
+        #expect(status("V1.6.0", "V1.5.0").isUpdateAvailable == false)
+        // As in the web interface, an installed version it cannot read counts as older.
+        #expect(status("custom", "V1.5.0").isUpdateAvailable)
+        // A newest version Overlook cannot read, or none, offers nothing.
+        #expect(status("V1.4.1", "garbage").isUpdateAvailable == false)
+        #expect(status("V1.4.1", "").isUpdateAvailable == false)
+        #expect(status("V1.4.1", nil).latest == nil)
+    }
+
     private func device(_ json: String, status: Int = 200, headers: [String: String] = [:]) -> StubDevice {
         StubDevice { _ in StubDevice.Response(status: status, body: Data(json.utf8), headers: headers) }
     }
@@ -344,6 +376,31 @@ struct DeviceReplyClientTests {
         #expect(try await on.makeClient().isTwoFactorEnabled())
         #expect(try await off.makeClient().isTwoFactorEnabled() == false)
         #expect(on.requests(to: "/api/2fa/is_enabled").first?.method == "GET")
+    }
+
+    @Test func firmwareUpdateOffered() async throws {
+        let stub = device(KvmdReplies.firmwareCompare)
+        let status = try #require(await stub.makeClient().firmwareStatus())
+        #expect(status.installed == "V1.4.1 release2")
+        #expect(status.latest == "V1.5.0")
+        #expect(status.releaseNotes == "1. Fixes.\n2. More fixes.")
+        #expect(status.isUpdateAvailable)
+        #expect(stub.requests(to: "/api/upgrade/compare").first?.method == "GET")
+    }
+
+    @Test func firmwareWithoutGLiNetsServerShowsOnlyTheInstalledVersion() async throws {
+        // `compare` fails when the KVM has no internet access; `version` still answers.
+        let stub = StubDevice { request in
+            if request.path == "/api/upgrade/compare" {
+                return StubDevice.Response(body: Data(#"{"ok": false, "result": {"error": "Error", "error_msg": "network"}}"#.utf8))
+            }
+            return .ok(.object(["version": .string("V1.4.1"), "model": .string("RM10")]))
+        }
+        let status = try #require(await stub.makeClient().firmwareStatus())
+        #expect(status.installed == "V1.4.1")
+        #expect(status.latest == nil)
+        #expect(status.isUpdateAvailable == false)
+        #expect(stub.requests(to: "/api/upgrade/version").count == 1)
     }
 
     @Test func anExpiredTokenIsA401WithKvmdsMessage() async {

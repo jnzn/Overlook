@@ -483,6 +483,7 @@ struct KeyboardSettingsSection: View {
 
 /// The device's own system settings. App appearance is this Mac's, in Settings › General.
 struct SystemSettingsSection: View {
+    @ObservedObject var model: WebUISettingsPanelModel
     @Binding var isExpanded: Bool
     let actions: WebUISettingsActions
 
@@ -506,12 +507,204 @@ struct SystemSettingsSection: View {
                     }
                 }
 
-                ForEach(Self.section.rows.dropFirst(), id: \.self) { title in
+                FirmwareRow(model: model, actions: actions, title: Self.section.rows[1])
+
+                ForEach(Self.section.rows.dropFirst(2), id: \.self) { title in
                     NotImplementedRow(title: title)
                 }
             }
             .padding(.top, 6)
         }
+    }
+}
+
+/// The KVM's firmware version and, when GL.iNet offers a newer release, that version, its release
+/// notes and an Update button that installs it.
+struct FirmwareRow: View {
+    @ObservedObject var model: WebUISettingsPanelModel
+    @EnvironmentObject private var connection: SessionConnection
+    let actions: WebUISettingsActions
+    let title: String
+
+    @State private var showsReleaseNotes = false
+    @State private var confirmsUpdate = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                Spacer()
+                Text(connection.firmware?.installed ?? (model.isCheckingFirmware ? "Checking…" : "Unknown"))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            if model.firmwareUpdate.isBusy {
+                FirmwareUpdateProgress(phase: model.firmwareUpdate, target: connection.firmware?.latest) {
+                    actions.cancelFirmwareDownload()
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    statusLabel
+                    Spacer()
+                    if model.isCheckingFirmware {
+                        ProgressView().controlSize(.small)
+                    } else if connection.firmware?.isUpdateAvailable == true {
+                        Button("Update…") { confirmsUpdate = true }
+                            .controlSize(.small)
+                    } else {
+                        Button("Check Again") {
+                            Task { await actions.checkFirmware() }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .font(.callout)
+
+                outcome
+            }
+
+            if let firmware = connection.firmware, firmware.isUpdateAvailable, let notes = firmware.releaseNotes {
+                DisclosureGroup("Release Notes", isExpanded: $showsReleaseNotes) {
+                    ScrollView {
+                        Text(notes)
+                            .font(.caption)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 160)
+                }
+                .font(.callout)
+            }
+        }
+        .alert(updateTitle, isPresented: $confirmsUpdate) {
+            Button("Update") { actions.updateFirmware() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The KVM downloads the update, installs it and restarts, which takes about 3 minutes. The video, keyboard and mouse stop until it is back, and then this window reconnects. The KVM keeps its settings. Don't unplug or power off the KVM while it updates.")
+        }
+    }
+
+    private var updateTitle: String {
+        if let latest = connection.firmware?.latest {
+            return "Update the KVM to \(latest)?"
+        }
+        return "Update the KVM's firmware?"
+    }
+
+    @ViewBuilder
+    private var statusLabel: some View {
+        if let firmware = connection.firmware {
+            if firmware.isUpdateAvailable, let latest = firmware.latest {
+                Label("Update available: \(latest)", systemImage: "arrow.down.circle.fill")
+                    .foregroundStyle(.orange)
+            } else if firmware.latest != nil {
+                Label("Up to date", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("Couldn't check for updates", systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.secondary)
+                    .help("The KVM could not reach GL.iNet's update server.")
+            }
+        } else if !model.isCheckingFirmware {
+            Label("Couldn't read the firmware version", systemImage: "exclamationmark.circle")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// What the last update said, until the next check.
+    @ViewBuilder
+    private var outcome: some View {
+        switch model.firmwareUpdate {
+        case .finished(let message):
+            Label(message, systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+                .fixedSize(horizontal: false, vertical: true)
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// The gear that opens the KVM panel, with an orange dot while the KVM's firmware has an update
+/// on offer. The dot stays until the KVM runs that version.
+struct KVMPanelGearIcon: View {
+    @EnvironmentObject private var connection: SessionConnection
+
+    var body: some View {
+        Image(systemName: "gearshape")
+            .consoleControlIcon()
+            .overlay(alignment: .topTrailing) {
+                if connection.firmware?.isUpdateAvailable == true {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 2, y: -1)
+                        .accessibilityLabel("Firmware update available")
+                }
+            }
+    }
+}
+
+/// An update under way: the download's progress with Cancel, then the install and restart against
+/// the time the KVM's own upgrading page allows, then the reconnect.
+struct FirmwareUpdateProgress: View {
+    let phase: FirmwareUpdatePhase
+    let target: String?
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch phase {
+            case .downloading(let fraction):
+                HStack(spacing: 8) {
+                    if let fraction {
+                        ProgressView(value: fraction)
+                        Text("\(Int((fraction * 100).rounded()))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                    Button("Cancel", action: onCancel)
+                        .controlSize(.small)
+                }
+                caption("Downloading \(target ?? "the update")…")
+            case .installing:
+                ProgressView().progressViewStyle(.linear)
+                caption("Checking and installing the update…")
+            case .restarting(let startedAt):
+                TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                    let elapsed = context.date.timeIntervalSince(startedAt)
+                    let allowed = WebUISettingsActions.firmwareRestartTime
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView(value: min(elapsed / allowed, 0.99))
+                        caption(elapsed < allowed
+                            ? "The KVM is installing the update and restarting: about \(Int(((allowed - elapsed) / 60).rounded(.up))) min left. Don't unplug it."
+                            : "Waiting for the KVM to come back…")
+                    }
+                }
+            case .reconnecting:
+                ProgressView().progressViewStyle(.linear)
+                caption("The KVM is back. Reconnecting…")
+            case .idle, .finished, .failed:
+                EmptyView()
+            }
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

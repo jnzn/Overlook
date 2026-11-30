@@ -14,6 +14,150 @@ struct GLKVMTwoFactorStatus: Decodable {
     let enabled: Bool
 }
 
+/// `api/upgrade/version`: the firmware this KVM runs.
+struct GLKVMFirmwareVersion: Decodable {
+    let version: String?
+    let model: String?
+}
+
+/// `api/upgrade/compare`: the firmware this KVM runs and the newest release GL.iNet offers for it.
+/// The KVM's web interface reads the same reply for its "New version available" notice. The KVM
+/// asks GL.iNet's server for the newest release, so this fails when the KVM has no internet access.
+struct GLKVMFirmwareVersions: Decodable {
+    let localVersion: String?
+    let localModel: String?
+    let serverVersion: String?
+    let releaseNote: String?
+
+    enum CodingKeys: String, CodingKey {
+        case localVersion = "local_version"
+        case localModel = "local_model"
+        case serverVersion = "server_version"
+        case releaseNote = "release_note"
+    }
+}
+
+/// A GL.iNet firmware version, such as `V1.4.1` or `V1.5.0 beta2`, ordered as the KVM's web
+/// interface orders them: by the three numbers, then a plain version above `release`, `beta` and
+/// `alpha` in that order, then by the number after that word.
+struct FirmwareVersion: Comparable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let suffixRank: Int
+    let suffixNumber: Int
+
+    private static let suffixRanks: [(name: String, rank: Int)] = [("release", 3), ("beta", 2), ("alpha", 1)]
+
+    init?(_ text: String) {
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard (1...2).contains(parts.count), parts[0].first == "V" else { return nil }
+        let numbers = parts[0].dropFirst().split(separator: ".", omittingEmptySubsequences: false)
+        guard numbers.count == 3,
+              let major = Self.number(numbers[0]),
+              let minor = Self.number(numbers[1]),
+              let patch = Self.number(numbers[2]) else { return nil }
+        self.major = major
+        self.minor = minor
+        self.patch = patch
+        guard parts.count == 2 else {
+            suffixRank = 4
+            suffixNumber = 0
+            return
+        }
+        let suffix = parts[1]
+        guard let match = Self.suffixRanks.first(where: { suffix.hasPrefix($0.name) }) else { return nil }
+        let digits = suffix.dropFirst(match.name.count)
+        if digits.isEmpty {
+            suffixNumber = 0
+        } else if let n = Self.number(digits) {
+            suffixNumber = n
+        } else {
+            return nil
+        }
+        suffixRank = match.rank
+    }
+
+    private static func number(_ digits: Substring) -> Int? {
+        guard !digits.isEmpty, digits.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
+        return Int(digits)
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.major, lhs.minor, lhs.patch, lhs.suffixRank, lhs.suffixNumber)
+            < (rhs.major, rhs.minor, rhs.patch, rhs.suffixRank, rhs.suffixNumber)
+    }
+}
+
+/// `api/upgrade/download` and `api/upgrade/download_info`: how much of the firmware the KVM has
+/// downloaded from GL.iNet, and how much there is in all. `download` answers with the total in
+/// `size`.
+struct GLKVMFirmwareDownload: Decodable {
+    let size: Int64?
+    let totalSize: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case size
+        case totalSize = "total_size"
+    }
+}
+
+/// `api/upgrade/start`: whether the KVM began installing the downloaded firmware.
+struct GLKVMFirmwareInstall: Decodable {
+    /// `"Upgrade started"` or `"Upgrade failed"`.
+    let status: String?
+    let firmwareValid: Bool?
+    let signatureValid: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case firmwareValid = "firmware_valid"
+        case signatureValid = "signature_valid"
+    }
+
+    var hasStarted: Bool { status == "Upgrade started" }
+    /// A firmware file whose signature does not check out. The web interface refuses it and
+    /// cancels the download.
+    var isSignatureRejected: Bool { firmwareValid == true && signatureValid == false }
+}
+
+/// What the KVM panel shows about a KVM's firmware.
+struct FirmwareStatus: Equatable {
+    /// The version the KVM runs, as it reports it.
+    let installed: String?
+    /// The newest release GL.iNet offers, or nil when the KVM could not find out.
+    let latest: String?
+    let releaseNotes: String?
+    /// The web interface's rule: an update is offered when the installed version is older than
+    /// the newest release. An installed version that cannot be read counts as older, as it does
+    /// there; a newest version that cannot be read offers nothing.
+    let isUpdateAvailable: Bool
+
+    init(_ versions: GLKVMFirmwareVersions) {
+        installed = Self.nonEmpty(versions.localVersion)
+        latest = Self.nonEmpty(versions.serverVersion)
+        releaseNotes = Self.nonEmpty(versions.releaseNote)
+        if let latest, let newest = FirmwareVersion(latest), let installed {
+            isUpdateAvailable = FirmwareVersion(installed).map { $0 < newest } ?? true
+        } else {
+            isUpdateAvailable = false
+        }
+    }
+
+    /// Only the installed version: the KVM could not reach GL.iNet's server.
+    init(installed: String?) {
+        self.installed = Self.nonEmpty(installed)
+        latest = nil
+        releaseNotes = nil
+        isUpdateAvailable = false
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+}
+
 /// Only a kvmd reply's `ok`: whether the device did what was asked.
 struct GLKVMReplyStatus: Decodable {
     let ok: Bool
@@ -630,6 +774,84 @@ final class GLKVMClient {
             path: "api/2fa/is_enabled",
             responseType: GLKVMResponse<GLKVMTwoFactorStatus>.self
         ).result.enabled
+    }
+
+    func getFirmwareVersion() async throws -> GLKVMFirmwareVersion {
+        try await request(
+            method: "GET",
+            path: "api/upgrade/version",
+            responseType: GLKVMResponse<GLKVMFirmwareVersion>.self
+        ).result
+    }
+
+    func getFirmwareVersions() async throws -> GLKVMFirmwareVersions {
+        try await request(
+            method: "GET",
+            path: "api/upgrade/compare",
+            responseType: GLKVMResponse<GLKVMFirmwareVersions>.self
+        ).result
+    }
+
+    /// Has the KVM download the newest release from GL.iNet; answers with its total size. The
+    /// download itself carries on in the KVM; `firmwareDownloadProgress` follows it. On the long
+    /// timeouts, as the web interface sets none for it.
+    func startFirmwareDownload() async throws -> GLKVMFirmwareDownload {
+        try await request(
+            method: "POST",
+            path: "api/upgrade/download",
+            responseType: GLKVMResponse<GLKVMFirmwareDownload>.self,
+            on: printURLSession.session
+        ).result
+    }
+
+    func firmwareDownloadProgress() async throws -> GLKVMFirmwareDownload {
+        try await request(
+            method: "GET",
+            path: "api/upgrade/download_info",
+            responseType: GLKVMResponse<GLKVMFirmwareDownload>.self
+        ).result
+    }
+
+    func cancelFirmwareDownload() async throws {
+        _ = try await request(method: "POST", path: "api/upgrade/download_cancel", responseType: GLKVMReplyStatus.self)
+    }
+
+    /// Has the KVM install the firmware it downloaded and restart. `keepingSettings` is the web
+    /// interface's "Keep settings", on unless the operator turns it off. On the long timeouts:
+    /// the KVM checks the file before it answers.
+    func installFirmware(keepingSettings: Bool = true) async throws -> GLKVMFirmwareInstall {
+        try await request(
+            method: "POST",
+            path: "api/upgrade/start",
+            query: [URLQueryItem(name: "save_config", value: keepingSettings ? "true" : "false")],
+            responseType: GLKVMResponse<GLKVMFirmwareInstall>.self,
+            on: printURLSession.session
+        ).result
+    }
+
+    /// Whether kvmd answers at all: `api/auth/check` accepting the token, or turning it down as a
+    /// restarted kvmd does. The KVM's upgrading page waits for the same answer.
+    func isAnswering() async -> Bool {
+        do {
+            try await authCheck()
+            return true
+        } catch ClientError.httpError(let status, _) {
+            return status == 401 || status == 403
+        } catch {
+            return false
+        }
+    }
+
+    /// The firmware the KVM runs and whether GL.iNet offers a newer release, or nil when the KVM
+    /// answers neither. Only the installed version when the KVM cannot reach GL.iNet's server.
+    func firmwareStatus() async -> FirmwareStatus? {
+        if let versions = try? await getFirmwareVersions() {
+            return FirmwareStatus(versions)
+        }
+        if let version = try? await getFirmwareVersion() {
+            return FirmwareStatus(installed: version.version)
+        }
+        return nil
     }
 
     func authCheck() async throws {

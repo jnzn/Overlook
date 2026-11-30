@@ -39,6 +39,16 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var config: GLKVMSystemConfig?
     @Published var keymaps: GLKVMHidKeymapsState?
     @Published var streamerState: GLKVMStreamerState?
+    @Published var isCheckingFirmware = false
+    /// Where a firmware update started from this panel has got to.
+    @Published var firmwareUpdate: FirmwareUpdatePhase = .idle
+    /// The update itself. Held here, not by the panel's view, so it carries on while the panel is
+    /// closed.
+    var firmwareUpdateTask: Task<Void, Never>?
+    /// The window's Reconnect button, set by the window: once the KVM is back from its restart,
+    /// the update reconnects the session the way that button does, signing in again with a saved
+    /// password or asking for one.
+    var reconnectSession: (() -> Void)?
 
     // In-flight indicators.
     @Published var isLoading = false
@@ -102,4 +112,26 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var streamerQualityText: String = ""
     @Published var streamerH264BitrateText: String = ""
     @Published var streamerH264GopText: String = ""
+}
+
+/// The steps of a firmware update: the KVM downloads the release from GL.iNet, checks and
+/// installs it, and restarts; then the session reconnects.
+enum FirmwareUpdatePhase: Equatable {
+    case idle
+    /// `fraction` is nil until the KVM reports the download's size.
+    case downloading(fraction: Double?)
+    case installing
+    /// The KVM is installing and restarting, since `startedAt`.
+    case restarting(startedAt: Date)
+    case reconnecting
+    case finished(String)
+    case failed(String)
+
+    /// Between the operator's Update and the end of the reconnect.
+    var isBusy: Bool {
+        switch self {
+        case .downloading, .installing, .restarting, .reconnecting: return true
+        case .idle, .finished, .failed: return false
+        }
+    }
 }

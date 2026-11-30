@@ -64,7 +64,7 @@ struct WebUISettingsPanel: View {
             case .keyboard:
                 return ["Keymap", "Shortcuts"]
             case .system:
-                return ["Color mode", "Language", "Timezone"]
+                return ["Color mode", "Firmware", "Language", "Timezone"]
             case .network:
                 return ["Modify", "Wi-Fi", "Ethernet"]
             case .advanced:
@@ -83,7 +83,7 @@ struct WebUISettingsPanel: View {
         case .keyboard:
             KeyboardSettingsSection(model: model, isExpanded: $model.isKeyboardExpanded, actions: actions)
         case .system:
-            SystemSettingsSection(isExpanded: $model.isSystemExpanded, actions: actions)
+            SystemSettingsSection(model: model, isExpanded: $model.isSystemExpanded, actions: actions)
         case .network:
             NetworkSettingsSection(isExpanded: $model.isNetworkExpanded)
         case .advanced:

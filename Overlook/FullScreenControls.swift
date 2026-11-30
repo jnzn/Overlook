@@ -112,8 +112,7 @@ struct FullScreenControls: View {
             ConnectionLogToolbarButton(action: onLog)
 
             Button(action: onSettings) {
-                Image(systemName: "gearshape")
-                    .consoleControlIcon()
+                KVMPanelGearIcon()
             }
             .disabled(!isConnected)
             .help("Settings")

@@ -16,6 +16,8 @@ struct StatusMenuModel: Equatable {
         /// The connected device's name; nil while the session is not connected.
         var deviceName: String?
         var isRecording: Bool
+        /// The connected KVM's firmware has an update on offer.
+        var hasFirmwareUpdate = false
     }
 
     /// A connected session, as listed under "Connected".
@@ -26,10 +28,15 @@ struct StatusMenuModel: Equatable {
         let isActive: Bool
         /// Shown with a trailing recording marker.
         let isRecording: Bool
+        /// Shown with a trailing firmware update marker.
+        var hasFirmwareUpdate = false
 
         /// The item's plain title: the device, then the marker while it records.
         var title: String {
-            isRecording ? "\(deviceName)  \(StatusMenuModel.recordingMarker)" : deviceName
+            var title = deviceName
+            if isRecording { title += "  \(StatusMenuModel.recordingMarker)" }
+            if hasFirmwareUpdate { title += "  \(StatusMenuModel.firmwareUpdateMarker)" }
+            return title
         }
     }
 
@@ -37,6 +44,7 @@ struct StatusMenuModel: Equatable {
     static let connectedHeader = "Connected"
     static let noneConnectedTitle = "No devices connected"
     static let recordingMarker = "● rec"
+    static let firmwareUpdateMarker = "● update available"
     static let screenshotTitle = "Save Screenshot"
 
     /// Connected sessions, in the order their windows opened.
@@ -48,7 +56,13 @@ struct StatusMenuModel: Equatable {
     init(sessions: [SessionState], activeID: ObjectIdentifier?) {
         connected = sessions.compactMap { state in
             guard let name = state.deviceName else { return nil }
-            return ConnectedItem(id: state.id, deviceName: name, isActive: state.id == activeID, isRecording: state.isRecording)
+            return ConnectedItem(
+                id: state.id,
+                deviceName: name,
+                isActive: state.id == activeID,
+                isRecording: state.isRecording,
+                hasFirmwareUpdate: state.hasFirmwareUpdate
+            )
         }
         let active = sessions.first { $0.id == activeID }
         activeDeviceName = active?.deviceName
@@ -56,6 +70,8 @@ struct StatusMenuModel: Equatable {
     }
 
     var isAnyConnected: Bool { !connected.isEmpty }
+    /// Whether any connected KVM has a firmware update on offer: the menu-bar icon's orange dot.
+    var hasAnyFirmwareUpdate: Bool { connected.contains { $0.hasFirmwareUpdate } }
 
     // MARK: Actions on the active session
 
@@ -115,10 +131,18 @@ final class StatusMenuState: ObservableObject {
             let id = ObjectIdentifier(session)
             guard sessionCancellables[id] == nil else { continue }
             sessionCancellables[id] = session.connection.$connectedDevice
-                .combineLatest(session.captureManager.$isRecording)
-                .sink { [weak self] device, isRecording in
+                .combineLatest(
+                    session.captureManager.$isRecording,
+                    session.connection.$firmware.map { $0?.isUpdateAvailable == true }.removeDuplicates()
+                )
+                .sink { [weak self] device, isRecording, hasFirmwareUpdate in
                     guard let self else { return }
-                    self.states[id] = StatusMenuModel.SessionState(id: id, deviceName: device?.displayName, isRecording: isRecording)
+                    self.states[id] = StatusMenuModel.SessionState(
+                        id: id,
+                        deviceName: device?.displayName,
+                        isRecording: isRecording,
+                        hasFirmwareUpdate: hasFirmwareUpdate
+                    )
                     self.rebuild()
                 }
         }

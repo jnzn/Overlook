@@ -110,6 +110,7 @@
 		01000115 /* SystemConfigWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000115 /* SystemConfigWriteTests.swift */; };
 		01000116 /* RemotePasteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000116 /* RemotePasteTests.swift */; };
 		01000117 /* MouseJigglerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000117 /* MouseJigglerTests.swift */; };
+		01000170 /* FirmwareUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000170 /* FirmwareUpdateTests.swift */; };
 		01000118 /* JanusTransactionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000118 /* JanusTransactionTests.swift */; };
 		01000119 /* StreamStatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000119 /* StreamStatsTests.swift */; };
 		0100011A /* HIDSocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200011A /* HIDSocketTests.swift */; };
@@ -268,6 +269,7 @@
 		02000115 /* SystemConfigWriteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemConfigWriteTests.swift; sourceTree = "<group>"; };
 		02000116 /* RemotePasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePasteTests.swift; sourceTree = "<group>"; };
 		02000117 /* MouseJigglerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseJigglerTests.swift; sourceTree = "<group>"; };
+		02000170 /* FirmwareUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirmwareUpdateTests.swift; sourceTree = "<group>"; };
 		02000118 /* JanusTransactionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JanusTransactionTests.swift; sourceTree = "<group>"; };
 		02000119 /* StreamStatsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamStatsTests.swift; sourceTree = "<group>"; };
 		0200011A /* HIDSocketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HIDSocketTests.swift; sourceTree = "<group>"; };
@@ -440,6 +442,7 @@
 				02000115 /* SystemConfigWriteTests.swift */,
 				02000116 /* RemotePasteTests.swift */,
 				02000117 /* MouseJigglerTests.swift */,
+				02000170 /* FirmwareUpdateTests.swift */,
 				02000118 /* JanusTransactionTests.swift */,
 				02000119 /* StreamStatsTests.swift */,
 				0200011A /* HIDSocketTests.swift */,
@@ -711,6 +714,7 @@
 				01000115 /* SystemConfigWriteTests.swift in Sources */,
 				01000116 /* RemotePasteTests.swift in Sources */,
 				01000117 /* MouseJigglerTests.swift in Sources */,
+				01000170 /* FirmwareUpdateTests.swift in Sources */,
 				01000118 /* JanusTransactionTests.swift in Sources */,
 				01000119 /* StreamStatsTests.swift in Sources */,
 				0100011A /* HIDSocketTests.swift in Sources */,

@@ -52,6 +52,7 @@ extension WebUISettingsActions {
                 model.config = nil
                 model.keymaps = nil
                 model.streamerState = nil
+                connection.firmware = nil
                 model.currentEdid = ""
                 model.selectedEdidOption = EDIDCatalog.customOptionID
                 model.customEdidDraft = ""
@@ -64,6 +65,8 @@ extension WebUISettingsActions {
         }
         // Read on its own, so the jiggler toggle shows the device's state even if the rest fails.
         async let jigglerRequest = try? client.getMouseJiggler()
+        // On its own too: the KVM asks GL.iNet's server, which can be slow or out of reach.
+        async let firmwareRequest: Void = checkFirmware(client: client)
         do {
             async let keymapsRequest = client.getHidKeymaps()
             async let streamer = client.getStreamerState()
@@ -96,6 +99,207 @@ extension WebUISettingsActions {
         }
         if let jiggler = await jigglerRequest {
             inputManager.applyDeviceJigglerState(jiggler)
+        }
+        await firmwareRequest
+    }
+
+    // MARK: - Firmware
+
+    /// Reads the KVM's firmware version and whether GL.iNet offers a newer one.
+    func checkFirmware() async {
+        guard let client = connection.glkvmClient else { return }
+        await checkFirmware(client: client)
+    }
+
+    private func checkFirmware(client: GLKVMClient) async {
+        // Check Again clears what the last update said; an update under way keeps its row.
+        if !model.firmwareUpdate.isBusy {
+            model.firmwareUpdate = .idle
+        }
+        await MainActor.run { model.isCheckingFirmware = true }
+        let status = await client.firmwareStatus()
+        await MainActor.run {
+            connection.firmware = status
+            model.isCheckingFirmware = false
+        }
+    }
+
+    // MARK: - Firmware update
+
+    /// How long the KVM's own upgrading page allows for the install and restart.
+    nonisolated static let firmwareRestartTime: TimeInterval = 180
+    /// How long after the install starts the update stops waiting for the KVM to answer again.
+    nonisolated static let firmwareComeBackLimit: TimeInterval = 600
+    /// How long the update waits for the session to sign in again before leaving it to the operator.
+    nonisolated static let firmwareSignInLimit: TimeInterval = 90
+    /// Download progress replies that may fail in a row before the update gives up.
+    nonisolated static let firmwareProgressFailureLimit = 30
+
+    /// The operator's Update: downloads the newest release on the KVM, installs it keeping the
+    /// KVM's settings, waits for the KVM to restart and reconnects the session. Runs in the model,
+    /// so closing the panel does not stop it.
+    func updateFirmware() {
+        guard !model.firmwareUpdate.isBusy,
+              let client = connection.glkvmClient,
+              let firmware = connection.firmware, firmware.isUpdateAvailable,
+              let target = firmware.latest else { return }
+        let actions = self
+        model.firmwareUpdate = .downloading(fraction: nil)
+        model.firmwareUpdateTask = Task { @MainActor in
+            await actions.runFirmwareUpdate(client: client, target: target, installedBefore: firmware.installed)
+            actions.model.firmwareUpdateTask = nil
+        }
+    }
+
+    /// Stops the download; offered only while downloading, as the install cannot be stopped.
+    func cancelFirmwareDownload() {
+        guard case .downloading = model.firmwareUpdate else { return }
+        model.firmwareUpdateTask?.cancel()
+    }
+
+    private func runFirmwareUpdate(client: GLKVMClient, target: String, installedBefore: String?) async {
+        let log = webRTCManager.log
+        log.notice(.device, "Firmware update to \(target) requested (installed: \(installedBefore ?? "unknown"))")
+
+        // 1. The KVM downloads the release from GL.iNet.
+        model.firmwareUpdate = .downloading(fraction: nil)
+        do {
+            try await downloadFirmware(client: client)
+        } catch {
+            try? await client.cancelFirmwareDownload()
+            if Task.isCancelled {
+                log.notice(.device, "Firmware download cancelled")
+                model.firmwareUpdate = .idle
+            } else {
+                failFirmwareUpdate("The KVM could not download the update: \(Self.describe(error))", log: log)
+            }
+            return
+        }
+        guard !Task.isCancelled else {
+            try? await client.cancelFirmwareDownload()
+            model.firmwareUpdate = .idle
+            return
+        }
+
+        // 2. The KVM checks the file and starts installing it.
+        model.firmwareUpdate = .installing
+        log.notice(.device, "Firmware downloaded; asking the KVM to install it, keeping its settings")
+        do {
+            let reply = try await client.installFirmware(keepingSettings: true)
+            if reply.isSignatureRejected {
+                try? await client.cancelFirmwareDownload()
+                failFirmwareUpdate("The KVM refused the download: its signature is not valid. Nothing was installed.", log: log)
+                return
+            }
+            guard reply.hasStarted else {
+                failFirmwareUpdate("The KVM could not verify the download, so it did not install it.", log: log)
+                return
+            }
+        } catch GLKVMClient.ClientError.httpError(let status, let body) {
+            failFirmwareUpdate("The KVM did not start the update (HTTP \(status)\(body.map { ": \($0)" } ?? "")).", log: log)
+            return
+        } catch {
+            // No reply at all: the KVM may have started restarting before it answered. Waiting
+            // for it, then reading its version, tells whether it did.
+            log.warning(.device, "No reply to the install request (\(Self.describe(error))); waiting for the KVM in case it started")
+        }
+
+        // 3. The KVM installs and restarts. It is back once it has stopped answering and
+        // answers again, or answers after the time its own upgrading page allows.
+        let startedAt = Date()
+        model.firmwareUpdate = .restarting(startedAt: startedAt)
+        log.notice(.device, "Firmware install started; waiting for the KVM to restart")
+        var wentAway = false
+        while true {
+            let elapsed = Date().timeIntervalSince(startedAt)
+            if elapsed > Self.firmwareComeBackLimit {
+                failFirmwareUpdate(
+                    "The KVM has not answered for \(Int(Self.firmwareComeBackLimit / 60)) minutes since the update started. Check it, then use Reconnect.",
+                    log: log
+                )
+                return
+            }
+            if await client.isAnswering() {
+                if wentAway || elapsed >= Self.firmwareRestartTime { break }
+            } else if !wentAway {
+                wentAway = true
+                log.notice(.device, "The KVM stopped answering after \(Int(elapsed)) s; it is restarting")
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        log.notice(.device, "The KVM answers again after \(Int(Date().timeIntervalSince(startedAt))) s; reconnecting")
+
+        // 4. A restarted kvmd has forgotten the session's token: the window's Reconnect signs in
+        // again. Its version is read through whichever client the session then holds.
+        model.firmwareUpdate = .reconnecting
+        model.reconnectSession?()
+        let deadline = Date().addingTimeInterval(Self.firmwareSignInLimit)
+        while Date() < deadline {
+            try? await Task.sleep(for: .seconds(3))
+            guard let current = connection.glkvmClient, let status = await current.firmwareStatus(),
+                  status.installed != nil else { continue }
+            connection.firmware = status
+            finishFirmwareUpdate(installed: status.installed, target: target, installedBefore: installedBefore, log: log)
+            return
+        }
+        model.firmwareUpdate = .finished("The KVM is back. Once the session has signed in again, Check Again shows its version.")
+        log.notice(.device, "Firmware update: the KVM is back, but the session has not signed in again yet")
+    }
+
+    /// Starts the download and follows it to the end, as the web interface does: once a second,
+    /// and again two seconds after a reply that failed.
+    private func downloadFirmware(client: GLKVMClient) async throws {
+        let started = try await client.startFirmwareDownload()
+        var total = started.size
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .seconds(1))
+            let progress: GLKVMFirmwareDownload
+            do {
+                progress = try await client.firmwareDownloadProgress()
+                failures = 0
+            } catch {
+                try Task.checkCancellation()
+                failures += 1
+                if failures >= Self.firmwareProgressFailureLimit { throw error }
+                try await Task.sleep(for: .seconds(2))
+                continue
+            }
+            if let reported = progress.totalSize, reported > 0 { total = reported }
+            guard let total, total > 0, let size = progress.size else { continue }
+            model.firmwareUpdate = .downloading(fraction: min(Double(size) / Double(total), 1))
+            if size >= total { return }
+        }
+    }
+
+    private func finishFirmwareUpdate(installed: String?, target: String, installedBefore: String?, log: SessionLog) {
+        let installedVersion = installed.flatMap(FirmwareVersion.init)
+        if let installed, installed == target || (installedVersion != nil && installedVersion == FirmwareVersion(target)) {
+            model.firmwareUpdate = .finished("Updated to \(installed).")
+            log.notice(.device, "Firmware updated to \(installed)")
+        } else if let installed, installed == installedBefore {
+            failFirmwareUpdate("The KVM restarted, but it still runs \(installed): the update did not install.", log: log)
+        } else {
+            let now = installed ?? "an unknown version"
+            model.firmwareUpdate = .finished("The KVM now runs \(now).")
+            log.notice(.device, "Firmware update finished; the KVM runs \(now) (expected \(target))")
+        }
+    }
+
+    private func failFirmwareUpdate(_ message: String, log: SessionLog) {
+        model.firmwareUpdate = .failed(message)
+        log.error(.device, "Firmware update: \(message)")
+    }
+
+    private static func describe(_ error: Error) -> String {
+        switch error {
+        case GLKVMClient.ClientError.httpError(let status, let body):
+            return "HTTP \(status)" + (body.map { ", \($0)" } ?? "")
+        case let urlError as URLError:
+            return urlError.localizedDescription
+        default:
+            return String(describing: error)
         }
     }
 

@@ -29,7 +29,7 @@ struct SettingsWindowTests {
         ] {
             #expect(!rows.contains(moved), "\(moved) is still in the panel")
         }
-        #expect(WebUISettingsPanel.PanelSection.system.rows == ["Color mode", "Language", "Timezone"])
+        #expect(WebUISettingsPanel.PanelSection.system.rows == ["Color mode", "Firmware", "Language", "Timezone"])
         #expect(WebUISettingsPanel.PanelSection.network.rows == ["Modify", "Wi-Fi", "Ethernet"])
     }
 

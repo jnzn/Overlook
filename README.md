@@ -433,6 +433,15 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 
 - The keymap Overlook's paste types with.
 
+#### System
+
+<img src="docs/images/kvm-firmware.png" alt="The KVM panel's System section showing Update available: V1.10.3 release1 with an Update button, and an orange dot on the gear button" width="400">
+
+- **Color mode**: the KVM's web UI theme.
+- **Firmware**: the version the KVM runs. Overlook asks the KVM on connect, and every 12 hours while connected, whether GL.iNet offers a newer release. When it does, an orange dot appears on the gear button and on Overlook's menu-bar icon, and the panel shows **Update available** with the release notes.
+  - **Update…** downloads the release on the KVM, with progress and Cancel, then installs it, keeping the KVM's settings. The KVM restarts, which takes a few minutes, and the window reconnects when it is back.
+  - A download whose signature the KVM rejects is not installed. Don't unplug the KVM while it updates.
+
 #### Advanced
 
 - Reset KVM.

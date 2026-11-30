@@ -113,6 +113,27 @@ struct StatusMenuTests {
         #expect(menu.model.canDisconnect == false)
     }
 
+    @Test func aKVMWithAFirmwareUpdateIsMarkedAndDotsTheIcon() async {
+        let a = openWindow()
+        let b = openWindow()
+        _ = await a.connect(to: Fixtures.device(nickname: "Rack 1", host: "192.0.2.11"))
+        _ = await b.connect(to: Fixtures.device(nickname: "Rack 2", host: "192.0.2.12"))
+        #expect(menu.model.hasAnyFirmwareUpdate == false)
+
+        b.connection.firmware = FirmwareStatus(GLKVMFirmwareVersions(
+            localVersion: "V1.10.1 release2", localModel: "RM10", serverVersion: "V1.10.3 release1", releaseNote: nil
+        ))
+        #expect(menu.model.connected.map(\.title) == ["Rack 1", "Rack 2  ● update available"])
+        #expect(menu.model.hasAnyFirmwareUpdate)
+
+        // Up to date: the marker and the dot go.
+        b.connection.firmware = FirmwareStatus(GLKVMFirmwareVersions(
+            localVersion: "V1.10.3 release1", localModel: "RM10", serverVersion: "V1.10.3 release1", releaseNote: nil
+        ))
+        #expect(menu.model.connected.map(\.title) == ["Rack 1", "Rack 2"])
+        #expect(menu.model.hasAnyFirmwareUpdate == false)
+    }
+
     @Test func aRecordingSessionIsMarkedUntilItStops() async throws {
         let folder = try makeRecordingsFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

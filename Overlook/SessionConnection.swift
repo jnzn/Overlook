@@ -12,6 +12,10 @@ import Combine
 final class SessionConnection: ObservableObject {
     @Published var connectedDevice: KVMDevice?
     @Published var glkvmClient: GLKVMClient?
+    /// The connected KVM's firmware and whether GL.iNet offers a newer release; nil until read
+    /// (`WebUISettingsActions.checkFirmware`). The KVM panel shows it, and the gear button and the
+    /// menu-bar icon carry an orange dot while an update is offered.
+    @Published var firmware: FirmwareStatus?
 
     private let catalog: KVMDeviceManager
     /// The session's log, handed to the HTTP client so a certificate pinned while signing in is

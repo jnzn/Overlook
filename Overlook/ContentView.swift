@@ -404,6 +404,8 @@ struct ContentView: View {
         .onAppear {
             applyAppAppearance()
             inputManager.setGLKVMClient(connection.glkvmClient)
+            // A firmware update reconnects through the Reconnect button's path once the KVM is back.
+            settingsPanelModel.reconnectSession = { reconnect() }
 
             updateInputCaptureForUIOverlays()
 
@@ -454,6 +456,16 @@ struct ContentView: View {
         }
         .onChange(of: fitThisMac.areas) { _, _ in
             checkRefitOffer()
+        }
+        // The KVM's firmware is checked on connect, and every 12 hours while the session stays
+        // open, so the gear button and the menu-bar icon show an update without the panel open.
+        .task(id: connection.connectedDevice?.id) {
+            connection.firmware = nil
+            guard connection.connectedDevice != nil else { return }
+            while !Task.isCancelled {
+                await settingsActions.checkFirmware()
+                try? await Task.sleep(for: .seconds(Self.firmwareCheckInterval))
+            }
         }
         // No drawing while the window cannot be seen; see `WebRTCManager.setVideoVisible`.
         .onChange(of: windowState.isVisible, initial: true) { _, visible in
@@ -671,11 +683,10 @@ struct ContentView: View {
                 ConnectionLogToolbarButton(action: { togglePanel(.log) })
 
                 Button(action: { togglePanel(.settings) }) {
-                    Image(systemName: "gearshape")
-                        .consoleControlIcon()
+                    KVMPanelGearIcon()
                 }
                 .disabled(!isConnected)
-                .help("Settings")
+                .help(connection.firmware?.isUpdateAvailable == true ? "Settings: a firmware update is available" : "Settings")
             }
         }
     }
@@ -792,6 +803,9 @@ struct ContentView: View {
         }
     }
     
+    /// How often a connected KVM is asked again whether GL.iNet offers newer firmware.
+    static let firmwareCheckInterval: TimeInterval = 12 * 60 * 60
+
     /// The settings panel's behaviour, for the refit offer, which applies its EDID the way the
     /// panel's EDID menu does.
     private var settingsActions: WebUISettingsActions {
