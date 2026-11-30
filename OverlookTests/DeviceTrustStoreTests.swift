@@ -115,6 +115,28 @@ struct DeviceTrustStoreTests {
         #expect(store.pinnedFingerprint(host: host, port: 443) == TestCertificates.kvmFingerprint)
     }
 
+    @Test func anAdoptedPinMakesAnotherCertificateAMismatchOnFirstUse() throws {
+        // A device's new address, given the device's pin: whatever answers there first is not
+        // simply trusted.
+        let store = makeStore()
+        #expect(store.adoptPin(TestCertificates.kvmFingerprint, host: host, port: 443))
+
+        let decision = store.evaluate(try TestCertificates.presented(TestCertificates.other), host: host, port: 443)
+
+        #expect(decision == .mismatch(expected: TestCertificates.kvmFingerprint, actual: TestCertificates.otherFingerprint))
+        #expect(store.evaluate(try TestCertificates.presented(TestCertificates.kvm), host: host, port: 443) == .pinnedMatch)
+        #expect(storedPins?["\(host):443"] == TestCertificates.kvmFingerprint)
+    }
+
+    @Test func adoptingDoesNotReplaceAnAddresssOwnPin() throws {
+        let store = makeStore()
+        _ = store.evaluate(try TestCertificates.presented(TestCertificates.kvm), host: host, port: 443)
+
+        #expect(store.adoptPin(TestCertificates.otherFingerprint, host: host, port: 443) == false)
+
+        #expect(store.pinnedFingerprint(host: host, port: 443) == TestCertificates.kvmFingerprint)
+    }
+
     @Test func aDifferentCertificateIsRejectedAndKeptAsAMismatch() throws {
         let store = makeStore()
         _ = store.evaluate(try TestCertificates.presented(TestCertificates.kvm), host: host, port: 443)

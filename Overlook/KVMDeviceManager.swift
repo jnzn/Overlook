@@ -887,8 +887,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     /// The Edit sheet's Save: the nickname (nil shows the address) and the address list, in
     /// order. A device that is not saved yet is saved by this. An address new to the device gets
-    /// the device's token under its own host:port, unless that already has one. Nothing stored
-    /// for a removed address is deleted.
+    /// the device's certificate pin and token under its own host:port, unless it already has its
+    /// own. Nothing stored for a removed address is deleted.
     @discardableResult
     func saveEdits(of device: KVMDevice, nickname: String?, addresses: [DeviceAddress]) -> KVMDevice? {
         var unique: [DeviceAddress] = []
@@ -927,7 +927,9 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let token = device.authToken.isEmpty
             ? resolveToken(for: [device.address] + previousAddresses)
             : device.authToken
-        copyToken(token, to: unique.filter { !previousAddresses.contains($0) })
+        let added = unique.filter { !previousAddresses.contains($0) }
+        carryPin(from: [device.address] + previousAddresses, to: added)
+        copyToken(token, to: added)
 
         let entry = makeDevice(from: record, token: token)
         let replaced = device.id == entry.id ? [] : [device.id]
@@ -946,6 +948,20 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
         return ""
+    }
+
+    /// Gives each of `addresses` that has no pin of its own the certificate pin of the first of
+    /// `sources` that has one. The device's token is copied to a new address and its saved
+    /// password is tried there; without this, the first connection to that address would accept
+    /// whatever certificate it was shown and send them both to it. With it, a certificate other
+    /// than the device's is a mismatch, and nothing is sent.
+    private func carryPin(from sources: [DeviceAddress], to addresses: [DeviceAddress]) {
+        guard let pin = sources.lazy.compactMap({ self.trustStore.pinnedFingerprint(host: $0.host, port: $0.port) }).first else {
+            return
+        }
+        for address in addresses where trustStore.adoptPin(pin, host: address.host, port: address.port) {
+            clog.info(.device, "\(DeviceTrustStore.key(host: address.host, port: address.port)) is held to the device's pinned certificate \(DeviceTrustStore.display(pin))")
+        }
     }
 
     /// Gives each of `addresses` that has no token of its own a copy of `token`.

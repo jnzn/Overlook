@@ -71,6 +71,21 @@ final class DeviceTrustStore {
         }
     }
 
+    /// Pins `fingerprint` for `host:port` unless that address already has a pin of its own; true
+    /// when it was pinned. This is how a device's new address is held to the certificate the
+    /// device has already shown: a different certificate there is then a mismatch, not a first use.
+    @discardableResult
+    func adoptPin(_ fingerprint: String, host: String, port: Int) -> Bool {
+        let key = Self.key(host: host, port: port)
+        return lock.withLock {
+            guard pins[key] == nil else { return false }
+            pins[key] = fingerprint
+            mismatches.removeValue(forKey: key)
+            persistLocked()
+            return true
+        }
+    }
+
     /// `log` is the session's whose connection presented the certificate, so the pin is logged
     /// against its device; nil logs it as the app's.
     func evaluate(_ trust: SecTrust, host: String, port: Int, log: SessionLog? = nil) -> Decision {

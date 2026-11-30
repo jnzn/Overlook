@@ -171,6 +171,47 @@ struct DeviceEditTests {
         #expect(heard.map(\.replacedIDs) == [[manual.id]])
     }
 
+    // MARK: - Certificate pins for new addresses
+
+    static let pin = String(repeating: "ab", count: 32)
+
+    @Test func aNewAddressIsHeldToTheDevicesPinnedCertificate() throws {
+        // The token and saved password go to a new address; whatever answered there first was
+        // pinned and sent them.
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = Fixtures.catalog(scratch, credentials: credentials, trust: trust)
+        trust.adoptPin(Self.pin, host: Self.lan.host, port: Self.lan.port)
+        let saved = try #require(catalog.saveEdits(of: Fixtures.device(host: Self.lan.host), nickname: nil, addresses: [Self.lan]))
+
+        _ = try #require(catalog.saveEdits(of: saved, nickname: nil, addresses: [Self.lan, Self.tailnet]))
+
+        #expect(trust.pinnedFingerprint(host: Self.tailnet.host, port: Self.tailnet.port) == Self.pin)
+    }
+
+    @Test func aNewAddressWithAPinOfItsOwnKeepsIt() throws {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = Fixtures.catalog(scratch, credentials: credentials, trust: trust)
+        let own = String(repeating: "cd", count: 32)
+        trust.adoptPin(Self.pin, host: Self.lan.host, port: Self.lan.port)
+        trust.adoptPin(own, host: Self.tailnet.host, port: Self.tailnet.port)
+        let saved = try #require(catalog.saveEdits(of: Fixtures.device(host: Self.lan.host), nickname: nil, addresses: [Self.lan]))
+
+        _ = try #require(catalog.saveEdits(of: saved, nickname: nil, addresses: [Self.lan, Self.tailnet]))
+
+        #expect(trust.pinnedFingerprint(host: Self.tailnet.host, port: Self.tailnet.port) == own)
+    }
+
+    @Test func aDeviceWithNoPinGivesItsNewAddressNone() throws {
+        // A certificate the system trusts is never pinned; the new address is checked the same way.
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = Fixtures.catalog(scratch, credentials: credentials, trust: trust)
+        let saved = try #require(catalog.saveEdits(of: Fixtures.device(host: Self.lan.host), nickname: nil, addresses: [Self.lan]))
+
+        _ = try #require(catalog.saveEdits(of: saved, nickname: nil, addresses: [Self.lan, Self.tailnet]))
+
+        #expect(trust.pinnedFingerprint(host: Self.tailnet.host, port: Self.tailnet.port) == nil)
+    }
+
     @Test func savingAScannedDeviceSavesIt() throws {
         let catalog = makeCatalog()
         let scanned = Fixtures.device(id: "scanned-192.168.0.131-443", nickname: nil, host: Self.lan.host)
