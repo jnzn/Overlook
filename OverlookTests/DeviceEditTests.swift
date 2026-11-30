@@ -244,6 +244,37 @@ struct DeviceEditTests {
         #expect(trimmed.address == Self.tailnet)
     }
 
+    // MARK: - Removed addresses
+
+    @Test func aRemovedAddressLosesItsTokenAndPasswordButKeepsItsPin() throws {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = Fixtures.catalog(scratch, credentials: credentials, trust: trust)
+        let saved = try #require(catalog.saveEdits(of: Fixtures.device(host: Self.lan.host), nickname: nil, addresses: [Self.lan, Self.tailnet]))
+        credentials.setToken("t", host: Self.tailnet.host, port: Self.tailnet.port)
+        credentials.setPassword("p", host: Self.tailnet.host, port: Self.tailnet.port)
+        credentials.setToken("t", host: Self.lan.host, port: Self.lan.port)
+        trust.adoptPin(Self.pin, host: Self.tailnet.host, port: Self.tailnet.port)
+
+        _ = try #require(catalog.saveEdits(of: saved, nickname: nil, addresses: [Self.lan]))
+
+        #expect(credentials.token(host: Self.tailnet.host, port: Self.tailnet.port) == nil)
+        #expect(credentials.password(host: Self.tailnet.host, port: Self.tailnet.port) == nil)
+        #expect(credentials.token(host: Self.lan.host, port: Self.lan.port) == "t")
+        // Another KVM answering there later is a changed certificate, not a trusted one.
+        #expect(trust.pinnedFingerprint(host: Self.tailnet.host, port: Self.tailnet.port) == Self.pin)
+    }
+
+    @Test func aRemovedAddressAnotherDeviceHasKeepsItsCredentials() throws {
+        let catalog = makeCatalog()
+        let first = try #require(catalog.saveEdits(of: Fixtures.device(host: Self.lan.host), nickname: "One", addresses: [Self.lan, Self.tailnet]))
+        _ = try #require(catalog.saveEdits(of: Fixtures.device(id: "manual-other", host: "kvm2.example"), nickname: "Two", addresses: [DeviceAddress(host: "kvm2.example", port: 443), Self.tailnet]))
+        credentials.setToken("t", host: Self.tailnet.host, port: Self.tailnet.port)
+
+        _ = try #require(catalog.saveEdits(of: first, nickname: "One", addresses: [Self.lan]))
+
+        #expect(credentials.token(host: Self.tailnet.host, port: Self.tailnet.port) == "t")
+    }
+
     @Test func editingWhileConnectedLeavesTheConnectionAlone() async throws {
         let catalog = makeCatalog()
         let link = RecordingSessionLink(catalog: catalog)

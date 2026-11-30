@@ -888,7 +888,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     /// The Edit sheet's Save: the nickname (nil shows the address) and the address list, in
     /// order. A device that is not saved yet is saved by this. An address new to the device gets
     /// the device's certificate pin and token under its own host:port, unless it already has its
-    /// own. Nothing stored for a removed address is deleted.
+    /// own. A removed address loses its token and saved password, unless another saved device
+    /// still has it (`forgetCredentials`).
     @discardableResult
     func saveEdits(of device: KVMDevice, nickname: String?, addresses: [DeviceAddress]) -> KVMDevice? {
         var unique: [DeviceAddress] = []
@@ -930,6 +931,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let added = unique.filter { !previousAddresses.contains($0) }
         carryPin(from: [device.address] + previousAddresses, to: added)
         copyToken(token, to: added)
+        forgetCredentials(of: previousAddresses.filter { !unique.contains($0) }, keepingThoseIn: current)
 
         let entry = makeDevice(from: record, token: token)
         let replaced = device.id == entry.id ? [] : [device.id]
@@ -948,6 +950,18 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
         return ""
+    }
+
+    /// Deletes the token and saved password stored under each of `addresses` that no device in
+    /// `devices` still has. They used to stay: if another KVM later answered at that address and
+    /// its changed certificate was accepted, this device's token and password went to it. The
+    /// certificate pin is kept, so that KVM's certificate is reported as a change rather than
+    /// trusted. A session connected through a removed address keeps the token it holds.
+    private func forgetCredentials(of addresses: [DeviceAddress], keepingThoseIn devices: [StoredDevice]) {
+        for address in addresses where !devices.contains(where: { $0.addresses.contains(address) }) {
+            credentials.deleteToken(host: address.host, port: address.port)
+            credentials.deletePassword(host: address.host, port: address.port)
+        }
     }
 
     /// Gives each of `addresses` that has no pin of its own the certificate pin of the first of
