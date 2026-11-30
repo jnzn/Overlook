@@ -210,7 +210,13 @@ extension WebUISettingsActions {
         model.firmwareUpdate = .restarting(startedAt: startedAt)
         log.notice(.device, "Firmware install started; waiting for the KVM to restart")
         var wentAway = false
+        // Set when the session has signed in again meanwhile, through Search for KVM or Reconnect.
+        var reconnectedMeanwhile = false
         while true {
+            if let current = connection.glkvmClient, current !== client {
+                reconnectedMeanwhile = true
+                break
+            }
             let elapsed = Date().timeIntervalSince(startedAt)
             if elapsed > Self.firmwareComeBackLimit {
                 failFirmwareUpdate(
@@ -227,12 +233,18 @@ extension WebUISettingsActions {
             }
             try? await Task.sleep(for: .seconds(2))
         }
-        log.notice(.device, "The KVM answers again after \(Int(Date().timeIntervalSince(startedAt))) s; reconnecting")
+        if reconnectedMeanwhile {
+            log.notice(.device, "The session signed in again after \(Int(Date().timeIntervalSince(startedAt))) s; reading the KVM's version")
+        } else {
+            log.notice(.device, "The KVM answers again after \(Int(Date().timeIntervalSince(startedAt))) s; reconnecting")
+        }
 
         // 4. A restarted kvmd has forgotten the session's token: the window's Reconnect signs in
         // again. Its version is read through whichever client the session then holds.
         model.firmwareUpdate = .reconnecting
-        model.reconnectSession?()
+        if !reconnectedMeanwhile {
+            model.reconnectSession?()
+        }
         let deadline = Date().addingTimeInterval(Self.firmwareSignInLimit)
         while Date() < deadline {
             try? await Task.sleep(for: .seconds(3))

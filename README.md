@@ -442,7 +442,7 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 
 - **Color mode**: the KVM's web UI theme.
 - **Firmware**: the version the KVM runs. Overlook asks the KVM on connect, and every 12 hours while connected, whether GL.iNet offers a newer release. When it does, an orange dot appears on the gear button and on Overlook's menu-bar icon, and the panel shows **Update available** with the release notes.
-  - **Update…** downloads the release on the KVM, with progress and Cancel, then installs it, keeping the KVM's settings. The KVM restarts, which takes a few minutes, and the window reconnects when it is back.
+  - **Update…** downloads the release on the KVM, with progress and Cancel, then installs it, keeping the KVM's settings. The KVM restarts, which takes a few minutes, and the window reconnects when it is back. If it hasn't answered after 3 minutes, **Search for KVM** looks for it at another address (see [The KVM has a new address](#the-kvm-has-a-new-address)).
   - A download whose signature the KVM rejects is not installed. Don't unplug the KVM while it updates.
 
 #### Advanced
@@ -452,6 +452,16 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 ---
 
 ## Troubleshooting
+
+### The KVM has a new address
+
+A KVM can come back from a restart or a firmware update with a new address from your router. When the video has been lost for 30 seconds, the video's notice offers **Search for KVM…** next to **Reconnect**. It opens a panel of places to look, each a checkbox (remembered for next time), and a **Search** button:
+
+- **Its other saved addresses**, such as its Tailscale name, which a new LAN lease doesn't change. These are checked first.
+- **This Mac's networks**: Bonjour and the Ethernet and Wi-Fi networks, as Scan sweeps them.
+- **Around its last address**: the 254 addresses around the one it was last reached at, when that's a LAN address outside this Mac's networks. The sweep goes over whatever route reached it before, such as a Tailscale subnet route or a VPN, since routers usually hand out the new lease from the same range.
+
+Overlook looks for a KVM presenting the certificate it remembers for this one, and sends the others nothing but the start of a TLS connection. If it finds it, the saved KVM takes that address (with its saved password and certificate) and the window connects there. The old address stays in the KVM's list until you remove it with **Edit**. If it isn't found, the notice lists what was searched. A KVM on a network this Mac has no route to can't be found this way; a DHCP reservation on your router keeps the address from changing.
 
 ### Scan doesn't find my KVM
 

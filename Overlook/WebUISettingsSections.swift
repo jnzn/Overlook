@@ -540,9 +540,13 @@ struct FirmwareRow: View {
             }
 
             if model.firmwareUpdate.isBusy {
-                FirmwareUpdateProgress(phase: model.firmwareUpdate, target: connection.firmware?.latest) {
-                    actions.cancelFirmwareDownload()
-                }
+                FirmwareUpdateProgress(
+                    phase: model.firmwareUpdate,
+                    target: connection.firmware?.latest,
+                    onCancel: { actions.cancelFirmwareDownload() },
+                    searchChoices: model.searchChoices,
+                    onSearch: model.searchForKVM
+                )
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     statusLabel
@@ -659,6 +663,9 @@ struct FirmwareUpdateProgress: View {
     let phase: FirmwareUpdatePhase
     let target: String?
     let onCancel: () -> Void
+    /// Search for KVM, offered once the KVM has been gone longer than its upgrading page allows.
+    var searchChoices: (() -> KVMDeviceManager.MovedDeviceSearchChoices?)? = nil
+    var onSearch: ((KVMDeviceManager.MovedDeviceSearchOptions) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -688,7 +695,15 @@ struct FirmwareUpdateProgress: View {
                         ProgressView(value: min(elapsed / allowed, 0.99))
                         caption(elapsed < allowed
                             ? "The KVM is installing the update and restarting: about \(Int(((allowed - elapsed) / 60).rounded(.up))) min left. Don't unplug it."
-                            : "Waiting for the KVM to come back…")
+                            : "Waiting for the KVM to come back… If it came back at another address, Search for KVM finds it.")
+                        if elapsed >= allowed, let onSearch {
+                            KVMSearchButton(
+                                choices: searchChoices ?? { nil },
+                                isSearching: false,
+                                onSearch: onSearch,
+                                controlSize: .small
+                            )
+                        }
                     }
                 }
             case .reconnecting:

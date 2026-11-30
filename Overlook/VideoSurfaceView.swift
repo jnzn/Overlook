@@ -22,6 +22,13 @@ struct VideoSurfaceView: View {
     @Binding var isShowingOCRResult: Bool
 
     let onReconnect: () -> Void
+    /// Since when the video has been lost while signed in; Search for KVM is offered once that is
+    /// `KVMSearchState.offerAfter` ago.
+    var streamLostSince: Date? = nil
+    var kvmSearch: KVMSearchState = .idle
+    /// What each search choice covers, for the panel; nil when the KVM can't be searched for.
+    var searchChoices: () -> KVMDeviceManager.MovedDeviceSearchChoices? = { nil }
+    var onSearch: (KVMDeviceManager.MovedDeviceSearchOptions) -> Void = { _ in }
 
     @State private var ocrDragStart: CGPoint?
     @State private var ocrDragCurrent: CGPoint?
@@ -281,9 +288,35 @@ struct VideoSurfaceView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(webRTCManager.isConnecting)
+
+                            if !isNoSignal, let lostSince = streamLostSince {
+                                TimelineView(.periodic(from: lostSince, by: 5)) { context in
+                                    if kvmSearch != .idle || context.date.timeIntervalSince(lostSince) >= KVMSearchState.offerAfter {
+                                        KVMSearchButton(
+                                            choices: searchChoices,
+                                            isSearching: kvmSearch == .searching,
+                                            onSearch: onSearch
+                                        )
+                                    }
+                                }
+                            }
                         }
                         .lineLimit(1)
                         .fixedSize()
+
+                        if let message = kvmSearch.message {
+                            HStack(spacing: 6) {
+                                if kvmSearch == .searching {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(message)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 360)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                     .padding(14)
                     .background(.ultraThinMaterial)
@@ -789,3 +822,106 @@ final class TrackingContainerView: NSView {
     }
 }
 #endif
+
+/// Search for KVM…: opens a panel of where to look, each a checkbox with what it covers, and a
+/// Search button. The choices are remembered for next time.
+struct KVMSearchButton: View {
+    typealias Choices = KVMDeviceManager.MovedDeviceSearchChoices
+    typealias Options = KVMDeviceManager.MovedDeviceSearchOptions
+
+    /// Nil when the KVM can't be searched for: the button then searches at once, and the window
+    /// says why it can't.
+    let choices: () -> Choices?
+    let isSearching: Bool
+    let onSearch: (Options) -> Void
+    var controlSize: ControlSize = .regular
+
+    @AppStorage("overlook.kvmSearch.otherAddresses") private var otherAddresses = true
+    @AppStorage("overlook.kvmSearch.macNetworks") private var macNetworks = true
+    @AppStorage("overlook.kvmSearch.aroundLastAddress") private var aroundLastAddress = true
+    @State private var shown: Choices?
+
+    var body: some View {
+        Button("Search for KVM…") {
+            if let choices = choices() {
+                shown = choices
+            } else {
+                onSearch(Options())
+            }
+        }
+        .controlSize(controlSize)
+        .disabled(isSearching)
+        .help("Look for this KVM at another address by its certificate: after a firmware update or a new DHCP lease")
+        .popover(isPresented: Binding(get: { shown != nil }, set: { if !$0 { shown = nil } }), arrowEdge: .bottom) {
+            if let shown {
+                panel(shown)
+            }
+        }
+    }
+
+    private func panel(_ choices: Choices) -> some View {
+        let hasOthers = !choices.otherAddresses.isEmpty
+        let hasAround = choices.aroundLastRange != nil
+        let options = Options(
+            otherAddresses: otherAddresses && hasOthers,
+            macNetworks: macNetworks,
+            aroundLastAddress: aroundLastAddress && hasAround
+        )
+        let canSearch = options.otherAddresses || options.macNetworks || options.aroundLastAddress
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Search for this KVM")
+                .font(.headline)
+            Text("Overlook looks for the certificate it remembers for this KVM, and sends the KVMs it checks nothing else.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            choice(
+                "Its other saved addresses",
+                detail: hasOthers ? choices.otherAddresses.map(\.labelWithTag).joined(separator: ", ") : "None saved",
+                isOn: $otherAddresses,
+                isEnabled: hasOthers
+            )
+            choice(
+                "This Mac's networks",
+                detail: choices.macRanges.isEmpty
+                    ? "Bonjour only: no Ethernet or Wi-Fi network"
+                    : choices.macRanges.joined(separator: ", ") + ", and Bonjour",
+                isOn: $macNetworks,
+                isEnabled: true
+            )
+            choice(
+                "Around its last address",
+                detail: choices.aroundLastRange.map { "\($0), over whatever route reaches it" } ?? (choices.aroundLastNote ?? ""),
+                isOn: $aroundLastAddress,
+                isEnabled: hasAround
+            )
+
+            HStack {
+                Spacer()
+                Button("Search") {
+                    shown = nil
+                    onSearch(options)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSearch)
+            }
+        }
+        .padding()
+        .frame(width: 330)
+    }
+
+    private func choice(_ title: String, detail: String, isOn: Binding<Bool>, isEnabled: Bool) -> some View {
+        Toggle(isOn: Binding(get: { isOn.wrappedValue && isEnabled }, set: { isOn.wrappedValue = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .disabled(!isEnabled)
+    }
+}

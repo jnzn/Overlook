@@ -1171,6 +1171,22 @@ final class FakeScanDiscovery: ScanDiscovery, @unchecked Sendable {
         return await source?() ?? []
     }
 
+    private var _fingerprints: [String: String] = [:]
+    private var _fingerprinted: [String] = []
+    /// The certificate `host:port` presents, as `certificateFingerprint` reports it.
+    func presents(_ fingerprint: String, at host: String, port: Int = 443) {
+        lock.withLock { _fingerprints["\(host):\(port)"] = fingerprint }
+    }
+    /// The hosts whose certificate was read, as `host:port`, in order.
+    var fingerprinted: [String] { lock.withLock { _fingerprinted } }
+
+    func certificateFingerprint(host: String, port: Int) async -> String? {
+        lock.withLock {
+            _fingerprinted.append("\(host):\(port)")
+            return _fingerprints["\(host):\(port)"]
+        }
+    }
+
     func interfaces() -> [IPv4Interface] { interfaceList }
     func bonjour(type: String) async -> [KVMDevice] { await run(type) }
     func sweep(hosts: [String]) async -> [KVMDevice] {
@@ -1336,5 +1352,159 @@ struct ScanCancelTests {
         catalog.cancelScan()
         #expect(catalog.isScanning == false)
         #expect(log.messages.isEmpty)
+    }
+}
+
+/// Search for KVM: finding a saved KVM at another address by its pinned certificate, and moving
+/// the saved device there.
+@MainActor
+@Suite("Search for a moved KVM")
+struct MovedDeviceSearchTests {
+    let scratch = ScratchDefaults()
+    let credentials = FakeCredentialStore()
+    let discovery = FakeScanDiscovery(interfaces: [
+        IPv4Interface(name: "en0", address: "192.168.0.42", netmask: "255.255.255.0"),
+    ])
+
+    static let old = DeviceAddress(host: "192.168.0.114", port: 443)
+    static let moved = DeviceAddress(host: "192.168.0.116", port: 443)
+
+    private func makeCatalog(_ trust: DeviceTrustStore) -> KVMDeviceManager {
+        KVMDeviceManager(
+            defaults: scratch.defaults,
+            credentials: credentials,
+            trustStore: trust,
+            discovery: discovery,
+            scanLog: RecordingConnectionLog()
+        )
+    }
+
+    /// The Surface KVM, saved at its old address with a token, a saved password and a pin.
+    private func saveSurface(in catalog: KVMDeviceManager, trust: DeviceTrustStore) -> KVMDevice {
+        _ = trust.adoptPin("aa", host: Self.old.host, port: Self.old.port)
+        credentials.passwords[FakeCredentialStore.key(host: Self.old.host, port: Self.old.port)] = "pw"
+        return catalog.persistDevice(Fixtures.device(nickname: "Surface KVM", host: Self.old.host, authToken: "tok"))
+    }
+
+    nonisolated private static func scanned(_ host: String) -> KVMDevice {
+        Fixtures.device(id: "scanned-\(host)-443", nickname: nil, host: host)
+    }
+
+    @Test func theKVMPresentingItsCertificateIsFoundAndTheDeviceMovesThere() async {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        let surface = saveSurface(in: catalog, trust: trust)
+        // The sweep finds the old address (not answering as the KVM it was, say), another KVM,
+        // and the Surface KVM at its new address.
+        discovery.answer("sweep") { [Self.scanned("192.168.0.114"), Self.scanned("192.168.0.131"), Self.scanned("192.168.0.116")] }
+        discovery.presents("bb", at: "192.168.0.131")
+        discovery.presents("aa", at: "192.168.0.116")
+
+        let outcome = await catalog.searchForMoved(surface)
+
+        #expect(outcome == .found(Self.moved, pin: "aa"))
+        // Its own address is never probed.
+        #expect(!discovery.fingerprinted.contains("192.168.0.114:443"))
+
+        let moved = catalog.relocate(surface, to: Self.moved, pin: "aa")
+        #expect(moved?.addresses == [Self.old, Self.moved])
+        #expect(moved?.address == Self.moved)
+        #expect(trust.pinnedFingerprint(host: Self.moved.host, port: Self.moved.port) == "aa")
+        #expect(credentials.tokens[FakeCredentialStore.key(host: Self.moved.host, port: Self.moved.port)] == "tok")
+        #expect(moved.flatMap { catalog.savedPassword(for: $0)?.password } == "pw")
+    }
+
+    @Test func aStalePinAtTheNewAddressIsReplaced() async {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        let surface = saveSurface(in: catalog, trust: trust)
+        // Another KVM had that address once.
+        _ = trust.adoptPin("old-kvm", host: Self.moved.host, port: Self.moved.port)
+
+        catalog.relocate(surface, to: Self.moved, pin: "aa")
+
+        #expect(trust.pinnedFingerprint(host: Self.moved.host, port: Self.moved.port) == "aa")
+    }
+
+    @Test func noKVMWithItsCertificateIsNotFound() async {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        let surface = saveSurface(in: catalog, trust: trust)
+        discovery.answer("sweep") { [Self.scanned("192.168.0.131")] }
+        discovery.presents("bb", at: "192.168.0.131")
+
+        #expect(await catalog.searchForMoved(surface) == .notFound(searched: [
+            "192.168.0.0/24 (this Mac's network)", "Bonjour on this Mac's network",
+        ]))
+        #expect(catalog.availableDevices.first { $0.id == surface.id }?.addresses == [Self.old])
+    }
+
+    @Test func itsOtherAddressIsTriedFirst() async {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        var surface = saveSurface(in: catalog, trust: trust)
+        let tailnet = DeviceAddress(host: "surfacekvm", port: 443)
+        surface = catalog.saveEdits(of: surface, nickname: "Surface KVM", addresses: [Self.old, tailnet])!
+        discovery.presents("aa", at: "surfacekvm")
+        discovery.answer("sweep") { [Self.scanned("192.168.0.116")] }
+
+        #expect(await catalog.searchForMoved(surface, lastAddress: Self.old) == .found(tailnet, pin: "aa"))
+        // Found there: no sweep.
+        #expect(discovery.sweptHosts.isEmpty)
+    }
+
+    @Test func aroundItsLastAddressSweepsThatRangeToo() async {
+        // The Mac is on 192.168.0.x; the KVM was last reached at 10.0.5.20, through a subnet
+        // route, say, and came back at 10.0.5.31.
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        _ = trust.adoptPin("aa", host: "10.0.5.20", port: 443)
+        let remote = catalog.persistDevice(Fixtures.device(nickname: "Office KVM", host: "10.0.5.20"))
+        discovery.answer("sweep") { [Self.scanned("10.0.5.31")] }
+        discovery.presents("aa", at: "10.0.5.31")
+
+        let choices = catalog.searchChoices(for: remote, lastAddress: remote.address)
+        #expect(choices.macRanges == ["192.168.0.0/24"])
+        #expect(choices.aroundLastRange == "10.0.5.0/24")
+
+        let outcome = await catalog.searchForMoved(remote, options: .init(otherAddresses: false, macNetworks: false, aroundLastAddress: true))
+        #expect(outcome == .found(DeviceAddress(host: "10.0.5.31", port: 443), pin: "aa"))
+        let swept = discovery.sweptHosts.first ?? []
+        #expect(swept.count == 253)
+        #expect(swept.allSatisfy { $0.hasPrefix("10.0.5.") })
+        #expect(!swept.contains("10.0.5.20"))
+        // This Mac's network off: no Bonjour.
+        #expect(!discovery.entered.contains("_comet._tcp"))
+    }
+
+    @Test func aroundALastAddressOnThisMacsNetworkAddsNothing() {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        let surface = saveSurface(in: catalog, trust: trust)
+
+        let choices = catalog.searchChoices(for: surface, lastAddress: Self.old)
+        #expect(choices.aroundLastRange == nil)
+        #expect(choices.aroundLastNote == "192.168.0.0/24 is this Mac's network")
+        #expect(catalog.searchChoices(for: surface, lastAddress: DeviceAddress(host: "surfacekvm", port: 443)).aroundLastNote
+            == "surfacekvm isn't a local network address")
+    }
+
+    @Test func withEveryChoiceOffThereIsNothingToSearch() async {
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust)
+        let surface = saveSurface(in: catalog, trust: trust)
+
+        let outcome = await catalog.searchForMoved(surface, options: .init(otherAddresses: false, macNetworks: false, aroundLastAddress: false))
+        #expect(outcome == .nothingToSearch)
+        #expect(discovery.entered.isEmpty)
+    }
+
+    @Test func aDeviceWithNoPinCannotBeSearchedFor() async {
+        let catalog = makeCatalog(Fixtures.trustStore(scratch))
+        let surface = catalog.persistDevice(Fixtures.device(nickname: "Surface KVM", host: Self.old.host))
+        discovery.answer("sweep") { [Self.scanned("192.168.0.116")] }
+
+        #expect(await catalog.searchForMoved(surface) == .noCertificateOnRecord)
+        #expect(discovery.fingerprinted.isEmpty)
     }
 }

@@ -999,6 +999,154 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         return nil
     }
 
+    // MARK: - Finding a device that moved
+
+    /// What a search for a saved device found.
+    enum MovedDeviceSearch: Equatable {
+        /// It answers at `address`, presenting the certificate pinned for it (`pin`).
+        case found(DeviceAddress, pin: String)
+        /// Not at any of `searched`, each a line such as "192.168.0.0/24 (this Mac's network)".
+        case notFound(searched: [String])
+        /// No certificate is on record for it (one the system trusts is never pinned), so no
+        /// host can be told to be it.
+        case noCertificateOnRecord
+        /// Every choice was off or had nothing to search.
+        case nothingToSearch
+    }
+
+    /// Where a search for a moved device may look, as the operator ticked them.
+    struct MovedDeviceSearchOptions: Equatable, Sendable {
+        /// The device's other saved addresses (a Tailscale name, say), each checked directly.
+        var otherAddresses = true
+        /// Bonjour and the sweep of this Mac's Ethernet and Wi-Fi networks, as Scan does.
+        var macNetworks = true
+        /// The /24 around the address the device was last reached at, over whatever route
+        /// reaches it (a Tailscale subnet route, a VPN), when it is a LAN address outside this
+        /// Mac's networks.
+        var aroundLastAddress = true
+    }
+
+    /// What each search choice would cover for `device`, last reached at `lastAddress`, for the
+    /// Search for KVM panel.
+    struct MovedDeviceSearchChoices: Equatable {
+        var otherAddresses: [DeviceAddress]
+        /// This Mac's swept ranges, in CIDR form; Bonjour is asked as well.
+        var macRanges: [String]
+        /// The /24 around the last address, or nil when it is not a LAN address or is one of
+        /// `macRanges` already.
+        var aroundLastRange: String?
+        /// Why `aroundLastRange` is nil, for the panel.
+        var aroundLastNote: String?
+    }
+
+    func searchChoices(for device: KVMDevice, lastAddress: DeviceAddress) -> MovedDeviceSearchChoices {
+        let macRanges = LocalSweep.ranges(for: discovery.interfaces()).map(\.cidr)
+        let around = LocalSweep.range(around: lastAddress.host)
+        let aroundRange = around.flatMap { macRanges.contains($0.cidr) ? nil : $0.cidr }
+        let note: String?
+        if let around, macRanges.contains(around.cidr) {
+            note = "\(around.cidr) is this Mac's network"
+        } else if around == nil {
+            note = "\(lastAddress.host) isn't a local network address"
+        } else {
+            note = nil
+        }
+        return MovedDeviceSearchChoices(
+            otherAddresses: device.addresses.filter { $0 != lastAddress },
+            macRanges: macRanges,
+            aroundLastRange: aroundRange,
+            aroundLastNote: note
+        )
+    }
+
+    /// Looks for `device`, last reached at `lastAddress` (its address in use when nil), by its
+    /// pinned certificate, where `options` allow: its other saved addresses first, then the
+    /// GLKVMs Bonjour and a sweep find on this Mac's networks and around its last address. Each
+    /// host is sent nothing but the TLS handshake. Used when a device stops answering, as after
+    /// a firmware update that brings it back with a new DHCP lease.
+    func searchForMoved(
+        _ device: KVMDevice,
+        lastAddress: DeviceAddress? = nil,
+        options: MovedDeviceSearchOptions = MovedDeviceSearchOptions()
+    ) async -> MovedDeviceSearch {
+        let pins = Set(device.addresses.compactMap { trustStore.pinnedFingerprint(host: $0.host, port: $0.port) })
+        guard !pins.isEmpty else { return .noCertificateOnRecord }
+        let last = lastAddress ?? device.address
+        let choices = searchChoices(for: device, lastAddress: last)
+        let discovery = discovery
+        var searched: [String] = []
+        clog.notice(.device, "Searching for \(device.displayName) by its certificate")
+
+        if options.otherAddresses, !choices.otherAddresses.isEmpty {
+            for address in choices.otherAddresses {
+                if let print = await discovery.certificateFingerprint(host: address.host, port: address.port),
+                   pins.contains(print) {
+                    clog.notice(.device, "\(device.displayName) answers at its other address \(address.labelWithTag)")
+                    return .found(address, pin: print)
+                }
+            }
+            searched.append(choices.otherAddresses.count == 1
+                ? "its other address, \(choices.otherAddresses[0].labelWithTag)"
+                : "its other addresses")
+        }
+
+        var hosts: [String] = []
+        if options.macNetworks {
+            hosts += LocalSweep.hosts(for: discovery.interfaces())
+            searched += choices.macRanges.map { "\($0) (this Mac's network)" }
+            searched.append("Bonjour on this Mac's network")
+        }
+        if options.aroundLastAddress, let range = choices.aroundLastRange,
+           let around = LocalSweep.range(around: last.host) {
+            let already = Set(hosts)
+            hosts += around.hosts.filter { $0 != last.host && !already.contains($0) }
+            searched.append("\(range) (around its last address)")
+        }
+        guard options.macNetworks || !hosts.isEmpty else {
+            return searched.isEmpty ? .nothingToSearch : .notFound(searched: searched)
+        }
+
+        let asksBonjour = options.macNetworks
+        let sweepHosts = hosts
+        let found: [KVMDevice] = await withTaskGroup(of: [KVMDevice].self) { group in
+            if asksBonjour {
+                for type in Self.bonjourServiceTypes {
+                    group.addTask { await discovery.bonjour(type: type) }
+                }
+            }
+            if !sweepHosts.isEmpty {
+                group.addTask { await discovery.sweep(hosts: sweepHosts) }
+            }
+            var all: [KVMDevice] = []
+            for await devices in group { all.append(contentsOf: devices) }
+            return all
+        }
+        var checked = Set<DeviceAddress>()
+        for candidate in found where !device.addresses.contains(candidate.address) {
+            guard checked.insert(candidate.address).inserted, !Task.isCancelled else { continue }
+            if let print = await discovery.certificateFingerprint(host: candidate.host, port: candidate.port),
+               pins.contains(print) {
+                clog.notice(.device, "Found \(device.displayName) at \(DeviceTrustStore.key(host: candidate.host, port: candidate.port)): its certificate matches")
+                return .found(candidate.address, pin: print)
+            }
+        }
+        clog.notice(.device, "Did not find \(device.displayName) in \(searched.joined(separator: "; ")): none of \(checked.count) KVM(s) found presents its certificate")
+        return .notFound(searched: searched)
+    }
+
+    /// `address`, where a search found the device presenting `pin`, becomes its last-used
+    /// address: held to that pin (replacing a stale pin another device left there), given the
+    /// device's token, and its saved password is tried there as under any of its addresses. The
+    /// old addresses stay; Edit removes them.
+    @discardableResult
+    func relocate(_ device: KVMDevice, to address: DeviceAddress, pin: String) -> KVMDevice? {
+        if trustStore.pinnedFingerprint(host: address.host, port: address.port) != pin {
+            trustStore.reset(host: address.host, port: address.port)
+            _ = trustStore.adoptPin(pin, host: address.host, port: address.port)
+        }
+        return link(address, of: device, to: device)
+    }
+
     // MARK: - Linking a new address to a saved device
 
     /// The saved device a just-connected entry is, judged by its certificate: the pin recorded
@@ -1256,6 +1404,13 @@ protocol ScanDiscovery: Sendable {
     func bonjour(type: String) async -> [KVMDevice]
     /// The GLKVMs among `hosts`, swept on `sweptPorts`.
     func sweep(hosts: [String]) async -> [KVMDevice]
+    /// The SHA-256 fingerprint of the certificate `host:port` presents, in `DeviceTrustStore`'s
+    /// form, or nil when it presents none. Only the TLS handshake: nothing is sent to the host.
+    func certificateFingerprint(host: String, port: Int) async -> String?
+}
+
+extension ScanDiscovery {
+    func certificateFingerprint(host: String, port: Int) async -> String? { nil }
 }
 
 /// The network: Bonjour and the /24 sweep, each probed with `DiscoveryHTTPProbe`.
@@ -1306,6 +1461,41 @@ struct LiveScanDiscovery: ScanDiscovery {
 
     func sweep(hosts: [String]) async -> [KVMDevice] {
         await KVMDeviceManager.scanKnownPorts(hosts: hosts, session: Self.probeSession)
+    }
+
+    func certificateFingerprint(host: String, port: Int) async -> String? {
+        guard let url = URL(string: "https://\(host):\(port)/") else { return nil }
+        let catcher = CertificateCatcher()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 4
+        let session = URLSession(configuration: config, delegate: catcher, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        // The handshake is cancelled once the certificate is read, so the request is never sent.
+        _ = try? await session.data(from: url)
+        return catcher.fingerprint
+    }
+
+    /// Reads the leaf certificate's fingerprint from a server-trust challenge and cancels it.
+    private final class CertificateCatcher: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var caught: String?
+        var fingerprint: String? { lock.withLock { caught } }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               let trust = challenge.protectionSpace.serverTrust,
+               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first {
+                let print = DeviceTrustStore.fingerprint(of: leaf)
+                lock.withLock { caught = print }
+            }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
     }
 }
 

@@ -73,6 +73,18 @@ enum LocalSweep {
         return Range(interface: interface.name, cidr: "\(dottedQuad(network))/\(length)", hosts: hosts)
     }
 
+    /// The /24 around `host` when it is a private (LAN) IPv4 address, for a search around a
+    /// device's last address: a router usually hands out a new lease from the same range. Nil
+    /// for a name or any other address.
+    static func range(around host: String) -> Range? {
+        guard AddressTag.classify(host: host) == .lan, let address = ipv4Value(host) else { return nil }
+        let mask = ~UInt32(0) << UInt32(32 - widestPrefixLength)
+        let network = address & mask
+        let broadcast = network | ~mask
+        let hosts = ((network + 1)..<broadcast).map(dottedQuad)
+        return Range(interface: "", cidr: "\(dottedQuad(network))/\(widestPrefixLength)", hosts: hosts)
+    }
+
     /// The ranges a scan sweeps, one per network: two interfaces on the same /24 share one.
     static func ranges(for interfaces: [IPv4Interface]) -> [Range] {
         var ranges: [Range] = []

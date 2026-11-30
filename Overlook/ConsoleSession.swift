@@ -66,6 +66,9 @@ final class ConsoleSession: ObservableObject {
     /// The device a connect is signing in to, as the catalog listed it then, so that a connect to
     /// another of its addresses finds this window.
     private var connectingDevice: KVMDevice?
+    /// The window's search for its KVM at another address, when it stopped answering where it was
+    /// (`KVMDeviceManager.searchForMoved`).
+    @Published var kvmSearch: KVMSearchState = .idle
     /// The window was opened for a connect already chosen (from the menu bar), so it does not
     /// open its Connections panel as it appears, as an empty window does.
     var isOpenedToConnect = false
@@ -807,5 +810,27 @@ extension View {
             .focusedSceneObject(session.windowState)
             .focusedSceneObject(session.windowState.fullScreenControls)
             .focusedSceneObject(session.windowState.windowSize)
+    }
+}
+
+/// Where a window's search for its KVM at another address has got to.
+enum KVMSearchState: Equatable {
+    case idle
+    case searching
+    /// Found there; the window is connecting to it.
+    case found(DeviceAddress)
+    case failed(String)
+
+    /// How long the video has to have been lost before the search is offered.
+    static let offerAfter: TimeInterval = 30
+
+    /// The line under the overlay's buttons, if any.
+    var message: String? {
+        switch self {
+        case .idle: return nil
+        case .searching: return "Searching this Mac's networks for the KVM's certificate…"
+        case .found(let address): return "Found at \(address.labelWithTag). Connecting…"
+        case .failed(let message): return message
+        }
     }
 }

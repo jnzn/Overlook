@@ -19,10 +19,15 @@ final class FakeFirmwareKVM: @unchecked Sendable {
     private var signedInAgain = false
     private var checksWhileDown = 0
 
-    init(step: Int64 = 1_500, installReply: JSONValue = .object([
+    /// How many `auth/check`s fail after a started install: the KVM restarting, or, with a large
+    /// number, gone from this address for good.
+    let checksDownAfterInstall: Int
+
+    init(step: Int64 = 1_500, checksDownAfterInstall: Int = 1, installReply: JSONValue = .object([
         "status": .string("Upgrade started"), "firmware_valid": .bool(true), "signature_valid": .bool(true),
     ])) {
         self.step = step
+        self.checksDownAfterInstall = checksDownAfterInstall
         self.installReply = installReply
     }
 
@@ -54,7 +59,7 @@ final class FakeFirmwareKVM: @unchecked Sendable {
             if case .object(let reply) = installReply, reply["status"] == .string("Upgrade started") {
                 lock.withLock {
                     restarted = true
-                    checksWhileDown = 1
+                    checksWhileDown = checksDownAfterInstall
                     installedVersion = latest
                 }
             }
@@ -100,6 +105,29 @@ struct FirmwareUpdateTests {
         #expect(fixture.device.requests(to: "/api/upgrade/download_info").count == 2)
         #expect(fixture.device.requests(to: "/api/upgrade/download_cancel").isEmpty)
         #expect(fixture.model.firmwareUpdateTask == nil)
+    }
+
+    @Test func aKVMFoundAtAnotherAddressDuringTheWaitEndsTheWait() async throws {
+        // The KVM never answers at its old address again: it came back with a new DHCP lease.
+        let kvm = FakeFirmwareKVM(checksDownAfterInstall: 1_000)
+        let fixture = try await fixture(kvm)
+        var reconnects = 0
+        fixture.model.reconnectSession = { reconnects += 1 }
+
+        fixture.actions.updateFirmware()
+        #expect(await waitUntil(timeout: .seconds(10)) {
+            if case .restarting = fixture.model.firmwareUpdate { return true }
+            return false
+        })
+        // Search for KVM found it and the window signed in there: a new client, which reads the
+        // version the KVM now runs.
+        kvm.signInAgain()
+        fixture.connection.glkvmClient = try fixture.device.makeClient()
+
+        #expect(await waitUntil(timeout: .seconds(15)) { !fixture.model.firmwareUpdate.isBusy })
+        #expect(fixture.model.firmwareUpdate == .finished("Updated to V1.10.3 release1."))
+        // Already signed in again: the update doesn't reconnect a second time.
+        #expect(reconnects == 0)
     }
 
     @Test func aBadSignatureInstallsNothingAndCancelsTheDownload() async throws {

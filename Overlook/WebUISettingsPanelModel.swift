@@ -49,6 +49,11 @@ final class WebUISettingsPanelModel: ObservableObject {
     /// the update reconnects the session the way that button does, signing in again with a saved
     /// password or asking for one.
     var reconnectSession: (() -> Void)?
+    /// The window's Search for KVM, offered when the KVM has not answered for the time its own
+    /// upgrading page allows: it may have come back at another address.
+    var searchForKVM: ((KVMDeviceManager.MovedDeviceSearchOptions) -> Void)?
+    /// What each search choice covers, for the Search for KVM panel.
+    var searchChoices: (() -> KVMDeviceManager.MovedDeviceSearchChoices?)?
 
     // In-flight indicators.
     @Published var isLoading = false

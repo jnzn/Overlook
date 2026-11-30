@@ -38,6 +38,9 @@ struct ContentView: View {
     @State private var linkPrompt: DeviceLinkPrompt?
 
     @State private var didAutoOpenConnections = false
+    /// Since when the video has been lost while the session is signed in; nil otherwise. The
+    /// overlay offers Search for KVM once it has been lost for `KVMSearchState.offerAfter`.
+    @State private var streamLostSince: Date?
 
     /// The width the panels sit in. Read through a preference key rather than by wrapping the
     /// body in a `GeometryReader`, which would change the root layout.
@@ -228,7 +231,11 @@ struct ContentView: View {
                 isOCRModeEnabled: $session.isOCRModeEnabled,
                 selectedText: $selectedText,
                 isShowingOCRResult: $isShowingOCRResult,
-                onReconnect: { reconnect() }
+                onReconnect: { reconnect() },
+                streamLostSince: streamLostSince,
+                kvmSearch: session.kvmSearch,
+                searchChoices: { searchChoices() },
+                onSearch: { searchForKVM($0) }
             )
             // Clean view runs the content under the hidden title bar, and the video fills it.
             .ignoresSafeArea(.all, edges: isFullscreen || windowState.isCleanView ? .all : [])
@@ -434,8 +441,11 @@ struct ContentView: View {
         .onAppear {
             applyAppAppearance()
             inputManager.setGLKVMClient(connection.glkvmClient)
-            // A firmware update reconnects through the Reconnect button's path once the KVM is back.
+            // A firmware update reconnects through the Reconnect button's path once the KVM is back,
+            // and can search for it when it comes back somewhere else.
             settingsPanelModel.reconnectSession = { reconnect() }
+            settingsPanelModel.searchForKVM = { searchForKVM($0) }
+            settingsPanelModel.searchChoices = { searchChoices() }
 
             updateInputCaptureForUIOverlays()
 
@@ -501,6 +511,17 @@ struct ContentView: View {
             while !Task.isCancelled {
                 await settingsActions.checkFirmware()
                 try? await Task.sleep(for: .seconds(Self.firmwareCheckInterval))
+            }
+        }
+        .onChange(of: streamTitleState, initial: true) { _, state in
+            switch state {
+            case .lost:
+                if streamLostSince == nil { streamLostSince = Date() }
+            case .live:
+                streamLostSince = nil
+                session.kvmSearch = .idle
+            case .connecting:
+                break
             }
         }
         // No drawing while the window cannot be seen; see `WebRTCManager.setVideoVisible`.
@@ -740,6 +761,47 @@ struct ContentView: View {
             }
             show(outcome, connecting: device, password: password, savePassword: savePassword, savedBefore: savedBefore)
         }
+    }
+
+    /// Search for KVM: the KVM stopped answering where it was (a firmware update, a new DHCP
+    /// lease), so look for its certificate on this Mac's networks. Found, its saved device takes
+    /// the new address and this window connects there, through the connect path, so a password
+    /// prompt shows as for any connect.
+    private func searchForKVM(_ options: KVMDeviceManager.MovedDeviceSearchOptions) {
+        guard session.kvmSearch != .searching else { return }
+        guard let (saved, last) = searchTarget else {
+            session.kvmSearch = .failed("Only a saved KVM can be searched for. Use Scan in the Connections panel.")
+            return
+        }
+        session.kvmSearch = .searching
+        Task { @MainActor in
+            switch await kvmDeviceManager.searchForMoved(saved, lastAddress: last, options: options) {
+            case .found(let address, let pin):
+                guard let moved = kvmDeviceManager.relocate(saved, to: address, pin: pin) else {
+                    session.kvmSearch = .failed("Found \(saved.displayName) at \(address.labelWithTag), but couldn't save the address.")
+                    return
+                }
+                session.kvmSearch = .found(address)
+                connectToDevice(moved.via(address))
+            case .notFound(let searched):
+                session.kvmSearch = .failed("\(saved.displayName) wasn't found. Searched \(searched.joined(separator: "; ")). Check that it's on, then search again.")
+            case .nothingToSearch:
+                session.kvmSearch = .failed("Nothing to search: tick at least one place to look.")
+            case .noCertificateOnRecord:
+                session.kvmSearch = .failed("Overlook has no certificate on record for \(saved.displayName), so it can't tell which KVM it is. Use Scan in the Connections panel.")
+            }
+        }
+    }
+
+    /// The saved device a search looks for, and the address it was last reached at.
+    private var searchTarget: (KVMDevice, DeviceAddress)? {
+        guard let device = connection.connectedDevice ?? selectedDevice,
+              let saved = kvmDeviceManager.savedDevice(containing: device.address) else { return nil }
+        return (saved, device.address)
+    }
+
+    private func searchChoices() -> KVMDeviceManager.MovedDeviceSearchChoices? {
+        searchTarget.map { kvmDeviceManager.searchChoices(for: $0.0, lastAddress: $0.1) }
     }
 
     /// The video's Reconnect button. A device that has forgotten the session's token (kvmd was
