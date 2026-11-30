@@ -193,6 +193,10 @@ class OCRManager: ObservableObject {
         return regionRect
     }
     
+    /// One context for every crop: making a `CIContext` sets up GPU state, which each recognition
+    /// used to pay for. A context is safe to use from several threads.
+    nonisolated private static let cropContext = CIContext(options: [.useSoftwareRenderer: false])
+
     nonisolated private func cropPixelBuffer(_ pixelBuffer: CVPixelBuffer, to rect: CGRect) -> CVPixelBuffer {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let sourceExtent = ciImage.extent.integral
@@ -221,8 +225,7 @@ class OCRManager: ObservableObject {
             return pixelBuffer
         }
         
-        let context = CIContext()
-        context.render(croppedImage, to: outputBuffer)
+        Self.cropContext.render(croppedImage, to: outputBuffer)
         
         return outputBuffer
     }
