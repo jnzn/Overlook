@@ -61,6 +61,20 @@ struct SessionConnectTests {
         #expect(link.steps.first == .signIn(host: "192.0.2.51", password: "hunter2"))
     }
 
+    @Test func aDeviceWantingACodeAsksForOne() async {
+        let link = RecordingSessionLink()
+        link.signInError = KVMError.twoFactorRequired
+        let session = makeSession(link)
+
+        let outcome = await session.connect(to: Fixtures.device())
+
+        guard case .needsTwoFactorCode = outcome else {
+            Issue.record("Expected a code prompt, got \(outcome)")
+            return
+        }
+        #expect(session.connection.connectedDevice == nil)
+    }
+
     @Test func aRefusedSignInAsksForAPasswordAndStartsNothing() async {
         let link = RecordingSessionLink()
         link.signInError = KVMError.authenticationFailed
@@ -383,6 +397,80 @@ struct ConnectPasswordTests {
         #expect(credentials.deletedPasswords.isEmpty)
         #expect(credentials.savedPasswords.isEmpty)
         #expect(credentials.passwords[key] == "right")
+    }
+
+    // MARK: - Two-factor sign-in
+
+    /// A device with two-factor sign-in on, whose token has expired: it signs in only with
+    /// `password` followed by `code` in `passwd`, as its own login page sends them.
+    nonisolated static func device(twoFactorPassword password: String, code: String) -> StubDevice {
+        StubDevice { request in
+            switch request.path {
+            case "/api/auth/check":
+                return Self.unauthorized
+            case "/api/2fa/is_enabled":
+                return .ok(.object(["enabled": .bool(true)]))
+            case "/api/auth/login":
+                guard request.bodyText.contains("\r\n\(password)\(code)\r\n") else { return Self.unauthorized }
+                return .ok(.object(["token": .string("fresh-token")]))
+            default:
+                return .ok()
+            }
+        }
+    }
+
+    @Test func withTwoFactorOnAPasswordAloneAsksForTheCode() async {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+
+        await #expect(throws: KVMError.twoFactorRequired) {
+            try await makeConnection(to: stub).connectToDevice(Fixtures.device(host: stub.host), password: "hunter2")
+        }
+        #expect(stub.requests(to: "/api/auth/login").isEmpty)
+    }
+
+    @Test func thePasswordAndCodeSignInAndOnlyThePasswordIsSaved() async throws {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+
+        let connected = try await makeConnection(to: stub).connectToDevice(
+            Fixtures.device(host: stub.host),
+            password: "hunter2",
+            savePassword: true,
+            twoFactorCode: "123 456"
+        )
+
+        #expect(connected.authToken == "fresh-token")
+        #expect(credentials.passwords[key] == "hunter2")
+    }
+
+    @Test func aSavedPasswordAndATypedCodeSignIn() async throws {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+        credentials.passwords[FakeCredentialStore.key(host: stub.host, port: 443)] = "hunter2"
+
+        let connected = try await makeConnection(to: stub).connectToDevice(Fixtures.device(host: stub.host), twoFactorCode: "123456")
+
+        #expect(connected.authToken == "fresh-token")
+    }
+
+    @Test func aWrongCodeAsksAgainAndKeepsTheSavedPassword() async {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+        credentials.passwords[key] = "hunter2"
+
+        await #expect(throws: KVMError.twoFactorRequired) {
+            try await makeConnection(to: stub).connectToDevice(Fixtures.device(host: stub.host), twoFactorCode: "654321")
+        }
+        #expect(credentials.deletedPasswords.isEmpty)
+        #expect(credentials.passwords[key] == "hunter2")
+    }
+
+    @Test func aCodeIsSixDigits() {
+        #expect(SessionConnection.validCode("123456") == "123456")
+        #expect(SessionConnection.validCode(" 123 456 ") == "123456")
+        #expect(SessionConnection.validCode("12345") == nil)
+        #expect(SessionConnection.validCode("12345a") == nil)
+        #expect(SessionConnection.validCode("１２３４５６") == nil)
+        #expect(SessionConnection.validCode(nil) == nil)
     }
 
     // MARK: - A token the device still takes

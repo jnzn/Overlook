@@ -78,7 +78,8 @@ final class SessionConnection: ObservableObject {
         authToken: String? = nil,
         password: String? = nil,
         user: String = "admin",
-        savePassword: Bool = false
+        savePassword: Bool = false,
+        twoFactorCode: String? = nil
     ) async throws -> KVMDevice {
         // Validate device connection
         guard await reach(device) else {
@@ -122,17 +123,25 @@ final class SessionConnection: ObservableObject {
                 throw error
             }
 
+            // With two-factor sign-in on, the code goes after the password, and a saved password
+            // alone cannot sign in: the window asks for the code.
+            let twoFactor = await Self.asksForTwoFactorCode(client)
+            let code = Self.validCode(twoFactorCode)
+
             // Without a typed password fall back to one saved for the device, so an expired token
             // logs back in without a prompt.
             let provided = typedPassword
             // A password belongs to the device, so one saved under any of its addresses will do.
             let saved = provided == nil ? catalog.savedPassword(for: finalDevice) : nil
             guard let candidate = provided ?? saved?.password else {
-                throw KVMError.authenticationFailed
+                throw twoFactor ? KVMError.twoFactorRequired : KVMError.authenticationFailed
+            }
+            if twoFactor, code == nil {
+                throw KVMError.twoFactorRequired
             }
 
             do {
-                let token = try await client.authLogin(user: user, password: candidate)
+                let token = try await client.authLogin(user: user, password: twoFactor ? candidate + (code ?? "") : candidate)
                 client.authToken = token
 
                 // Through the catalog's credential store: the login keychain in the app, under
@@ -152,6 +161,11 @@ final class SessionConnection: ObservableObject {
                 guard Self.isAuthRejection(error) else {
                     throw error
                 }
+                if twoFactor {
+                    // The code may be what was wrong (it changes every 30 seconds), so a saved
+                    // password is kept, and the prompt asks for both again.
+                    throw KVMError.twoFactorRequired
+                }
                 if let saved {
                     // Stale saved password: drop it so the operator is re-prompted rather than
                     // looping on it.
@@ -163,7 +177,13 @@ final class SessionConnection: ObservableObject {
 
         // The device took the token, so the sign-in that saves a password never ran.
         if !signedInWithPassword, let typedPassword, savePassword {
-            finalDevice = try await saveTypedPassword(typedPassword, user: user, client: client, device: finalDevice)
+            finalDevice = try await saveTypedPassword(
+                typedPassword,
+                twoFactorCode: Self.validCode(twoFactorCode),
+                user: user,
+                client: client,
+                device: finalDevice
+            )
         }
 
         let persisted = catalog.persistDevice(finalDevice)
@@ -178,10 +198,22 @@ final class SessionConnection: ObservableObject {
     /// the new token replaces the old one (saved with the device, as any sign-in's is). Turned
     /// down, the connect fails as a wrong password does, so the prompt says so. When the device
     /// cannot be asked, nothing is saved and the connect goes on with the token it has.
-    private func saveTypedPassword(_ typed: String, user: String, client: GLKVMClient, device: KVMDevice) async throws -> KVMDevice {
+    private func saveTypedPassword(
+        _ typed: String,
+        twoFactorCode: String?,
+        user: String,
+        client: GLKVMClient,
+        device: KVMDevice
+    ) async throws -> KVMDevice {
+        let twoFactor = await Self.asksForTwoFactorCode(client)
+        if twoFactor, twoFactorCode == nil {
+            // Checking the password would need a code nobody typed: nothing is saved.
+            log?.notice(.device, "Two-factor sign-in is on and no code was typed; not checking or saving the password")
+            return device
+        }
         let token: String
         do {
-            token = try await client.authLogin(user: user, password: typed)
+            token = try await client.authLogin(user: user, password: twoFactor ? typed + (twoFactorCode ?? "") : typed)
         } catch {
             guard Self.isAuthRejection(error) else {
                 log?.warning(.device, "Could not check the typed password (\(error.localizedDescription)); not saving it, and connecting with the saved token")
@@ -195,6 +227,20 @@ final class SessionConnection: ObservableObject {
         updated.authToken = token
         catalog.updateDevice(updated)
         return updated
+    }
+
+    /// Whether the device has two-factor sign-in on. False when it cannot say (older firmware
+    /// without `api/2fa`, or no answer): sign-in then goes on with the password alone, as before.
+    static func asksForTwoFactorCode(_ client: GLKVMClient) async -> Bool {
+        (try? await client.isTwoFactorEnabled()) ?? false
+    }
+
+    /// `code` when it is the 6 digits an authenticator app shows, spaces taken out; else nil.
+    static func validCode(_ code: String?) -> String? {
+        guard let digits = code?.filter({ !$0.isWhitespace }), digits.count == 6, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        return digits
     }
 
     /// True only when the device itself rejected the credentials or token: an HTTP 401/403, or an

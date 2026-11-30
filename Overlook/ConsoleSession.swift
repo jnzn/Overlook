@@ -363,6 +363,9 @@ final class ConsoleSession: ObservableObject {
         case connected(KVMDevice, streamError: Error?)
         /// The device turned down the saved token and password, or there was neither.
         case needsPassword
+        /// The device has two-factor sign-in on: a password (or the saved one) and the 6-digit
+        /// code are needed, or the ones given were turned down.
+        case needsTwoFactorCode
         /// The device presented a certificate other than the pinned one.
         case certificateChanged(host: String, port: Int, fingerprint: String)
         case failed(Error)
@@ -381,6 +384,7 @@ final class ConsoleSession: ObservableObject {
         to device: KVMDevice,
         password: String? = nil,
         savePassword: Bool = false,
+        twoFactorCode: String? = nil,
         onSignedIn: (KVMDevice) -> Void = { _ in }
     ) async -> ConnectOutcome {
         // One window per device, across all of its addresses: the device's id changes once it is
@@ -407,12 +411,15 @@ final class ConsoleSession: ObservableObject {
         hasConnectionToEnd = true
         let connected: KVMDevice
         do {
-            connected = try await link.signIn(self, to: device, password: password, savePassword: savePassword)
+            connected = try await link.signIn(self, to: device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode)
             connectingAddress = nil
             connectingDevice = nil
         } catch KVMError.authenticationFailed {
             signInDidNotLand()
             return .needsPassword
+        } catch KVMError.twoFactorRequired {
+            signInDidNotLand()
+            return .needsTwoFactorCode
         } catch KVMError.certificateChanged(let host, let port, let fingerprint) {
             signInDidNotLand()
             return .certificateChanged(host: host, port: port, fingerprint: fingerprint)
@@ -676,7 +683,7 @@ final class ConsoleSession: ObservableObject {
 protocol ConsoleSessionLink {
     /// Checks the device is reachable, signs in, saves it, and points the session's connection at
     /// it. Throws `KVMError.authenticationFailed` when a password is needed.
-    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool) async throws -> KVMDevice
+    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool, twoFactorCode: String?) async throws -> KVMDevice
     /// Hands the signed-in client to keyboard and mouse, starts capturing them, and tells the
     /// device a console is attached.
     func startInput(_ session: ConsoleSession) async
@@ -701,10 +708,10 @@ protocol ConsoleSessionLink {
 /// The app's link: everything here is what `ContentView` and `MenuBarAgent` each used to do
 /// themselves, in the same order.
 struct LiveSessionLink: ConsoleSessionLink {
-    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool) async throws -> KVMDevice {
+    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool, twoFactorCode: String?) async throws -> KVMDevice {
         // A failure is logged by the session, with the address it tried; a password prompt or a
         // certificate question is the operator's next step, not a failure.
-        try await session.connection.connectToDevice(device, password: password, savePassword: savePassword)
+        try await session.connection.connectToDevice(device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode)
     }
 
     func startInput(_ session: ConsoleSession) async {

@@ -28,6 +28,8 @@ struct ContentView: View {
     @State private var pendingPasswordDevice: KVMDevice?
     @State private var pendingPassword = ""
     @State private var pendingSavePassword = false
+    /// The password prompt asks for an authenticator code as well.
+    @State private var pendingAsksForCode = false
     @State private var connectionErrorMessage: String?
     @State private var certificatePrompt: CertificateChangePrompt?
     /// The Edit… sheet's state while it is open.
@@ -507,12 +509,19 @@ struct ContentView: View {
                 isPresented: $showingPasswordPrompt,
                 password: $pendingPassword,
                 savePassword: $pendingSavePassword,
+                asksForCode: pendingAsksForCode,
+                hasSavedPassword: pendingPasswordDevice.map { kvmDeviceManager.savedPassword(for: $0) != nil } ?? false,
                 onCancel: {
                     pendingPasswordDevice = nil
                 },
-                onConnect: { password in
+                onConnect: { password, code in
                     if let device = pendingPasswordDevice {
-                        connectToDevice(device, password: password, savePassword: pendingSavePassword)
+                        connectToDevice(
+                            device,
+                            password: password.isEmpty ? nil : password,
+                            savePassword: pendingSavePassword,
+                            twoFactorCode: code
+                        )
                     }
                     pendingPasswordDevice = nil
                 }
@@ -669,11 +678,11 @@ struct ContentView: View {
 
     /// The steps are the session's (`ConsoleSession.connect`), shared with the menu-bar agent;
     /// what this window adds is how each outcome is shown.
-    private func connectToDevice(_ device: KVMDevice, password: String? = nil, savePassword: Bool = false) {
+    private func connectToDevice(_ device: KVMDevice, password: String? = nil, savePassword: Bool = false, twoFactorCode: String? = nil) {
         // Before the connect saves it: the saved device the address belonged to, if any.
         let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
         Task { @MainActor in
-            let outcome = await session.connect(to: device, password: password, savePassword: savePassword) { connected in
+            let outcome = await session.connect(to: device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode) { connected in
                 selectedAddress = connected.address
                 isConnected = true
                 panels.closeIfOpen(.connections)
@@ -718,6 +727,11 @@ struct ContentView: View {
             )
         case .needsPassword:
             pendingPasswordDevice = device
+            pendingAsksForCode = false
+            showingPasswordPrompt = true
+        case .needsTwoFactorCode:
+            pendingPasswordDevice = device
+            pendingAsksForCode = true
             showingPasswordPrompt = true
         case .certificateChanged(let host, let port, let fingerprint):
             isConnected = false

@@ -1493,6 +1493,9 @@ enum KVMError: Error, LocalizedError, Equatable, CustomStringConvertible {
     case deviceNotFound
     case connectionFailed
     case authenticationFailed
+    /// The device has two-factor sign-in on: a password and a 6-digit authenticator code are
+    /// needed (or the ones given were turned down).
+    case twoFactorRequired
     case unsupportedCapability
     case networkUnavailable
     /// The device presented a certificate other than the one pinned on first connection.
@@ -1506,6 +1509,8 @@ enum KVMError: Error, LocalizedError, Equatable, CustomStringConvertible {
             return "Failed to connect to KVM device"
         case .authenticationFailed:
             return "Authentication failed"
+        case .twoFactorRequired:
+            return "The password or the authenticator code was not accepted"
         case .unsupportedCapability:
             return "Device does not support this capability"
         case .networkUnavailable:

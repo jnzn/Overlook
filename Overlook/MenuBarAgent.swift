@@ -381,32 +381,52 @@ class MenuBarAgent: NSObject, ObservableObject {
         session?.perform(.toggleRecording)
     }
 
-    private func promptForPassword(deviceName: String) -> (password: String, save: Bool)? {
+    /// The password, and with `asksForCode` the 6-digit code too. With a code to ask for and a
+    /// saved password, the password may be left blank (returned empty) to use the saved one.
+    private func promptForPassword(
+        deviceName: String,
+        asksForCode: Bool = false,
+        hasSavedPassword: Bool = false
+    ) -> (password: String, save: Bool, code: String?)? {
         let alert = NSAlert()
-        alert.messageText = "Password Required"
-        alert.informativeText = "Enter password for \(deviceName)"
+        alert.messageText = asksForCode ? "Password and Code Required" : "Password Required"
+        alert.informativeText = asksForCode
+            ? "\(deviceName) has two-factor sign-in on. Enter the 6-digit code from your authenticator app."
+            : "Enter password for \(deviceName)"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
 
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 46))
+        let height: CGFloat = asksForCode ? 76 : 46
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: height))
 
-        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 24, width: 240, height: 22))
-        passwordField.placeholderString = "Password"
+        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: height - 22, width: 260, height: 22))
+        passwordField.placeholderString = asksForCode && hasSavedPassword ? "Password (blank uses the saved one)" : "Password"
+        view.addSubview(passwordField)
+
+        let codeField = NSTextField(frame: NSRect(x: 0, y: 24, width: 260, height: 22))
+        codeField.placeholderString = "6-digit code"
+        if asksForCode {
+            view.addSubview(codeField)
+        }
 
         let saveCheckbox = NSButton(checkboxWithTitle: "Save password for this device", target: nil, action: nil)
-        saveCheckbox.frame = NSRect(x: 0, y: 0, width: 240, height: 18)
-
-        view.addSubview(passwordField)
+        saveCheckbox.frame = NSRect(x: 0, y: 0, width: 260, height: 18)
         view.addSubview(saveCheckbox)
         alert.accessoryView = view
+        alert.window.initialFirstResponder = passwordField
 
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return nil }
 
         let password = passwordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if asksForCode {
+            guard let code = SessionConnection.validCode(codeField.stringValue) else { return nil }
+            guard !password.isEmpty || hasSavedPassword else { return nil }
+            return (password, saveCheckbox.state == .on, code)
+        }
         guard !password.isEmpty else { return nil }
-        return (password, saveCheckbox.state == .on)
+        return (password, saveCheckbox.state == .on, nil)
     }
 
     /// "This is <device>": Add address, or Keep separate (also Escape).
@@ -519,7 +539,8 @@ class MenuBarAgent: NSObject, ObservableObject {
         _ session: ConsoleSession,
         to device: KVMDevice,
         password: String? = nil,
-        savePassword: Bool = false
+        savePassword: Bool = false,
+        twoFactorCode: String? = nil
     ) async {
         // A window the agent has just asked for has not appeared yet; it comes forward on its own.
         NSApp.activate()
@@ -527,7 +548,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         // Before the connect saves it: the saved device the address belonged to, if any.
         let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
 
-        let outcome = await session.connect(to: device, password: password, savePassword: savePassword) { _ in
+        let outcome = await session.connect(to: device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode) { _ in
             closePopover()
         }
 
@@ -551,6 +572,20 @@ class MenuBarAgent: NSObject, ObservableObject {
             }
             guard let entry = promptForPassword(deviceName: device.displayName) else { return }
             await connectSession(session, to: device, password: entry.password, savePassword: entry.save)
+        case .needsTwoFactorCode:
+            guard twoFactorCode == nil else {
+                showError(title: "Failed to connect", message: String(describing: KVMError.twoFactorRequired))
+                return
+            }
+            let hasSaved = kvmDeviceManager.savedPassword(for: device) != nil
+            guard let entry = promptForPassword(deviceName: device.displayName, asksForCode: true, hasSavedPassword: hasSaved) else { return }
+            await connectSession(
+                session,
+                to: device,
+                password: entry.password.isEmpty ? nil : entry.password,
+                savePassword: entry.save,
+                twoFactorCode: entry.code
+            )
         case .certificateChanged(let host, let port, let fingerprint):
             let error = KVMError.certificateChanged(host: host, port: port, fingerprint: fingerprint)
             showError(title: "Failed to connect", message: String(describing: error))

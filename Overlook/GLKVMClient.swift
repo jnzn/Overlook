@@ -9,6 +9,11 @@ struct GLKVMResponse<Result: Decodable>: Decodable {
 
 struct GLKVMEmptyResult: Decodable {}
 
+/// `api/2fa/is_enabled`: whether signing in needs an authenticator code as well.
+struct GLKVMTwoFactorStatus: Decodable {
+    let enabled: Bool
+}
+
 /// Only a kvmd reply's `ok`: whether the device did what was asked.
 struct GLKVMReplyStatus: Decodable {
     let ok: Bool
@@ -614,6 +619,17 @@ final class GLKVMClient {
         )
 
         return response.result
+    }
+
+    /// Whether the device asks for an authenticator code at sign-in (GL.iNet's 2FA). Answered
+    /// before signing in; the device's own login page asks it first. With it on, the code is
+    /// sent after the password in the same field (`passwd` is password + code).
+    func isTwoFactorEnabled() async throws -> Bool {
+        try await request(
+            method: "GET",
+            path: "api/2fa/is_enabled",
+            responseType: GLKVMResponse<GLKVMTwoFactorStatus>.self
+        ).result.enabled
     }
 
     func authCheck() async throws {

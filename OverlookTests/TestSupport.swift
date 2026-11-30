@@ -213,7 +213,7 @@ final class RecordingSessionLink: ConsoleSessionLink {
         ))
     }
 
-    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool) async throws -> KVMDevice {
+    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool, twoFactorCode: String?) async throws -> KVMDevice {
         record(.signIn(host: device.host, password: password), session)
         await duringSignIn?(session)
         if let signInError { throw signInError }

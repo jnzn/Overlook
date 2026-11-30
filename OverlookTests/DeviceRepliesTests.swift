@@ -21,8 +21,9 @@ enum KvmdReplies {
 
     /// `POST /api/auth/login`, single-step: the token in the body (and an `auth_token` cookie).
     static let login = #"{"ok": true, "result": {"failed_since_last_success": 0, "token": "4f1d7c0a9e"}}"#
-    /// The same with two-step login on: no token until the device's screen approves.
-    static let loginTwoStep = #"{"ok": true, "result": {"expires_in": 120, "two_step_required": true, "two_step_token": "b81e"}}"#
+    /// `GET /api/2fa/is_enabled` with two-factor sign-in on. The login page asks it before
+    /// signing in, and then sends the password with the 6-digit code after it in `passwd`.
+    static let twoFactorEnabled = #"{"ok": true, "result": {"enabled": true}}"#
     /// A wrong password: `raise ForbiddenError()`, through `make_json_exception`.
     static let forbidden = #"{"ok": false, "result": {"error": "ForbiddenError", "error_msg": "Forbidden"}}"#
     /// Too many tries: status 429 with the seconds left.
@@ -148,9 +149,8 @@ struct DeviceReplyDecodingTests {
     }
 
     @Test func aLoginWithoutATokenDecodesAsNone() throws {
-        // Auth turned off (`make_json_response()`), two-step login, and an error.
+        // Auth turned off (`make_json_response()`), and an error.
         #expect(try decode(GLKVMAuthLoginResult.self, #"{"ok": true, "result": {}}"#).result.token == nil)
-        #expect(try decode(GLKVMAuthLoginResult.self, KvmdReplies.loginTwoStep).result.token == nil)
         let refused = try decode(GLKVMAuthLoginResult.self, KvmdReplies.forbidden)
         #expect(!refused.ok)
         #expect(refused.result.token == nil)
@@ -337,17 +337,13 @@ struct DeviceReplyClientTests {
         #expect(status == 429)
     }
 
-    @Test func twoStepLoginIsNotSignedIn() async {
-        // Overlook has no two-step flow: with no token in the reply or a cookie, sign-in fails
-        // instead of going on without a token.
-        let stub = device(KvmdReplies.loginTwoStep)
-
-        let error = await clientError { _ = try await stub.makeClient().authLogin(password: "pw") }
-
-        guard case .decodingFailed? = error else {
-            Issue.record("Expected decodingFailed, got \(String(describing: error))")
-            return
-        }
+    @Test func twoFactorStatus() async throws {
+        // Each stub is held for the whole request: a stub let go of unregisters its host.
+        let on = device(KvmdReplies.twoFactorEnabled)
+        let off = device(#"{"ok": true, "result": {"enabled": false}}"#)
+        #expect(try await on.makeClient().isTwoFactorEnabled())
+        #expect(try await off.makeClient().isTwoFactorEnabled() == false)
+        #expect(on.requests(to: "/api/2fa/is_enabled").first?.method == "GET")
     }
 
     @Test func anExpiredTokenIsA401WithKvmdsMessage() async {
