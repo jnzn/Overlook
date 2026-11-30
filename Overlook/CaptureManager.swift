@@ -38,7 +38,7 @@ final class RecordingClock: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let startedAt = self.startedAt else { return }
-                self.elapsed = Date().timeIntervalSince(startedAt)
+                self.tick(Date().timeIntervalSince(startedAt))
             }
         }
     }
@@ -47,6 +47,14 @@ final class RecordingClock: ObservableObject {
         timer?.invalidate()
         timer = nil
         startedAt = nil
+    }
+
+    /// The label shows whole seconds, so `elapsed` is published only when the second changes:
+    /// once a second rather than at every half-second tick.
+    func tick(_ now: TimeInterval) {
+        if Int(now.rounded(.down)) != Int(elapsed.rounded(.down)) {
+            elapsed = now
+        }
     }
 }
 

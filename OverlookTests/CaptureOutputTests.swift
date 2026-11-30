@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -540,6 +541,18 @@ struct RecordingClockTests {
         #expect(RecordingClock.text(for: 3_600) == "1:00:00")
         #expect(RecordingClock.text(for: 3_725) == "1:02:05")
         #expect(RecordingClock.text(for: 36_000) == "10:00:00")
+    }
+
+    @Test func elapsedIsPublishedOncePerWholeSecond() {
+        let clock = RecordingClock()
+        var published = 0
+        let watch = clock.objectWillChange.sink { published += 1 }
+        defer { watch.cancel() }
+
+        for half in 1...6 { clock.tick(Double(half) / 2) }  // 0.5 … 3.0 s
+
+        #expect(published == 3)
+        #expect(clock.elapsedText == "0:03")
     }
 
     @Test func aNewClockShowsZero() {
