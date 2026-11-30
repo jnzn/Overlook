@@ -408,12 +408,12 @@ extension WebUISettingsActions {
 
         let features = streamerFeatures
 
-        let desiredFpsMin = streamerLimits?.desiredFps.min ?? 1
-        let desiredFpsMax = streamerLimits?.desiredFps.max ?? 60
-        let bitrateMin = streamerLimits?.h264Bitrate.min ?? 100
-        let bitrateMax = streamerLimits?.h264Bitrate.max ?? 20000
-        let gopMin = streamerLimits?.h264Gop.min ?? 1
-        let gopMax = streamerLimits?.h264Gop.max ?? 300
+        let desiredFpsMin = streamerLimits?.desiredFps?.min ?? 1
+        let desiredFpsMax = streamerLimits?.desiredFps?.max ?? 60
+        let bitrateMin = streamerLimits?.h264Bitrate?.min ?? 100
+        let bitrateMax = streamerLimits?.h264Bitrate?.max ?? 20000
+        let gopMin = streamerLimits?.h264Gop?.min ?? 1
+        let gopMax = streamerLimits?.h264Gop?.max ?? 300
 
         let clampedFps = clamp(model.streamerDesiredFps, min: desiredFpsMin, max: desiredFpsMax)
         let clampedQuality = clamp(model.streamerQuality, min: 0, max: 100)
@@ -467,12 +467,12 @@ extension WebUISettingsActions {
             }
         }
 
-        let desiredFpsMin = streamerLimits?.desiredFps.min ?? 1
-        let desiredFpsMax = streamerLimits?.desiredFps.max ?? 60
-        let bitrateMin = streamerLimits?.h264Bitrate.min ?? 100
-        let bitrateMax = streamerLimits?.h264Bitrate.max ?? 20000
-        let gopMin = streamerLimits?.h264Gop.min ?? 1
-        let gopMax = streamerLimits?.h264Gop.max ?? 300
+        let desiredFpsMin = streamerLimits?.desiredFps?.min ?? 1
+        let desiredFpsMax = streamerLimits?.desiredFps?.max ?? 60
+        let bitrateMin = streamerLimits?.h264Bitrate?.min ?? 100
+        let bitrateMax = streamerLimits?.h264Bitrate?.max ?? 20000
+        let gopMin = streamerLimits?.h264Gop?.min ?? 1
+        let gopMax = streamerLimits?.h264Gop?.max ?? 300
 
         let parsedFps = Int(model.streamerDesiredFpsText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? model.streamerDesiredFps
         let parsedQuality = Int(model.streamerQualityText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? model.streamerQuality

@@ -158,7 +158,7 @@ struct StreamerParamsSection: View {
                 Stepper(
                     "",
                     value: $model.streamerDesiredFps,
-                    in: (streamerLimits?.desiredFps.min ?? 1)...(streamerLimits?.desiredFps.max ?? 60)
+                    in: (streamerLimits?.desiredFps?.min ?? 1)...(streamerLimits?.desiredFps?.max ?? 60)
                 )
                 .labelsHidden()
                 .disabled(focusedStreamerField == .fps)
@@ -206,7 +206,7 @@ struct StreamerParamsSection: View {
                 Stepper(
                     "",
                     value: $model.streamerH264Bitrate,
-                    in: (streamerLimits?.h264Bitrate.min ?? 100)...(streamerLimits?.h264Bitrate.max ?? 20000)
+                    in: (streamerLimits?.h264Bitrate?.min ?? 100)...(streamerLimits?.h264Bitrate?.max ?? 20000)
                 )
                 .labelsHidden()
                 .disabled(focusedStreamerField == .bitrate)
@@ -232,7 +232,7 @@ struct StreamerParamsSection: View {
                 Stepper(
                     "",
                     value: $model.streamerH264Gop,
-                    in: (streamerLimits?.h264Gop.min ?? 1)...(streamerLimits?.h264Gop.max ?? 300)
+                    in: (streamerLimits?.h264Gop?.min ?? 1)...(streamerLimits?.h264Gop?.max ?? 300)
                 )
                 .labelsHidden()
                 .disabled(focusedStreamerField == .gop)

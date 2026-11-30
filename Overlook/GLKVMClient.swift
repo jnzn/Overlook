@@ -224,9 +224,12 @@ struct GLKVMStreamerState: Decodable, Hashable {
             let max: Int
         }
 
-        let desiredFps: MinMax
-        let h264Bitrate: MinMax
-        let h264Gop: MinMax
+        // Each optional: a device without H.264, say, sends limits without its fields, and one
+        // missing limit must not stop the whole state decoding (the HDMI check during a stall
+        // reads it).
+        let desiredFps: MinMax?
+        let h264Bitrate: MinMax?
+        let h264Gop: MinMax?
 
         enum CodingKeys: String, CodingKey {
             case desiredFps = "desired_fps"

@@ -156,6 +156,16 @@ struct DeviceReplyDecodingTests {
         #expect(refused.result.token == nil)
     }
 
+    @Test func limitsWithoutH264FieldsStillDecode() throws {
+        let json = #"{"ok": true, "result": {"limits": {"desired_fps": {"min": 0, "max": 70}}, "params": {"desired_fps": 30}}}"#
+        let state = try decode(GLKVMStreamerState.self, json).result
+
+        let limits = try #require(state.limits)
+        #expect(limits.desiredFps == GLKVMStreamerState.Limits.MinMax(min: 0, max: 70))
+        #expect(limits.h264Bitrate == nil)
+        #expect(limits.h264Gop == nil)
+    }
+
     @Test func theStreamerStateAsKvmdBuildsIt() throws {
         let state = try decode(GLKVMStreamerState.self, KvmdReplies.streamer).result
 
