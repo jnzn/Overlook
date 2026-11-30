@@ -110,7 +110,7 @@ Select a device, then click **Connect** (the last address used), or pick an addr
 On connect, Overlook will:
 
 - Check the device's certificate. The first one seen is remembered; a different one later is refused with a warning.
-- Sign in (a saved token or password, or the password prompt).
+- Sign in (a saved token or password, or the password prompt). A KVM with two-factor sign-in on asks for the 6-digit code from your authenticator app as well.
 - Start WebRTC video (and audio, if on), and the keyboard and mouse link.
 - If you connected through a new address whose certificate matches a saved device, ask "This is <device>": **Add address** or **Keep separate**.
 - If the KVM's EDID was fitted for another Mac's screen, offer **Refit for this Mac**.
@@ -204,7 +204,8 @@ It's handy for commands, URLs, password manager output (use responsibly), and sh
 
 #### Tips
 
-- The device types the text at its own pace (a few milliseconds per key), so a long paste takes a while to arrive. Overlook sends it in parts of up to 512 characters, one after another, and a second `⇧⌘V` waits for the first to finish. Disconnecting stops a paste that is still being typed.
+- The device types the text at its own pace (a few milliseconds per key), so a long paste takes a while to arrive. Overlook sends it in parts of up to 512 characters, one after another, and a second `⇧⌘V` waits for the first to finish.
+- Past 2,000 characters Overlook asks first, with how long the typing will take. While a paste is typed, the window shows its progress and a **Stop** button; disconnecting stops it too.
 - Characters the target's keymap has no key for (emoji, for example) are skipped by the device.
 - For best reliability, paste smaller chunks when interacting with BIOS/UEFI or slow boot environments.
 
@@ -228,6 +229,8 @@ The menu bar menu lists every connected window under **Connected**, with a check
 Closing a window disconnects it. If it is recording, Overlook asks first; stopping saves the recording so far.
 
 Audio plays from the active window only (the one in front, or the one you used last) unless **Settings › Audio › Play audio from** is set to **All windows**. The setting is the same for every window and takes effect at once; the other windows stay connected, muted, and still record their audio. The microphone always goes to the active window only.
+
+A window you can't see (minimized, on another desktop, or covered by other windows) doesn't draw its video, which saves CPU and GPU. Everything else carries on: audio, recording, screenshots and stream stats, and the picture is current the moment the window comes back.
 
 ### Full-screen controls
 
@@ -509,6 +512,8 @@ A build signed without a Team changes identity every time it's built, so the key
 - Device certificates are pinned on first use, like SSH host keys: the first certificate a device presents is recorded, and later connections must match it. If it changes (for example after a factory reset) Overlook refuses to connect until you accept the new certificate from the prompt or **Forget** the device. Certificates that pass normal system trust are accepted without pinning. Ports 80/8080 use plain HTTP and are not protected.
 - Device auth tokens are stored in your login keychain (one item per device, service `com.rcawston.Overlook.kvm-auth-token`), not in preferences; tokens saved by earlier versions are moved there on first launch. Treat them like passwords. Ad-hoc signed development builds may prompt for keychain access after a rebuild — choose Always Allow.
 - **Save password for this device** (offered wherever a password is entered) keeps the password in the keychain too (service `com.rcawston.Overlook.kvm-password`) and uses it to log back in when the device's token expires. A saved password the device rejects is deleted so you are prompted again. Forgetting a device removes its token, password and pinned certificate.
+- An address added to a saved device is held to the device's pinned certificate. Removing an address deletes its token and saved password (unless another saved device has that address) and keeps its pin, so a different KVM answering there later is reported as a changed certificate.
+- Overlook keeps nothing the KVM sends on disk (no URL cache, no cookies), and the connection log names public, Tailscale and IPv6 link-local addresses by kind rather than writing them out.
 
 ---
 

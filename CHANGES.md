@@ -12,6 +12,11 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Tailscale install**: installTailscale() downloaded a binary over the network, chmod +x'd it in a temp directory and ran it. The installer, and the unused Tailscale manager it was part of, are gone.
 - **Global key monitor**: the menu bar agent's global keyDown monitor was never stored or removed, so it received every keystroke system-wide for the life of the process. It is gone altogether now: the menu bar has no global shortcuts (see "Menu bar menu" under Keyboard shortcuts).
 - **libwebrtc**: pinned to an early-2023 M109 build with memory-safety fixes outstanding. It is now stasel/WebRTC 154.
+- **Two-factor sign-in**: a KVM with two-factor sign-in on could not be signed in to, as it wants the authenticator's 6-digit code after the password. The password prompt now asks for the code when the KVM has it on.
+- **New addresses**: an address added to a saved device got the device's token and saved password but not its pinned certificate, so the first connection there trusted whatever certificate it was shown. The new address now takes the device's pin, and a different certificate is reported as changed.
+- **Removed addresses**: removing an address from a device kept its token and saved password, which went to whatever KVM answered there later once its certificate was accepted. They are now deleted, unless another saved device has that address; the pin is kept.
+- **Replies on disk**: the API and signaling sessions could keep the KVM's replies, its settings and TURN credentials among them, in the app's on-disk URL cache, and cookies in its cookie store; a reply that failed to decode was written to the system log. Neither session caches or keeps cookies now, and an unreadable reply is logged by path, status and size only.
+- **Addresses in the log**: the connection log wrote out public, Tailscale and IPv6 link-local addresses (which can carry a MAC address), and logs get attached to bug reports. They are now named by kind; LAN addresses are written as before.
 
 ## Signaling and connection
 
@@ -66,6 +71,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Natural Scrolling**: this Mac's Natural Scrolling was passed on, so a target with its own setting applied a second one. Overlook now sends the physical direction and the target applies its own preference.
 - **Trackpad scrolling**: a trackpad's point deltas went out as wheel steps, so trackpad scrolling ran far too fast on the target. They are now gathered at 10 points per wheel step.
 - **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
+- **macOS shortcuts**: `⌘Tab`, `⌘Space`, Mission Control and the screenshot keys were always acted on by macOS. They can now go to the target instead, with **Keyboard › macOS Shortcuts Go to Target** or **Settings › Input**.
 
 ## Audio
 
@@ -78,11 +84,16 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Audio toggles**: Audio and Microphone reset to off at every launch while the device choices persisted.
 - **Handle collision**: video offered on the audio handle was also rendered, so the two sessions fought over the view.
 - **Audio unit setup**: a playout or recording unit that failed setup stayed stored, so the next call reported success and audio never played or captured. A failed unit is now discarded and the next call sets it up again.
+- **Recorded audio**: while recording, each audio buffer was copied and handed off from the real-time audio thread, where an allocation can cause a dropout. Buffers now go through a ring allocated up front.
 
 ## Device settings
 
 - **Settings writes**: the device replaces its whole settings file on each write, and Overlook sent only the keys it knows, so every change erased the keys the device's web UI keeps for itself. A change now reads the device's settings first and writes them back with only its own keys changed.
 - **Long paste**: `⌘V` text was cut at 1,024 characters by the device, and a long paste timed out partway through typing.
+- **Large paste**: pasting a large clipboard by mistake started typing it at once, with no way to stop but disconnecting. Past 2,000 characters Overlook now asks first, with how long the typing will take, and a paste shows its progress with a **Stop** button.
+- **Refusals**: a kvmd reply of `ok: false` with HTTP 200 was read as success, so a refused write (setting the EDID, say) looked like it worked. It is now reported as a refusal with the device's message.
+- **Streamer limits**: a device whose streamer limits leave out an H.264 field failed to decode its whole streamer state, so a stall reconnected instead of showing No Signal. Each limit is now optional.
+- **Firmware updates**: the KVM's firmware could be updated only from its web UI. The KVM panel now shows the installed version and, when GL.iNet offers a newer release, its release notes and **Update…**, which downloads and installs it as the web UI does, waits for the restart and reconnects. An orange dot on the gear button and on the menu bar icon says an update is on offer.
 - **Mouse jiggler**: the toggle only wrote the web UI's record of its own switch, so the device's jiggler never started or stopped. It now drives the jiggler and shows what the device reports.
 - **Mouse jiggler on newer firmware**: newer GL.iNet firmware is reported to switch the jiggler with `hid/set_jiggler_config`, which the public kvmd source does not have. Overlook tries it first, falls back to `hid/set_params` when the device answers 404 or 405, and remembers which one the device took for the rest of the connection.
 - **Quality presets**: Overlook's presets didn't match the web UI's (Insane instead of Lossless, and different values), and a missing or unreadable quality showed as Medium. They now match, an unknown quality shows Custom, and on the 4K EDID every preset halves the GOP as the web UI does.
@@ -112,10 +123,16 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Scan probes**: 64 concurrent probes tripped router rate limiting and starved the mDNS browsers; each dead address cost up to six HTTP timeouts.
 - **OCR busy state**: an OCR that found no text left the busy state set.
 - **Empty OCR result**: a drag over an area with no text opened an empty Recognized Text sheet. It now shows a "No text found" notice instead.
-- **Disconnected title**: a disconnected window was titled "Overlook - Overlook / Disconnected". It now names the device chosen in that window ("Overlook - mdesktop / Disconnected"), or is just "Overlook" when none is.
+- **Disconnected title**: a disconnected window was titled "Overlook - Overlook / Disconnected". It now names the device chosen in that window ("mdesktop - Disconnected"), or is just "Overlook" when none is.
+- **Title while video is down**: the title said "Connected" while the video said "Connection Lost". It now says "Connecting…" or "Connection Lost" as the video does, and is shorter: "mdesktop - Connected / 3 ms RTT / …".
 - **Unused code**: removed `HardwareControlManager` and `ContentControlBar`, which nothing used.
 - **Reading order**: Copy Text from Area copied pieces of text in the order Vision found them, splitting lines at wide gaps. Text is now copied top to bottom, left to right, one line per screen line.
 - **Capture menu**: Save Screenshot and Start Recording were enabled without video, then showed a "No video" notice. They are now greyed out until the window's video is showing.
 - **Quick screenshots**: two screenshots in the same second got the same name, and the second overwrote the first. The second is now saved as "(2)".
 - **OCR hang**: detecting text could leave its caller waiting forever if the OCR manager went away mid-call.
+- **Video drawing**: the video view redrew the last frame at the display's refresh rate, copying the whole frame to the GPU each time, on a still screen too. It now draws once per new frame, and not at all while the window can't be seen (minimized, on another desktop, or covered).
+- **OCR work**: OCR mode published a copy of the frame up to 12 times a second, recomputing the window's views each time; it ran a Vision pass every 650 ms on an unchanged screen; and every crop made a new Core Image context. The frame is now read when OCR runs, an unchanged screen reuses the last pass, and one context does every crop.
+- **Timers**: the once-a-second stats and health timers had no tolerance, so macOS could not group their wake-ups with other work; the recording clock published twice a second for a label in whole seconds.
+- **Menu bar list**: with two KVMs connected, only the active window's KVM showed **Disconnect**; the other offered **Connect**. Each connected KVM now shows **Disconnect**, which acts on its own window, and **Show** to bring that window forward. **New Window** replaces Scan, and the trash buttons are gone (forget a KVM in the Connections panel).
+- **Connect from the menu bar**: the window opened for the connect also opened its Connections panel over it.
 - **Filling the screen**: dragging the window to the top of the screen (macOS's Fill) was held to the video's shape, so the window kept the full width and took the height that went with it, taller than the screen; the bottom of the target's screen, its taskbar included, ran off the bottom. It happened some of the time, depending on how macOS resized the window. Only dragging an edge is held to the video's shape now: a filled window keeps the screen's size with black bars at the sides, and the window never takes a shape taller or wider than the screen.
