@@ -1,3 +1,4 @@
+import os
 import Foundation
 import Vision
 import CoreImage
@@ -25,6 +26,8 @@ class OCRManager: ObservableObject {
     nonisolated(unsafe) private var ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .userInitiated)
     nonisolated private let lineReaderOverride: LineReader?
     private let regionDetectorOverride: RegionDetector?
+    /// The last region pass: the frame's checksum and what it found (`detectUnlessUnchanged`).
+    nonisolated let lastDetection = OSAllocatedUnfairLock<RegionDetection?>(uncheckedState: nil)
     /// Click and drag recognitions under way; `isProcessing` stays true until the last one ends.
     private(set) var recognitionsInFlight = 0
 
@@ -53,7 +56,8 @@ class OCRManager: ObservableObject {
         textObservationRequest?.recognitionLevel = .fast
         textObservationRequest?.usesLanguageCorrection = false
         textObservationRequest?.recognitionLanguages = ["en-US", "en-GB"]
-        textObservationRequest?.automaticallyDetectsLanguage = true
+        // The languages are set; detecting them as well only costs time on every pass.
+        textObservationRequest?.automaticallyDetectsLanguage = false
     }
     
     /// The text in an 800-pixel square around `point` (frame fractions, origin bottom-left).
@@ -134,12 +138,32 @@ class OCRManager: ObservableObject {
         let frame = PixelBufferBox(pixelBuffer)
         let detect = regionDetector()
         let queue = ocrQueue
+        let lastDetection = lastDetection
         let regions = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[TextRegion], Error>) in
             queue.async {
-                continuation.resume(with: Result { try detect(frame.pixelBuffer) })
+                continuation.resume(with: Result {
+                    try Self.detectUnlessUnchanged(frame.pixelBuffer, detect: detect, last: lastDetection)
+                })
             }
         }
         recognizedRegions = regions
+        return regions
+    }
+
+    /// OCR mode's region pass runs every 650 ms. On a screen that has not changed since the last
+    /// pass, it finds the same regions: the frame's checksum is compared with the last pass's,
+    /// and when they match the last regions are used instead of running Vision again.
+    nonisolated static func detectUnlessUnchanged(
+        _ pixelBuffer: CVPixelBuffer,
+        detect: RegionDetector,
+        last: OSAllocatedUnfairLock<RegionDetection?>
+    ) throws -> [TextRegion] {
+        let checksum = FrameChecksum.of(pixelBuffer)
+        if let checksum, let cached = last.withLockUnchecked({ $0 }), cached.checksum == checksum {
+            return cached.regions
+        }
+        let regions = try detect(pixelBuffer)
+        last.withLockUnchecked { $0 = checksum.map { RegionDetection(checksum: $0, regions: regions) } }
         return regions
     }
 
@@ -480,5 +504,46 @@ extension OCRManager {
         textObservationRequest?.recognitionLevel = .accurate
         textRecognitionRequest?.usesLanguageCorrection = true
         textObservationRequest?.usesLanguageCorrection = true
+    }
+}
+
+/// A region pass's result, kept with the checksum of the frame it ran on.
+struct RegionDetection {
+    let checksum: UInt64
+    let regions: [TextRegion]
+}
+
+/// A checksum of a frame's first plane (the brightness plane of the NV12 frames OCR reads, or all
+/// of a packed frame), every byte of every row, so a change as small as one typed character
+/// changes it. About a millisecond for a 3456 × 2160 frame, against a Vision pass's hundred or so.
+enum FrameChecksum {
+    static func of(_ buffer: CVPixelBuffer) -> UInt64? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer) else {
+            return nil
+        }
+        let height = planar ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
+        guard height > 0, width > 0 else { return nil }
+        // The bytes that hold pixels: a row's padding past them is left out, since it can hold
+        // anything.
+        let rowBytes = planar ? min(width, stride) : width * max(1, stride / width)
+
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        let words = rowBytes / 8
+        for row in 0..<height {
+            let line = UnsafeRawPointer(base.advanced(by: row * stride))
+            for index in 0..<words {
+                hash = (hash ^ line.loadUnaligned(fromByteOffset: index * 8, as: UInt64.self)) &* 0x0000_0100_0000_01b3
+                hash = (hash << 13) | (hash >> 51)
+            }
+            for index in (words * 8)..<rowBytes {
+                hash = (hash ^ UInt64(line.load(fromByteOffset: index, as: UInt8.self))) &* 0x0000_0100_0000_01b3
+            }
+        }
+        return hash
     }
 }
