@@ -286,6 +286,8 @@ final class StubDevice: @unchecked Sendable {
     struct Response: Sendable {
         var status = 200
         var body: Data
+        /// Sent besides `Content-Type: application/json`.
+        var headers: [String: String] = [:]
 
         /// kvmd's success envelope: `{"ok": true, "result": …}`.
         static func ok(_ result: JSONValue = .object([:])) -> Response {
@@ -439,7 +441,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             url: url,
             statusCode: response.status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": "application/json"].merging(response.headers) { _, extra in extra }
         )!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.body)

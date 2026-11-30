@@ -459,7 +459,7 @@ final class GLKVMClient {
         self.authToken = authToken
         self.log = log
 
-        let config = (sessionConfiguration.copy() as? URLSessionConfiguration) ?? .default
+        let config = Self.deviceSessionConfiguration(from: sessionConfiguration)
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
 
@@ -478,6 +478,19 @@ final class GLKVMClient {
         self.printURLSession = GLKVMURLSession(
             URLSession(configuration: printConfig, delegate: DeviceTrustSessionDelegate(trustStore: trustStore, log: log), delegateQueue: nil)
         )
+    }
+
+    /// `base`, keeping nothing on disk: no URL cache (a device's config and TURN credentials are
+    /// replies) and no cookie store. The token goes in a header set on each request, and a
+    /// login's token is read from the reply's own headers, so neither store is needed.
+    static func deviceSessionConfiguration(from base: URLSessionConfiguration) -> URLSessionConfiguration {
+        let config = (base.copy() as? URLSessionConfiguration) ?? .ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        return config
     }
 
     static let printRequestTimeout: TimeInterval = 120
@@ -565,10 +578,24 @@ final class GLKVMClient {
         do {
             return try decoder.decode(Response.self, from: data)
         } catch {
-            let preview = String(data: data.prefix(512), encoding: .utf8) ?? "<binary \(data.count)B>"
-            NSLog("[Overlook glkvm] decode failed for %@ (status=%d): %@ | body: %@", url.absoluteString, http.statusCode, "\(error)", preview)
+            // The reply itself stays out of the logs: a device's config or TURN credentials are
+            // replies too. Its path (no query), status, size and what was wrong with it are enough.
+            log?.warning(.device, Self.unreadableReplyLine(path: url.path, status: http.statusCode, byteCount: data.count, error: error))
             throw ClientError.decodingFailed
         }
+    }
+
+    /// The log line for a reply that could not be read: never the reply's text.
+    static func unreadableReplyLine(path: String, status: Int, byteCount: Int, error: Error) -> String {
+        let reason: String
+        switch error {
+        case DecodingError.keyNotFound(let key, _): reason = "no \"\(key.stringValue)\""
+        case DecodingError.typeMismatch(let type, let context): reason = "\(context.codingPath.map(\.stringValue).joined(separator: ".")) is not \(type)"
+        case DecodingError.valueNotFound(_, let context): reason = "\(context.codingPath.map(\.stringValue).joined(separator: ".")) is null"
+        case DecodingError.dataCorrupted: reason = "not JSON"
+        default: reason = "unreadable"
+        }
+        return "Could not read the reply to \(path) (HTTP \(status), \(byteCount) bytes): \(reason)"
     }
 
     /// The message in a kvmd error reply (`error_msg`, or `message`), if the body is one.
@@ -639,8 +666,7 @@ final class GLKVMClient {
             return token
         }
 
-        let preview = String(data: data.prefix(512), encoding: .utf8) ?? "<binary \(data.count)B>"
-        NSLog("[Overlook glkvm] login succeeded but no auth token was found. body: %@", preview)
+        log?.warning(.device, "Login answered HTTP \(http.statusCode) with no token (\(data.count) bytes)")
         throw ClientError.decodingFailed
     }
 

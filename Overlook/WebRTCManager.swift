@@ -1379,7 +1379,7 @@ class WebRTCManager: NSObject, ObservableObject {
         let url = normalizedWebSocketURL(rawURL)
         self.log.info(.signaling, "Signaling connect: \(url.absoluteString)")
 
-        let config = URLSessionConfiguration.default
+        let config = GLKVMClient.deviceSessionConfiguration(from: .default)
         // Same host:port as the HTTP API, so the certificate pinned there applies here too.
         let session = URLSession(configuration: config, delegate: DeviceTrustSessionDelegate(log: log), delegateQueue: nil)
         signalingSession = session

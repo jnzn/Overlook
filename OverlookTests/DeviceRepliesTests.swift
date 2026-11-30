@@ -289,8 +289,8 @@ struct DeviceReplyDecodingTests {
 /// The client's calls against a stubbed device giving the replies above.
 @Suite("Device replies: client")
 struct DeviceReplyClientTests {
-    private func device(_ json: String, status: Int = 200) -> StubDevice {
-        StubDevice { _ in StubDevice.Response(status: status, body: Data(json.utf8)) }
+    private func device(_ json: String, status: Int = 200, headers: [String: String] = [:]) -> StubDevice {
+        StubDevice { _ in StubDevice.Response(status: status, body: Data(json.utf8), headers: headers) }
     }
 
     @Test func isInited() async throws {
@@ -425,6 +425,40 @@ struct DeviceReplyClientTests {
             return
         }
         #expect(body == "Forbidden")
+    }
+
+    @Test func deviceSessionsKeepNothingOnDisk() {
+        let config = GLKVMClient.deviceSessionConfiguration(from: .default)
+        #expect(config.urlCache == nil)
+        #expect(config.httpCookieStorage == nil)
+        #expect(config.httpShouldSetCookies == false)
+        #expect(config.httpCookieAcceptPolicy == .never)
+        #expect(config.requestCachePolicy == .reloadIgnoringLocalCacheData)
+    }
+
+    @Test func aLoginsTokenStillComesFromItsCookieHeader() async throws {
+        // With no cookie store, the token is read from the reply's own Set-Cookie header.
+        let stub = device(#"{"ok": true, "result": {}}"#, headers: ["Set-Cookie": "auth_token=c00k1e; Path=/; HttpOnly"])
+        let token = try await stub.makeClient().authLogin(password: "pw")
+        #expect(token == "c00k1e")
+    }
+
+    @Test func anUnreadableReplyIsLoggedWithoutItsText() throws {
+        let secret = #"{"ok": true, "result": {"password": "hunter2"}}"#
+        let error: Error
+        do {
+            _ = try JSONDecoder().decode(GLKVMResponse<GLKVMInitStatus>.self, from: Data(secret.utf8))
+            Issue.record("Expected the reply not to decode")
+            return
+        } catch let caught {
+            error = caught
+        }
+
+        let line = GLKVMClient.unreadableReplyLine(path: "/api/init/is_inited", status: 200, byteCount: secret.utf8.count, error: error)
+
+        #expect(line.hasPrefix("Could not read the reply to /api/init/is_inited (HTTP 200, \(secret.utf8.count) bytes): "))
+        #expect(!line.contains("hunter2"))
+        #expect(!line.contains("password"))
     }
 
     @Test func streamerState() async throws {
