@@ -1529,15 +1529,17 @@ class WebRTCManager: NSObject, ObservableObject {
     /// any modal run-loop tracking: an open menu, a window drag or resize, a scroll tracking
     /// loop. A minute of that is enough for Janus to reap the session at the far end. Every
     /// timer that keeps a connection alive belongs in `.common`.
+    /// `tolerance` is how late macOS may fire it, to group its wake-up with others: none for the
+    /// keepalive, which the far end times, a little for the once-a-second stats and health ticks.
     private static func scheduleCommonModeTimer(
         interval: TimeInterval,
+        tolerance: TimeInterval = 0,
         _ body: @escaping @MainActor () -> Void
     ) -> Timer {
         let timer = Timer(timeInterval: interval, repeats: true) { _ in
             MainActor.assumeIsolated { body() }
         }
-        // Keepalives and stall detection are correctness, not animation: no slack.
-        timer.tolerance = 0
+        timer.tolerance = tolerance
         RunLoop.main.add(timer, forMode: .common)
         return timer
     }
@@ -1991,7 +1993,7 @@ class WebRTCManager: NSObject, ObservableObject {
     
     private func startStatsPolling() {
         connectionTimer?.invalidate()
-        connectionTimer = Self.scheduleCommonModeTimer(interval: 1.0) { [weak self] in
+        connectionTimer = Self.scheduleCommonModeTimer(interval: 1.0, tolerance: 0.1) { [weak self] in
             Task { @MainActor in
                 await self?.measureStreamStats()
             }
@@ -2000,7 +2002,7 @@ class WebRTCManager: NSObject, ObservableObject {
 
     private func startStreamHealthMonitoring() {
         streamHealthTimer?.invalidate()
-        streamHealthTimer = Self.scheduleCommonModeTimer(interval: 1.0) { [weak self] in
+        streamHealthTimer = Self.scheduleCommonModeTimer(interval: 1.0, tolerance: 0.1) { [weak self] in
             guard let self else { return }
             Task { @MainActor in
                 self.streamHealthTick(now: CACurrentMediaTime(), lastFrame: self.lastVideoFrameTimestamp)
