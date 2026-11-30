@@ -580,7 +580,7 @@ struct ManagerMediaRouteTests {
         // One line for the two legs, which carry the same addresses.
         #expect(await messages(containing: "dropped 5 remote candidates").count == 1)
         #expect(await messages(containing: "Video and audio limited to the LAN (chosen network only): dropped 5 remote candidates "
-            + "(100.124.73.6, fe80::9683:c4ff:fed7:d748, fd7a:115c:a1e0::9428:4907, fe80::cd48:fc39:244a:6817, 70.134.225.46 srflx)").count == 1)
+            + "(Tailscale address, link-local address, Tailscale address, link-local address, public address srflx)").count == 1)
     }
 
     @Test func theLogNamesEveryDroppedCandidateIncludingPublicAndIPv6Hosts() async {
@@ -592,8 +592,8 @@ struct ManagerMediaRouteTests {
         await manager.applyRemoteOffer(offer, leg: .video) { applied.append($0.sdp) }
         #expect(applied == [KVMOffer.sdp(KVMOffer.header + KVMOffer.section("video", mid: 0, candidates: [KVMOffer.candidates[0]]))])
         #expect(await messages(containing: "Video and audio limited to the LAN (chosen network only): dropped 8 remote candidates "
-            + "(100.124.73.6, fe80::9683:c4ff:fed7:d748, fd7a:115c:a1e0::9428:4907, fe80::cd48:fc39:244a:6817, 70.134.225.46 srflx, "
-            + "203.0.113.7, 2001:db8::5, fd12:3456::1)").count == 1)
+            + "(Tailscale address, link-local address, Tailscale address, link-local address, public address srflx, "
+            + "public address, public address, fd12:3456::1)").count == 1)
     }
 
     @Test func anOfferWithOnlyPublicCandidatesIsAppliedWholeWithAWarning() async {
@@ -619,7 +619,7 @@ struct ManagerMediaRouteTests {
         await manager.applyRemoteOffer(offer, leg: .video) { applied.append($0.sdp) }
         #expect(applied == [offer])
         #expect(await messages(containing: "keeping all of its candidates for this offer "
-            + "(203.0.113.7, 2001:db8::5, fd12:3456::1)").count == 1)
+            + "(public address, public address, fd12:3456::1)").count == 1)
     }
 
     @Test func allAddressesPassesTheOfferThroughUntouched() async {
@@ -720,5 +720,31 @@ struct NetworkSettingsCaptionTests {
         #expect(MediaAddressesCaption.lines(selected: .all, inEffect: [.all, .chosenNetwork])
             == explanation + ["Takes effect the next time you connect."])
         #expect(MediaAddressesCaption.lines(selected: .all, inEffect: [.all, .all]) == explanation)
+    }
+}
+
+/// What the connection log writes for an address: public, Tailscale and IPv6 link-local
+/// addresses by their kind, the rest as they are.
+@Suite("Logged addresses")
+struct LoggedAddressTests {
+    @Test func addressesThatSayWhereYouAreAreNamedByKind() {
+        #expect(LoggedAddress.redacted("70.134.225.46") == "public address")
+        #expect(LoggedAddress.redacted("2001:db8::5") == "public address")
+        #expect(LoggedAddress.redacted("100.124.73.6") == "Tailscale address")
+        #expect(LoggedAddress.redacted("fd7a:115c:a1e0::9428:4907") == "Tailscale address")
+        #expect(LoggedAddress.redacted("fe80::9683:c4ff:fed7:d748") == "link-local address")
+    }
+
+    @Test func lanAndPrivateAddressesAndNamesAreKept() {
+        for kept in ["192.168.0.131", "10.211.55.2", "172.16.4.1", "127.0.0.1", "169.254.3.4", "fdb2:2c26:f4e4::1", "::1", "abcd.local"] {
+            #expect(LoggedAddress.redacted(kept) == kept, "\(kept)")
+        }
+    }
+
+    @Test func labelsAndPortsKeepTheirRest() {
+        #expect(LoggedAddress.redactedLabel("70.134.225.46 srflx") == "public address srflx")
+        #expect(LoggedAddress.redactedLabel("192.168.0.131:37755") == "192.168.0.131:37755")
+        #expect(LoggedAddress.redactedLabel("100.124.73.6:41641") == "Tailscale address:41641")
+        #expect(LoggedAddress.redactedLabel("fe80::1") == "link-local address")
     }
 }

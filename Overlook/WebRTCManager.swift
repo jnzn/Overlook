@@ -958,7 +958,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 .ice,
                 "\(mediaRoute.limitDescription): the KVM's \(leg) offer has no candidate on that network; "
                     + "keeping all of its candidates for this offer"
-                    + (used.isEmpty ? "" : " (\(used.joined(separator: ", ")))")
+                    + (used.isEmpty ? "" : " (\(used.map(LoggedAddress.redactedLabel).joined(separator: ", ")))")
             )
         } else if !result.dropped.isEmpty {
             let labels = result.dropped.map(\.label)
@@ -969,7 +969,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 log.notice(
                     .ice,
                     "\(mediaRoute.limitDescription): dropped \(count) remote candidate\(count == 1 ? "" : "s") "
-                        + "(\(labels.joined(separator: ", ")))"
+                        + "(\(labels.map(LoggedAddress.redactedLabel).joined(separator: ", ")))"
                 )
             } else {
                 log.debug(.ice, "Dropped the same \(result.dropped.count) remote candidates from the \(leg) offer")
@@ -987,7 +987,7 @@ class WebRTCManager: NSObject, ObservableObject {
         guard let line = ICECandidateLine(candidate) else { return true }
         let keeps = mediaRoute.keepsRemote(line)
         if !keeps {
-            log.debug(.ice, "\(mediaRoute.limitDescription): dropped a trickled remote candidate (\(line.label))")
+            log.debug(.ice, "\(mediaRoute.limitDescription): dropped a trickled remote candidate (\(LoggedAddress.redactedLabel(line.label)))")
         }
         return keeps
     }
@@ -1017,7 +1017,7 @@ class WebRTCManager: NSObject, ObservableObject {
         log.notice(
             .ice,
             "\(mediaRoute.limitDescription): not sending \(new.count) local address\(new.count == 1 ? "" : "es") "
-                + "to the KVM (\(new.joined(separator: ", ")))"
+                + "to the KVM (\(new.map(LoggedAddress.redacted).joined(separator: ", ")))"
         )
     }
 
@@ -2331,7 +2331,7 @@ class WebRTCManager: NSObject, ObservableObject {
         // that "never went down": a Tailscale direct↔DERP transition, a Wi-Fi/Ethernet switch,
         // or a NAT rebinding all show up here first, seconds before anything else notices.
         if let path = video.networkPath {
-            let described = "\(path) → \(video.networkRemoteAddress ?? "?")"
+            let described = "\(path) → \(video.networkRemoteAddress.map(LoggedAddress.redactedLabel) ?? "?")"
             if let previous = lastLoggedCandidatePath, previous != described {
                 self.log.notice(.ice, "Candidate pair changed: \(previous) ⇒ \(described)")
             } else if lastLoggedCandidatePath == nil {

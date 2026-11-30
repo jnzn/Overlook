@@ -104,6 +104,42 @@ struct IPAddress: Hashable, CustomStringConvertible {
     }
 }
 
+/// How the connection log names an ICE address. Logs get attached to bug reports, so an address
+/// that says where this Mac or the KVM is on the internet is named by its kind instead: a public
+/// address is "public address", a Tailscale one "Tailscale address", and an IPv6 link-local one,
+/// which can carry the interface's MAC address, "link-local address". LAN (RFC 1918), loopback,
+/// IPv4 link-local and other private IPv6 (ULA) addresses, and names, are written as they are:
+/// they are what a connection problem is usually about, and they say nothing outside the network.
+enum LoggedAddress {
+    static func redacted(_ address: String) -> String {
+        guard let ip = IPAddress(address) else { return address }
+        if ip.isTailscale { return "Tailscale address" }
+        switch ip.family {
+        case .v4:
+            if ip.isPrivateLAN || ip.isLoopback || ip.isLinkLocal { return address }
+        case .v6:
+            if ip.isLoopback || ip.hasPrefix([0xFC], length: 7) { return address }
+            if ip.isLinkLocal { return "link-local address" }
+        }
+        return "public address"
+    }
+
+    /// A candidate's label ("70.134.225.46 srflx") or an address with its port
+    /// ("192.168.0.131:37755"), with the address redacted and the rest kept.
+    static func redactedLabel(_ label: String) -> String {
+        let parts = label.split(separator: " ", maxSplits: 1).map(String.init)
+        guard let first = parts.first else { return label }
+        let rest = parts.count > 1 ? " " + parts[1] : ""
+        if IPAddress(first) != nil {
+            return redacted(first) + rest
+        }
+        if let colon = first.lastIndex(of: ":"), IPAddress(String(first[..<colon])) != nil {
+            return redacted(String(first[..<colon])) + first[colon...] + rest
+        }
+        return label
+    }
+}
+
 enum MediaNetworkRules {
     /// Whether a KVM at `host` can be reached with host candidates alone, so a connect to it needs
     /// no public STUN server: RFC 1918, loopback and link-local IPv4, Tailscale (100.64.0.0/10,
