@@ -156,6 +156,82 @@ struct RemotePasteTests {
         await latch.open()
     }
 
+    // MARK: - Large pastes and Stop
+
+    @Test func aLargePasteIsHeldUntilConfirmed() async throws {
+        let text = String(repeating: "x", count: InputManager.largePasteThreshold + 1)
+
+        input.requestPaste(text)
+        #expect(input.pendingLargePaste?.characterCount == InputManager.largePasteThreshold + 1)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(prints.isEmpty)
+
+        input.confirmLargePaste()
+        #expect(input.pendingLargePaste == nil)
+        #expect(await waitUntil { prints.map(\.bodyText).joined() == text })
+    }
+
+    @Test func aCancelledLargePasteSendsNothing() async throws {
+        input.requestPaste(String(repeating: "x", count: InputManager.largePasteThreshold + 1))
+        input.cancelLargePaste()
+        input.confirmLargePaste()  // nothing left to confirm
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(prints.isEmpty)
+        #expect(input.pendingLargePaste == nil)
+    }
+
+    @Test func aPasteAtTheThresholdIsNotAsked() async throws {
+        input.requestPaste(String(repeating: "x", count: InputManager.largePasteThreshold))
+        #expect(input.pendingLargePaste == nil)
+        #expect(await waitUntil { !prints.isEmpty })
+    }
+
+    @Test func aDisconnectDropsAHeldPaste() {
+        input.requestPaste(String(repeating: "x", count: InputManager.largePasteThreshold + 1))
+        input.setGLKVMClient(nil)
+        #expect(input.pendingLargePaste == nil)
+    }
+
+    @Test func progressIsShownAndStopEndsThePaste() async throws {
+        let latch = Latch()
+        device.setHandler { request in
+            if request.path == "/api/hid/print", request.bodyText.hasPrefix("y") {
+                await latch.wait()
+            }
+            return .ok()
+        }
+        let part = RemotePasteQueue.maxScalarsPerPart
+        let text = String(repeating: "x", count: part) + String(repeating: "y", count: part) + "z"
+
+        let paste = try #require(input.pasteToRemote(text))
+        #expect(await waitUntil { input.pasteProgress?.partsDone == 1 })
+        #expect(input.pasteProgress?.partCount == 3)
+        #expect(input.pasteProgress?.characterCount == part * 2 + 1)
+
+        input.stopPaste()
+        await paste.value
+        #expect(input.pasteProgress == nil)
+        #expect(await waitUntil { device.cancelledRequests.contains { $0.path == "/api/hid/print" } })
+        #expect(prints.count == 2)
+        await latch.open()
+    }
+
+    @Test func progressEndsWhenThePasteIsDone() async throws {
+        let paste = try #require(input.pasteToRemote("hello"))
+        await paste.value
+        #expect(input.pasteProgress == nil)
+    }
+
+    @Test func theNoticeAndTheQuestionSayHowMuch() {
+        #expect(InputManager.typingTimeDescription(characters: 2_500) == "25 seconds")
+        #expect(InputManager.typingTimeDescription(characters: 6_000) == "1 minute")
+        #expect(InputManager.typingTimeDescription(characters: 12_345) == "3 minutes")
+        let progress = RemotePasteQueue.Progress(characterCount: 12_345, partCount: 25, partsDone: 1)
+        #expect(PasteProgressView.title(for: progress) == "Pasting \(512.formatted()) of \(12_345.formatted()) characters")
+        #expect(PasteProgressView.title(for: RemotePasteQueue.Progress(characterCount: 5, partCount: 1, partsDone: 0)) == "Pasting 5 characters")
+    }
+
     @Test func nothingIsPastedWithoutADeviceOrText() throws {
         #expect(input.pasteToRemote("   \n") == nil)
         input.setGLKVMClient(nil)

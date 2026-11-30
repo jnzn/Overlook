@@ -450,6 +450,48 @@ struct CaptureNoticeView: View {
     }
 }
 
+/// A paste being typed into the target: how far it has got, and Stop.
+struct PasteProgressView: View {
+    let progress: RemotePasteQueue.Progress
+    let onStop: () -> Void
+
+    /// "Pasting 512 of 12,345 characters", counted in whole parts.
+    static func title(for progress: RemotePasteQueue.Progress) -> String {
+        let total = progress.characterCount
+        guard progress.partCount > 1 else {
+            return "Pasting \(total.formatted()) characters"
+        }
+        let done = min(total, progress.partsDone * RemotePasteQueue.maxScalarsPerPart)
+        return "Pasting \(done.formatted()) of \(total.formatted()) characters"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "keyboard")
+                .foregroundStyle(.secondary)
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Self.title(for: progress))
+                    .font(.callout.weight(.medium))
+                if progress.partCount > 1 {
+                    ProgressView(value: Double(progress.partsDone), total: Double(progress.partCount))
+                        .progressViewStyle(.linear)
+                        .frame(width: 180)
+                }
+            }
+            Button("Stop", action: onStop)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+        .frame(maxWidth: 420)
+    }
+}
+
 // MARK: - Capture menu (menu bar of the app)
 
 /// The Capture menu. Its shortcuts work when the window has focus and keys are not being sent to

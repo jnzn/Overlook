@@ -185,6 +185,20 @@ class InputManager: ObservableObject {
     private var hidCommandTail: Task<Void, Never>?
     /// ⇧⌘V pastes, typed one at a time through the device's `hid/print`.
     private let remotePaste = RemotePasteQueue()
+    /// The paste being typed, for the window's "Pasting… Stop" notice; nil when none is.
+    @Published private(set) var pasteProgress: RemotePasteQueue.Progress?
+    /// A paste past `largePasteThreshold` characters, held until it is confirmed or cancelled.
+    @Published private(set) var pendingLargePaste: PendingPaste?
+
+    struct PendingPaste {
+        let text: String
+        let characterCount: Int
+        let after: Task<Void, Never>?
+    }
+
+    /// More than this many characters is asked about first: the device types them one key at a
+    /// time, and a clipboard holding a log or a file can take many minutes to type.
+    static let largePasteThreshold = 2_000
     /// True when no paste is queued or being typed.
     var isPasteIdle: Bool { remotePaste.isIdle }
     /// Tries the HID socket again after it drops, until one opens (`scheduleHIDReconnect`).
@@ -361,6 +375,9 @@ class InputManager: ObservableObject {
         }
 
         configureSystemShortcutTap()
+        remotePaste.onProgress = { [weak self] progress in
+            self?.pasteProgress = progress
+        }
         // `@Published` sends the new value before it is stored, so it is passed along.
         systemShortcutsWatch = self.inputPreferences.$sendsSystemShortcuts
             .dropFirst()
@@ -426,6 +443,7 @@ class InputManager: ObservableObject {
         // A paste belongs to the device it was started on. It must not go on typing after a
         // disconnect, or into a target this window no longer shows.
         remotePaste.cancelAll()
+        pendingLargePaste = nil
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
         cancelDisplayWake()
@@ -464,6 +482,7 @@ class InputManager: ObservableObject {
         if viewOnly {
             bootKeys.stop(.viewOnly)
             remotePaste.cancelAll()
+            pendingLargePaste = nil
             cancelDisplayWake()
             stopFullInputCapture()
             // A move already accumulated for the sender must not go out after this.
@@ -768,6 +787,7 @@ class InputManager: ObservableObject {
     func shutdown() async {
         bootKeys.stop(.disconnected)
         remotePaste.cancelAll()
+        pendingLargePaste = nil
         cancelDisplayWake()
         stopFullInputCapture()  // unlocks the pointer, which queues releases for held buttons
         stopMouseMoveSender()
@@ -1367,7 +1387,43 @@ class InputManager: ObservableObject {
     func pasteClipboardToRemote(after: Task<Void, Never>? = nil) {
         guard glkvmClient != nil else { return }
         guard let text = readClipboardText() else { return }
+        requestPaste(text, after: after)
+    }
+
+    /// Pastes `text`, or holds it as `pendingLargePaste` when it is past `largePasteThreshold`
+    /// characters, until `confirmLargePaste` or `cancelLargePaste`.
+    func requestPaste(_ text: String, after: Task<Void, Never>? = nil) {
+        guard !isViewOnly, glkvmClient != nil else { return }
+        let count = text.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if count > Self.largePasteThreshold {
+            pendingLargePaste = PendingPaste(text: text, characterCount: count, after: after)
+            return
+        }
         pasteToRemote(text, after: after)
+    }
+
+    func confirmLargePaste() {
+        guard let pending = pendingLargePaste else { return }
+        pendingLargePaste = nil
+        pasteToRemote(pending.text, after: pending.after)
+    }
+
+    func cancelLargePaste() {
+        pendingLargePaste = nil
+    }
+
+    /// Stops the paste being typed and any queued behind it.
+    func stopPaste() {
+        remotePaste.cancelAll()
+    }
+
+    /// What a paste of `characters` costs in typing, at the device's fastest: kvmd waits 5 ms
+    /// before each key event and a character takes at least two (down, up).
+    static func typingTimeDescription(characters: Int) -> String {
+        let seconds = Int((Double(characters) * 0.01).rounded(.up))
+        if seconds < 60 { return "\(seconds) second\(seconds == 1 ? "" : "s")" }
+        let minutes = Int((Double(seconds) / 60).rounded(.up))
+        return "\(minutes) minute\(minutes == 1 ? "" : "s")"
     }
 
     /// Types `text` into the target, after any paste still under way and after `after`. Internal

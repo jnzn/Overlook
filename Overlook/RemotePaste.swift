@@ -23,8 +23,17 @@ final class RemotePasteQueue {
     /// enough that a long paste is not slowed by a request per handful of characters.
     nonisolated static let maxScalarsPerPart = 512
 
+    /// How far the paste being typed has got: shown in the window with a Stop button.
+    struct Progress: Equatable {
+        let characterCount: Int
+        let partCount: Int
+        var partsDone: Int
+    }
+
     private var tail: Task<Void, Never>?
     private var pastes: [UUID: Task<Void, Never>] = [:]
+    /// Told when a paste starts, after each part, and when it ends or is stopped (nil).
+    var onProgress: ((Progress?) -> Void)?
 
     /// True when no paste is queued or under way.
     var isIdle: Bool { pastes.isEmpty }
@@ -41,8 +50,13 @@ final class RemotePasteQueue {
         let task = Task { [weak self] in
             await previous?.value
             await after?.value
-            await Self.type(parts, characterCount: characterCount, to: client, log: log)
+            await Self.type(parts, characterCount: characterCount, to: client, log: log) { progress in
+                self?.onProgress?(progress)
+            }
             self?.pastes[id] = nil
+            if self?.pastes.isEmpty == true {
+                self?.onProgress?(nil)
+            }
         }
         pastes[id] = task
         tail = task
@@ -56,10 +70,19 @@ final class RemotePasteQueue {
         }
         pastes.removeAll()
         tail = nil
+        onProgress?(nil)
     }
 
-    private static func type(_ parts: [String], characterCount: Int, to client: GLKVMClient, log: SessionLog) async {
+    private static func type(
+        _ parts: [String],
+        characterCount: Int,
+        to client: GLKVMClient,
+        log: SessionLog,
+        report: (Progress) -> Void
+    ) async {
         guard !Task.isCancelled else { return }
+        var progress = Progress(characterCount: characterCount, partCount: parts.count, partsDone: 0)
+        report(progress)
         let keymap = try? await client.getSystemConfig().keymap
         log.info(.hid, parts.count > 1
             ? "Pasting \(characterCount) characters in \(parts.count) parts"
@@ -71,6 +94,8 @@ final class RemotePasteQueue {
             }
             do {
                 try await client.hidPrint(text: part, keymap: keymap)
+                progress.partsDone = index + 1
+                report(progress)
             } catch {
                 if Task.isCancelled {
                     log.notice(.hid, "Paste stopped during part \(index + 1) of \(parts.count)")

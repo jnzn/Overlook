@@ -232,8 +232,13 @@ struct ContentView: View {
 
             // The session's own notice (the device is open in another window) and the refit
             // offer stay until answered; a capture notice can come and go under them.
-            if refitOffer.offer != nil || session.sessionNotice != nil || captureManager.notice != nil {
+            if refitOffer.offer != nil || session.sessionNotice != nil || captureManager.notice != nil
+                || inputManager.pasteProgress != nil {
                 VStack(alignment: .trailing, spacing: 8) {
+                    if let progress = inputManager.pasteProgress {
+                        PasteProgressView(progress: progress, onStop: { inputManager.stopPaste() })
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     if let offer = refitOffer.offer {
                         RefitOfferView(
                             offer: offer,
@@ -512,6 +517,20 @@ struct ContentView: View {
                     pendingPasswordDevice = nil
                 }
             )
+        }
+        .alert(
+            "Paste \((inputManager.pendingLargePaste?.characterCount ?? 0).formatted()) characters?",
+            isPresented: Binding(
+                get: { inputManager.pendingLargePaste != nil },
+                set: { if !$0 { inputManager.cancelLargePaste() } }
+            )
+        ) {
+            Button("Paste") { inputManager.confirmLargePaste() }
+            Button("Cancel", role: .cancel) { inputManager.cancelLargePaste() }
+        } message: {
+            Text("The KVM types them one key at a time, which takes at least "
+                + InputManager.typingTimeDescription(characters: inputManager.pendingLargePaste?.characterCount ?? 0)
+                + ". Stop in the window ends it.")
         }
         .alert(
             "Connection Failed",
