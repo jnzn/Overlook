@@ -219,6 +219,10 @@ It's handy for commands, URLs, password manager output (use responsibly), and sh
 
 Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second KVM. A KVM is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the KVM you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
 
+Clicking Overlook's menu bar item lists your KVMs. **Connect** opens one in the window you used last if that window is free, and in a new window if it isn't; for a KVM that is already open, it brings that window forward. **Disconnect** disconnects the window you used last, and the trash button forgets a saved KVM. Right-click the item for the menu bar menu.
+
+<img src="docs/images/menu-bar.png" alt="Overlook's menu bar list: two KVMs, one connected with Disconnect, one with Connect, and Scan and Quit" width="314">
+
 The menu bar menu lists every connected window under **Connected**, with a checkmark on the one it acts on and **● rec** after any that is recording; choosing another brings its window forward and makes it the one acted on. **Save Screenshot**, **Start/Stop Recording** and **Disconnect** *device* below the list act on that window only.
 
 Closing a window disconnects it. If it is recording, Overlook asks first; stopping saves the recording so far.
