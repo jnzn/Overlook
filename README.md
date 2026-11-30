@@ -444,10 +444,20 @@ The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connec
 - **Firmware**: the version the KVM runs. Overlook asks the KVM on connect, and every 12 hours while connected, whether GL.iNet offers a newer release. When it does, an orange dot appears on the gear button and on Overlook's menu-bar icon, and the panel shows **Update available** with the release notes.
   - **Update…** downloads the release on the KVM, with progress and Cancel, then installs it, keeping the KVM's settings. The KVM restarts, which takes a few minutes, and the window reconnects when it is back. If it hasn't answered after 3 minutes, **Search for KVM** looks for it at another address (see [The KVM has a new address](#the-kvm-has-a-new-address)).
   - A download whose signature the KVM rejects is not installed. Don't unplug the KVM while it updates.
+- **Timezone**: the KVM's timezone, from the list it offers, with its clock under it.
+
+The web UI's **Language** is kept by your browser, not by the KVM, so it has no row here; Overlook follows macOS.
+
+#### Network
+
+- **Hostname**: the KVM's name on the network. Type a new one and click **Save**.
+- **Ethernet**: **DHCP** or **Static IP**, with what the KVM uses now underneath. A KVM on Wi-Fi says **Not in use** here. Static IP opens fields for the address, netmask, gateway and two DNS servers (the second optional); **Apply…** asks first, as the KVM may move to another address. If the window was connected through the old address, the saved KVM takes the new one and the window reconnects there. After switching to DHCP the KVM may come back somewhere new: **Search for KVM…** finds it.
+- **Wi-Fi** (models that have it): the network it's connected to, with the address that network gave it, the band and the signal; or that its hotspot is on. Change Wi-Fi in the KVM's web page.
 
 #### Advanced
 
-- Reset KVM.
+- **Reset Input and Video**: restarts the KVM's keyboard and mouse and its video streamer. Its settings stay.
+- **Reset KVM**: **Reset to Factory Settings…** erases the KVM's settings, network, password and certificate, and restarts it. You type the KVM's name to confirm. Overlook then disconnects and forgets its sign-in and certificate; set the KVM up again in its web page before connecting.
 
 ---
 

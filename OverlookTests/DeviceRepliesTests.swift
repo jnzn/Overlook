@@ -403,6 +403,101 @@ struct DeviceReplyClientTests {
         #expect(stub.requests(to: "/api/upgrade/version").count == 1)
     }
 
+    @Test func networkConfigReadsAsTheWebUIWritesIt() async throws {
+        let stub = device(#"{"ok": true, "result": {"config": {"mode": "static", "ip_address": "192.168.0.131", "netmask": "255.255.255.0", "gateway": "192.168.0.1", "dns_servers": "192.168.0.1,1.1.1.1"}}}"#)
+        let config = try await stub.makeClient().getNetworkConfig()
+        #expect(config == GLKVMNetworkConfig(mode: .staticIP, ipAddress: "192.168.0.131", netmask: "255.255.255.0", gateway: "192.168.0.1", dnsServers: ["192.168.0.1", "1.1.1.1"]))
+        // An array of DNS servers reads the same.
+        #expect(GLKVMNetworkConfig(.object(["mode": .string("dhcp"), "dns_servers": .array([.string("9.9.9.9")])])).dnsServers == ["9.9.9.9"])
+    }
+
+    @Test func aStaticAddressIsSentAsTheWebUISendsIt() async throws {
+        let stub = device(#"{"ok": true, "result": {}}"#)
+        let config = GLKVMNetworkConfig(mode: .staticIP, ipAddress: "192.168.0.140", netmask: "255.255.255.0", gateway: "192.168.0.1", dnsServers: ["192.168.0.1", ""])
+        try await stub.makeClient().setNetworkConfig(config)
+        let sent = try #require(stub.requests(to: "/api/system/set_network_config").first)
+        #expect(sent.method == "POST")
+        #expect(sent.query == ["mode": "static", "ip_address": "192.168.0.140", "netmask": "255.255.255.0", "gateway": "192.168.0.1", "dns_servers": "192.168.0.1"])
+        // DHCP sends the mode alone.
+        #expect(GLKVMNetworkConfig(mode: .dhcp, ipAddress: "1.2.3.4").queryItems == [URLQueryItem(name: "mode", value: "dhcp")])
+    }
+
+    @Test func aStaticSettingIsCheckedBeforeItIsSent() {
+        var config = GLKVMNetworkConfig(mode: .staticIP, ipAddress: "192.168.0.140", netmask: "255.255.255.0", gateway: "192.168.0.1", dnsServers: ["192.168.0.1"])
+        #expect(config.isValidStatic)
+        config.netmask = "255.0.255.0"
+        #expect(!config.isValidStatic)
+        config.netmask = "255.255.255.0"
+        config.dnsServers = []
+        #expect(!config.isValidStatic)
+        config.dnsServers = ["192.168.0.1", "not-an-address"]
+        #expect(!config.isValidStatic)
+        #expect(GLKVMNetworkConfig(mode: .dhcp).isValidStatic)
+    }
+
+    @Test func theClockAndTimezonesRead() async throws {
+        let time = GLKVMSystemTime(.object(["timezone_name": .string("America/Chicago"), "time": .int(1_796_000_000)]))
+        #expect(time.timezoneName == "America/Chicago")
+        #expect(time.date == Date(timeIntervalSince1970: 1_796_000_000))
+        #expect(GLKVMSystemTime(.object(["timestamp": .int(1_796_000_000_123)])).date == Date(timeIntervalSince1970: 1_796_000_000.123))
+
+        let names = device(#"{"ok": true, "result": {"timezones": ["America/Chicago", "Europe/London"]}}"#)
+        #expect(try await names.makeClient().getTimezoneList() == ["America/Chicago", "Europe/London"])
+        let objects = device(#"{"ok": true, "result": {"timezones": [{"name": "UTC"}]}}"#)
+        #expect(try await objects.makeClient().getTimezoneList() == ["UTC"])
+    }
+
+    @Test func wifiStatusSaysWhatItIsOn() async throws {
+        let stub = StubDevice { request in
+            switch request.path {
+            case "/api/repeater/get_status":
+                return .ok(.object(["enable": .bool(true), "connected": .bool(true), "ssid": .string("HomeNet")]))
+            case "/api/ap/status":
+                return .ok(.object(["enable": .bool(false)]))
+            default:
+                return StubDevice.Response(status: 404, body: Data())
+            }
+        }
+        let wifi = try #require(await stub.makeClient().getWiFiStatus())
+        #expect(wifi.summary == "Connected to HomeNet")
+        #expect(GLKVMWiFiStatus(clientEnabled: false, connected: false, ssid: nil, hotspotEnabled: true, hotspotSSID: "GL-RM10").summary == "Hotspot on: GL-RM10")
+        // A model without Wi-Fi answers neither.
+        let none = device(#"{"ok": false, "result": {"error": "NotFound"}}"#, status: 404)
+        #expect(await (try none.makeClient()).getWiFiStatus() == nil)
+    }
+
+    @Test func theWiFiReplyOfAnRM10Reads() async throws {
+        // As an RM10 on Wi-Fi answered (MAC addresses left out).
+        let stub = StubDevice { request in
+            switch request.path {
+            case "/api/repeater/get_status":
+                return StubDevice.Response(body: Data(#"{"ok": true, "result": {"channel": 157, "connected": true, "enable": true, "freq": 5785, "gateway": "192.168.0.1", "ip": "192.168.0.131", "noise": -92, "signal": -41, "snr": 51, "ssid": "ZOOKEEPER"}}"#.utf8))
+            default:
+                return StubDevice.Response(status: 400, body: Data(#"{"ok": false, "result": {"error": "Error", "error_msg": "Failed to get ap status"}}"#.utf8))
+            }
+        }
+        let wifi = try #require(await (try stub.makeClient()).getWiFiStatus())
+        #expect(wifi.summary == "Connected to ZOOKEEPER")
+        #expect(wifi.detail == "192.168.0.131 · 5 GHz · signal excellent (-41 dBm)")
+    }
+
+    @Test func aKVMOnWiFiRefusesItsEthernetSettings() async throws {
+        let stub = device(#"{"ok": false, "result": {"error": "Error", "error_msg": "Ethernet service not found"}}"#, status: 400)
+        let error = await clientError { _ = try await stub.makeClient().getNetworkConfig() }
+        guard case .httpError(400, let body)? = error else {
+            Issue.record("Expected a refusal, got \(String(describing: error))")
+            return
+        }
+        #expect(body == "Ethernet service not found")
+    }
+
+    @Test func theFactoryResetNeedsTheKVMsName() {
+        #expect(FactoryResetSheet.matches("Surface KVM", deviceName: "Surface KVM"))
+        #expect(FactoryResetSheet.matches("  surface kvm ", deviceName: "Surface KVM"))
+        #expect(!FactoryResetSheet.matches("Surface", deviceName: "Surface KVM"))
+        #expect(!FactoryResetSheet.matches("", deviceName: "Surface KVM"))
+    }
+
     @Test func anExpiredTokenIsA401WithKvmdsMessage() async {
         let stub = device(KvmdReplies.unauthorized, status: 401)
 

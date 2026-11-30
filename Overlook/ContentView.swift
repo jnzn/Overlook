@@ -446,6 +446,8 @@ struct ContentView: View {
             settingsPanelModel.reconnectSession = { reconnect() }
             settingsPanelModel.searchForKVM = { searchForKVM($0) }
             settingsPanelModel.searchChoices = { searchChoices() }
+            settingsPanelModel.moveToAddress = { address, connect in moveDevice(to: address, connect: connect) }
+            settingsPanelModel.kvmWasReset = { kvmWasReset() }
 
             updateInputCaptureForUIOverlays()
 
@@ -791,6 +793,35 @@ struct ContentView: View {
                 session.kvmSearch = .failed("Overlook has no certificate on record for \(saved.displayName), so it can't tell which KVM it is. Use Scan in the Connections panel.")
             }
         }
+    }
+
+    /// After the KVM panel gave the KVM a new static address: the saved device takes it, held
+    /// to the device's pin, and when the window was connected through the old one it connects
+    /// to the new one once the KVM has had a moment to move.
+    private func moveDevice(to address: DeviceAddress, connect: Bool) {
+        guard let (saved, last) = searchTarget,
+              let pin = ([last] + saved.addresses).lazy.compactMap({ kvmDeviceManager.trustStore.pinnedFingerprint(host: $0.host, port: $0.port) }).first,
+              let moved = kvmDeviceManager.relocate(saved, to: address, pin: pin) else { return }
+        guard connect else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            connectToDevice(moved.via(address))
+        }
+    }
+
+    /// After a factory reset from the KVM panel.
+    private func kvmWasReset() {
+        guard let device = connection.connectedDevice else { return }
+        let saved = kvmDeviceManager.savedDevice(containing: device.address) ?? device
+        session.disconnect()
+        kvmDeviceManager.forgetSignInAndCertificate(of: saved)
+        session.sessionNotice = CaptureManager.Notice(
+            title: "\(saved.displayName) is resetting to factory settings.",
+            detail: "Set it up again in its web page, then connect. Overlook will ask for its new password and remember its new certificate.",
+            fileURL: nil,
+            isError: false,
+            systemImage: "arrow.counterclockwise"
+        )
     }
 
     /// The saved device a search looks for, and the address it was last reached at.

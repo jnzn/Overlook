@@ -40,6 +40,25 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var keymaps: GLKVMHidKeymapsState?
     @Published var streamerState: GLKVMStreamerState?
     @Published var isCheckingFirmware = false
+    // System and network, each nil until read (or when the KVM doesn't answer for it).
+    @Published var systemTime: GLKVMSystemTime?
+    @Published var timezones: [String] = []
+    @Published var hostname: String?
+    @Published var networkConfig: GLKVMNetworkConfig?
+    /// Why the Ethernet settings weren't read, from the KVM's refusal: "Ethernet service not
+    /// found" on a KVM using Wi-Fi.
+    @Published var networkConfigUnavailable: String?
+    /// Nil on a model without Wi-Fi.
+    @Published var wifi: GLKVMWiFiStatus?
+    @Published var isApplyingNetwork = false
+    @Published var isResettingKVM = false
+    /// The window moves its saved device to `address` after a static-address change: held to
+    /// the device's pin, and connected to there when `connect` is true (the session was on the
+    /// old address).
+    var moveToAddress: ((DeviceAddress, _ connect: Bool) -> Void)?
+    /// The window after a factory reset: disconnect, and forget the device's sign-in and pin.
+    var kvmWasReset: (() -> Void)?
+
     /// Where a firmware update started from this panel has got to.
     @Published var firmwareUpdate: FirmwareUpdatePhase = .idle
     /// The update itself. Held here, not by the panel's view, so it carries on while the panel is

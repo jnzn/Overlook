@@ -788,6 +788,22 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         deviceRemovals.send(.forgotten(id: forgottenID, addresses: addresses))
     }
 
+    /// After a factory reset: the KVM has a new password and a new certificate, so the device's
+    /// token, saved password and certificate pin are deleted at each of its addresses. The saved
+    /// device itself, its name and addresses, stays.
+    func forgetSignInAndCertificate(of device: KVMDevice) {
+        let addresses = savedDevice(containing: device.address)?.addresses ?? device.addresses
+        for address in Set(addresses + [device.address]) {
+            credentials.deleteToken(host: address.host, port: address.port)
+            credentials.deletePassword(host: address.host, port: address.port)
+            trustStore.reset(host: address.host, port: address.port)
+        }
+        for index in availableDevices.indices where availableDevices[index].id == device.id {
+            availableDevices[index].authToken = ""
+        }
+        clog.notice(.device, "Forgot the sign-in and certificate of \(device.displayName) after its factory reset")
+    }
+
     /// The listed entry at `address`: the one using it, else the one that has it among its
     /// addresses.
     func device(at address: DeviceAddress) -> KVMDevice? {

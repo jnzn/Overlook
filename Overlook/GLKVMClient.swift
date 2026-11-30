@@ -121,6 +121,128 @@ struct GLKVMFirmwareInstall: Decodable {
     var isSignatureRejected: Bool { firmwareValid == true && signatureValid == false }
 }
 
+/// The KVM's clock: `api/system/time`. Read leniently: the reply's fields are not documented.
+struct GLKVMSystemTime: Equatable {
+    /// An IANA name, such as `America/Chicago`.
+    var timezoneName: String?
+    /// The KVM's time now, when the reply carries it (seconds or milliseconds since 1970).
+    var date: Date?
+
+    init(timezoneName: String?, date: Date?) {
+        self.timezoneName = timezoneName
+        self.date = date
+    }
+
+    init(_ value: JSONValue) {
+        timezoneName = value["timezone_name"]?.stringValue ?? value["timezone"]?.stringValue
+        let stamp = ["time", "timestamp", "unix_time", "now"].lazy.compactMap { value[$0]?.doubleValue }.first
+        date = stamp.map { Date(timeIntervalSince1970: $0 > 100_000_000_000 ? $0 / 1000 : $0) }
+    }
+}
+
+/// The KVM's Ethernet settings: `api/system/get_network_config`.
+struct GLKVMNetworkConfig: Equatable {
+    enum Mode: String, Equatable { case dhcp, staticIP = "static" }
+
+    var mode: Mode
+    var ipAddress: String
+    var netmask: String
+    var gateway: String
+    var dnsServers: [String]
+
+    init(mode: Mode, ipAddress: String = "", netmask: String = "", gateway: String = "", dnsServers: [String] = []) {
+        self.mode = mode
+        self.ipAddress = ipAddress
+        self.netmask = netmask
+        self.gateway = gateway
+        self.dnsServers = dnsServers
+    }
+
+    /// From the reply's `config` (or the reply itself). DNS servers come as a comma-separated
+    /// string or an array.
+    init(_ value: JSONValue) {
+        let config = value["config"] ?? value
+        mode = config["mode"]?.stringValue.flatMap(Mode.init(rawValue:)) ?? .dhcp
+        ipAddress = config["ip_address"]?.stringValue ?? config["ip"]?.stringValue ?? ""
+        netmask = config["netmask"]?.stringValue ?? ""
+        gateway = config["gateway"]?.stringValue ?? ""
+        let dns = config["dns_servers"] ?? config["dns"]
+        if case .array(let items)? = dns {
+            dnsServers = items.compactMap(\.stringValue)
+        } else {
+            dnsServers = (dns?.stringValue ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+    }
+
+    /// What `api/system/set_network_config` is sent, as the web UI sends it: the mode, and for a
+    /// static address the address fields with the DNS servers joined by a comma.
+    var queryItems: [URLQueryItem] {
+        var items = [URLQueryItem(name: "mode", value: mode.rawValue)]
+        if mode == .staticIP {
+            items += [
+                URLQueryItem(name: "ip_address", value: ipAddress),
+                URLQueryItem(name: "netmask", value: netmask),
+                URLQueryItem(name: "gateway", value: gateway),
+                URLQueryItem(name: "dns_servers", value: dnsServers.filter { !$0.isEmpty }.joined(separator: ",")),
+            ]
+        }
+        return items
+    }
+
+    /// Whether a static setting can be sent: IPv4 address, gateway and first DNS server, a
+    /// contiguous netmask, and a second DNS server that is empty or an address, as the web UI
+    /// checks before sending.
+    var isValidStatic: Bool {
+        guard mode == .staticIP else { return true }
+        let required = [ipAddress, gateway, dnsServers.first ?? ""]
+        return required.allSatisfy { AddressTag.ipv4Octets($0) != nil }
+            && LocalSweep.prefixLength(ofNetmask: netmask) != nil
+            && dnsServers.dropFirst().allSatisfy { $0.isEmpty || AddressTag.ipv4Octets($0) != nil }
+    }
+}
+
+/// The KVM's Wi-Fi, on models that have it: `api/repeater/get_status` (joined to a network as a
+/// client) and `api/ap/status` (its own hotspot).
+struct GLKVMWiFiStatus: Equatable {
+    var clientEnabled: Bool
+    var connected: Bool
+    var ssid: String?
+    /// The address the network gave the KVM (`ip`).
+    var ipAddress: String? = nil
+    /// dBm (`signal`), such as -41.
+    var signal: Int? = nil
+    /// MHz (`freq`), such as 5785.
+    var frequency: Int? = nil
+    var hotspotEnabled: Bool
+    var hotspotSSID: String?
+
+    /// The address, band and signal while connected: "192.168.0.131 · 5 GHz · signal excellent
+    /// (-41 dBm)". Signal words follow the web UI's bars (above -50, -75 and -99 dBm).
+    var detail: String? {
+        guard connected, !hotspotEnabled else { return nil }
+        var parts: [String] = []
+        if let ipAddress { parts.append(ipAddress) }
+        if let frequency { parts.append(frequency >= 5000 ? (frequency >= 5925 ? "6 GHz" : "5 GHz") : "2.4 GHz") }
+        if let signal {
+            let word = signal > -50 ? "excellent" : signal > -75 ? "good" : signal > -99 ? "fair" : "weak"
+            parts.append("signal \(word) (\(signal) dBm)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// One line for the panel.
+    var summary: String {
+        if hotspotEnabled {
+            return hotspotSSID.map { "Hotspot on: \($0)" } ?? "Hotspot on"
+        }
+        guard clientEnabled else { return "Off" }
+        if connected {
+            return ssid.map { "Connected to \($0)" } ?? "Connected"
+        }
+        return "Not connected"
+    }
+}
+
 /// What the KVM panel shows about a KVM's firmware.
 struct FirmwareStatus: Equatable {
     /// The version the KVM runs, as it reports it.
@@ -790,6 +912,96 @@ final class GLKVMClient {
             path: "api/upgrade/compare",
             responseType: GLKVMResponse<GLKVMFirmwareVersions>.self
         ).result
+    }
+
+    // MARK: - System and network
+
+    /// A GET for the undocumented system and network replies, read as JSON. A failure goes to
+    /// the connection log with the KVM's reason (a KVM on Wi-Fi refuses the Ethernet settings,
+    /// one without a hotspot its status). Replies themselves aren't logged: the Wi-Fi status
+    /// carries the KVM's and its access point's MAC addresses.
+    private func loggedGET(_ path: String) async throws -> JSONValue {
+        do {
+            return try await request(method: "GET", path: path, responseType: GLKVMResponse<JSONValue>.self).result
+        } catch {
+            log?.notice(.device, "KVM reply \(path): failed (\(error))")
+            throw error
+        }
+    }
+
+    func getSystemTime() async throws -> GLKVMSystemTime {
+        GLKVMSystemTime(try await loggedGET("api/system/time"))
+    }
+
+    /// IANA timezone names the KVM accepts, from `{timezones: [...]}` (names, or objects with a
+    /// `name` or `value`).
+    func getTimezoneList() async throws -> [String] {
+        let result = try await request(method: "GET", path: "api/system/timezone/list", responseType: GLKVMResponse<JSONValue>.self).result
+        guard case .array(let items) = result["timezones"] ?? result else { return [] }
+        return items.compactMap { $0.stringValue ?? $0["name"]?.stringValue ?? $0["value"]?.stringValue }
+    }
+
+    func setTimezone(_ name: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/timezone",
+            query: [URLQueryItem(name: "timezone", value: name)],
+            responseType: GLKVMReplyStatus.self
+        )
+    }
+
+    func getHostname() async throws -> String {
+        let result = try await loggedGET("api/system/get_hostname")
+        return result["hostname"]?.stringValue ?? result.stringValue ?? ""
+    }
+
+    func setHostname(_ hostname: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/set_hostname",
+            query: [URLQueryItem(name: "hostname", value: hostname)],
+            responseType: GLKVMReplyStatus.self
+        )
+    }
+
+    /// Throws the KVM's refusal when Ethernet isn't in use: 400, "Ethernet service not found".
+    func getNetworkConfig() async throws -> GLKVMNetworkConfig {
+        GLKVMNetworkConfig(try await loggedGET("api/system/get_network_config"))
+    }
+
+    /// Changes the KVM's Ethernet settings. With a new address the KVM may stop answering here
+    /// before it replies.
+    func setNetworkConfig(_ config: GLKVMNetworkConfig) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/set_network_config",
+            query: config.queryItems,
+            responseType: GLKVMReplyStatus.self
+        )
+    }
+
+    /// The KVM's Wi-Fi, or nil on a model without it (both calls refused or unanswered).
+    func getWiFiStatus() async -> GLKVMWiFiStatus? {
+        async let clientReply = try? loggedGET("api/repeater/get_status")
+        async let hotspotReply = try? loggedGET("api/ap/status")
+        let client = await clientReply
+        let hotspot = await hotspotReply
+        guard client != nil || hotspot != nil else { return nil }
+        return GLKVMWiFiStatus(
+            clientEnabled: client?["enable"]?.boolValue ?? false,
+            connected: client?["connected"]?.boolValue ?? false,
+            ssid: client?["ssid"]?.stringValue,
+            ipAddress: client?["ip"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+            signal: client?["signal"]?.intValue,
+            frequency: client?["freq"]?.intValue,
+            hotspotEnabled: hotspot?["enable"]?.boolValue ?? false,
+            hotspotSSID: hotspot?["ssid"]?.stringValue
+        )
+    }
+
+    /// Erases the KVM's settings, network and password, and restarts it: `api/upgrade/reset_default`.
+    func resetToFactorySettings() async throws {
+        _ = try await request(method: "POST", path: "api/upgrade/reset_default", responseType: GLKVMReplyStatus.self)
     }
 
     /// Has the KVM download the newest release from GL.iNet; answers with its total size. The

@@ -509,9 +509,7 @@ struct SystemSettingsSection: View {
 
                 FirmwareRow(model: model, actions: actions, title: Self.section.rows[1])
 
-                ForEach(Self.section.rows.dropFirst(2), id: \.self) { title in
-                    NotImplementedRow(title: title)
-                }
+                TimezoneRow(model: model, actions: actions, title: Self.section.rows[2])
             }
             .padding(.top, 6)
         }
@@ -725,22 +723,238 @@ struct FirmwareUpdateProgress: View {
 
 // MARK: - Network
 
-/// The device's network settings, none of which Overlook can change yet. Which addresses video and
-/// audio use is this Mac's, in Settings › Network.
+/// The KVM's own network: its hostname, Ethernet (DHCP or a static address) and Wi-Fi status.
+/// Which addresses video and audio use is this Mac's, in Settings › Network.
 struct NetworkSettingsSection: View {
+    @ObservedObject var model: WebUISettingsPanelModel
     @Binding var isExpanded: Bool
+    let actions: WebUISettingsActions
 
     private static let section = WebUISettingsPanel.PanelSection.network
 
     var body: some View {
         DisclosureGroup(Self.section.title, isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Self.section.rows, id: \.self) { title in
-                    NotImplementedRow(title: title)
+            VStack(alignment: .leading, spacing: 12) {
+                HostnameRow(model: model, actions: actions, title: Self.section.rows[0])
+                EthernetRow(model: model, actions: actions, title: Self.section.rows[1])
+                if let wifi = model.wifi {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(Self.section.rows[2])
+                            Spacer()
+                            Text(wifi.summary)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let detail = wifi.detail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .help("Change Wi-Fi in the KVM's web page")
                 }
             }
             .padding(.top, 6)
         }
+    }
+}
+
+/// The KVM's timezone, from the list it accepts, and its clock.
+struct TimezoneRow: View {
+    @ObservedObject var model: WebUISettingsPanelModel
+    let actions: WebUISettingsActions
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if model.timezones.isEmpty {
+                HStack {
+                    Text(title)
+                    Spacer()
+                    Text(model.systemTime?.timezoneName ?? "Unknown")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Picker(title, selection: Binding(
+                    get: { model.systemTime?.timezoneName ?? "" },
+                    set: { name in Task { await actions.setTimezone(name) } }
+                )) {
+                    if model.systemTime?.timezoneName == nil {
+                        Text("Unknown").tag("")
+                    }
+                    ForEach(model.timezones, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            if let date = model.systemTime?.date {
+                Text("KVM time: \(Self.format(date, in: model.systemTime?.timezoneName))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    static func format(_ date: Date, in timezone: String?) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.timeZone = timezone.flatMap(TimeZone.init(identifier:)) ?? .current
+        return formatter.string(from: date)
+    }
+}
+
+/// The KVM's hostname, with Save.
+struct HostnameRow: View {
+    @ObservedObject var model: WebUISettingsPanelModel
+    let actions: WebUISettingsActions
+    let title: String
+
+    @State private var draft = ""
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField("Hostname", text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 150)
+                .onSubmit(save)
+            Button("Save", action: save)
+                .controlSize(.small)
+                .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || draft == model.hostname)
+        }
+        .onAppear { draft = model.hostname ?? "" }
+        .onChange(of: model.hostname) { _, name in draft = name ?? "" }
+    }
+
+    private func save() {
+        let name = draft
+        Task { await actions.setHostname(name) }
+    }
+}
+
+/// The KVM's Ethernet: DHCP or a static address. A change is confirmed first, as it can move
+/// the KVM to another address.
+struct EthernetRow: View {
+    @ObservedObject var model: WebUISettingsPanelModel
+    let actions: WebUISettingsActions
+    let title: String
+
+    @State private var draft = GLKVMNetworkConfig(mode: .dhcp)
+    @State private var confirms = false
+
+    var body: some View {
+        if model.networkConfig == nil {
+            // Nothing reported: no mode to show, rather than DHCP by default.
+            HStack {
+                Text(title)
+                Spacer()
+                Text(model.networkConfigUnavailable ?? "Not reported")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Picker(title, selection: $draft.mode) {
+                    Text("DHCP").tag(GLKVMNetworkConfig.Mode.dhcp)
+                    Text("Static IP").tag(GLKVMNetworkConfig.Mode.staticIP)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            if let current = model.networkConfig {
+                Text(Self.summary(current))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if draft.mode == .staticIP {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                    field("IP address", text: $draft.ipAddress)
+                    field("Netmask", text: $draft.netmask)
+                    field("Gateway", text: $draft.gateway)
+                    field("DNS 1", text: dnsBinding(0))
+                    field("DNS 2", text: dnsBinding(1), placeholder: "Optional")
+                }
+            }
+            if hasChanges {
+                HStack {
+                    Text(draft.isValidStatic ? "The KVM may move to another address." : "Enter IPv4 addresses and a netmask.")
+                        .font(.caption)
+                        .foregroundStyle(draft.isValidStatic ? Color.orange : Color.secondary)
+                    Spacer()
+                    if model.isApplyingNetwork {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("Revert") { resetDraft() }
+                        .controlSize(.small)
+                    Button("Apply…") { confirms = true }
+                        .controlSize(.small)
+                        .disabled(!draft.isValidStatic || model.isApplyingNetwork)
+                }
+            }
+        }
+        .onAppear(perform: resetDraft)
+        .onChange(of: model.networkConfig) { _, _ in resetDraft() }
+        .alert("Change the KVM's network settings?", isPresented: $confirms) {
+            Button("Apply") {
+                let config = draft
+                Task { await actions.applyNetworkConfig(config) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(draft.mode == .staticIP
+                ? "The KVM will use \(draft.ipAddress). If this window is connected through its old address, it reconnects to the new one."
+                : "The KVM will ask your router for an address, which may be a new one. If this window loses the KVM, Search for KVM… finds it.")
+        }
+    }
+
+    private var hasChanges: Bool {
+        guard let current = model.networkConfig else { return false }
+        if draft.mode != current.mode { return true }
+        guard draft.mode == .staticIP else { return false }
+        return draft.ipAddress != current.ipAddress || draft.netmask != current.netmask
+            || draft.gateway != current.gateway || draft.dnsServers.filter { !$0.isEmpty } != current.dnsServers
+    }
+
+    private func resetDraft() {
+        draft = model.networkConfig ?? GLKVMNetworkConfig(mode: .dhcp)
+    }
+
+    private func dnsBinding(_ index: Int) -> Binding<String> {
+        Binding(
+            get: { draft.dnsServers.indices.contains(index) ? draft.dnsServers[index] : "" },
+            set: { value in
+                while draft.dnsServers.count <= index { draft.dnsServers.append("") }
+                draft.dnsServers[index] = value
+            }
+        )
+    }
+
+    private func field(_ label: String, text: Binding<String>, placeholder: String = "") -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospacedDigit())
+        }
+    }
+
+    static func summary(_ config: GLKVMNetworkConfig) -> String {
+        var parts = [config.mode == .dhcp ? "Now DHCP" : "Now static"]
+        if !config.ipAddress.isEmpty { parts.append(config.ipAddress) }
+        if !config.netmask.isEmpty { parts.append(config.netmask) }
+        if !config.gateway.isEmpty { parts.append("gateway \(config.gateway)") }
+        if !config.dnsServers.isEmpty { parts.append("DNS \(config.dnsServers.joined(separator: ", "))") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -749,36 +963,87 @@ struct NetworkSettingsSection: View {
 struct AdvancedSettingsSection: View {
     @EnvironmentObject var connection: SessionConnection
 
+    @ObservedObject var model: WebUISettingsPanelModel
     @Binding var isExpanded: Bool
     let actions: WebUISettingsActions
+
+    @State private var confirmsFactoryReset = false
 
     var body: some View {
         DisclosureGroup(WebUISettingsPanel.PanelSection.advanced.title, isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 10) {
-                Button("Reset KVM") {
-                    Task { await actions.resetKVM() }
+                HStack {
+                    Text("Reset Input and Video")
+                    Spacer()
+                    Button("Reset") {
+                        Task { await actions.resetInputAndVideo() }
+                    }
+                    .controlSize(.small)
+                    .disabled(connection.glkvmClient == nil)
                 }
-                .disabled(connection.glkvmClient == nil)
+                .help("Restarts the KVM's keyboard and mouse and its video streamer. Its settings stay.")
+
+                HStack {
+                    Text(WebUISettingsPanel.PanelSection.advanced.rows[0])
+                    Spacer()
+                    if model.isResettingKVM {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("Reset to Factory Settings…") { confirmsFactoryReset = true }
+                        .controlSize(.small)
+                        .foregroundStyle(.red)
+                        .disabled(connection.glkvmClient == nil || model.isResettingKVM)
+                }
             }
             .padding(.top, 6)
         }
+        .sheet(isPresented: $confirmsFactoryReset) {
+            FactoryResetSheet(deviceName: connection.connectedDevice?.displayName ?? "the KVM") {
+                Task { await actions.resetKVM() }
+            }
+        }
     }
 }
 
-// MARK: - Shared rows
+/// The factory reset's confirmation: says what is lost, and enables Reset only once the KVM's
+/// name is typed.
+struct FactoryResetSheet: View {
+    let deviceName: String
+    let onReset: () -> Void
 
-struct NotImplementedRow: View {
-    let title: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed = ""
+
+    static func matches(_ typed: String, deviceName: String) -> Bool {
+        typed.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(deviceName) == .orderedSame
+    }
 
     var body: some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text("Not implemented yet")
-                .foregroundColor(.secondary)
-                .font(.caption)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Reset \(deviceName) to factory settings?", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.red)
+            Text("This erases the KVM's settings, its network settings, its password and its certificate, and restarts it. Overlook disconnects and forgets its sign-in. You'll need to set it up again in its web page before connecting, and it may come back at another address.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Type \(deviceName) to confirm.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            TextField(deviceName, text: $typed)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Reset") {
+                    dismiss()
+                    onReset()
+                }
+                .tint(.red)
+                .disabled(!Self.matches(typed, deviceName: deviceName))
+            }
         }
-        .opacity(0.7)
-        .allowsHitTesting(false)
+        .padding()
+        .frame(width: 420)
     }
 }
+

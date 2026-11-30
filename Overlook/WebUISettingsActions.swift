@@ -53,6 +53,10 @@ extension WebUISettingsActions {
                 model.keymaps = nil
                 model.streamerState = nil
                 connection.firmware = nil
+                model.systemTime = nil
+                model.hostname = nil
+                model.networkConfig = nil
+                model.wifi = nil
                 model.currentEdid = ""
                 model.selectedEdidOption = EDIDCatalog.customOptionID
                 model.customEdidDraft = ""
@@ -67,6 +71,7 @@ extension WebUISettingsActions {
         async let jigglerRequest = try? client.getMouseJiggler()
         // On its own too: the KVM asks GL.iNet's server, which can be slow or out of reach.
         async let firmwareRequest: Void = checkFirmware(client: client)
+        async let systemRequest: Void = loadSystemAndNetwork(client: client)
         do {
             async let keymapsRequest = client.getHidKeymaps()
             async let streamer = client.getStreamerState()
@@ -101,6 +106,106 @@ extension WebUISettingsActions {
             inputManager.applyDeviceJigglerState(jiggler)
         }
         await firmwareRequest
+        await systemRequest
+    }
+
+    // MARK: - System and network
+
+    /// The KVM's clock, timezones, hostname, Ethernet and Wi-Fi, each on its own: one the KVM
+    /// doesn't answer leaves its row empty, not the panel.
+    private func loadSystemAndNetwork(client: GLKVMClient) async {
+        async let time = try? client.getSystemTime()
+        async let zones = try? client.getTimezoneList()
+        async let hostname = try? client.getHostname()
+        async let network = Result { try await client.getNetworkConfig() }
+        async let wifi = client.getWiFiStatus()
+        let (t, z, h, n, w) = await (time, zones, hostname, network, wifi)
+        model.systemTime = t
+        model.timezones = z ?? []
+        model.hostname = h
+        switch n {
+        case .success(let config):
+            model.networkConfig = config
+            model.networkConfigUnavailable = nil
+        case .failure(let error):
+            model.networkConfig = nil
+            if case GLKVMClient.ClientError.httpError(_, let body?) = error, body.localizedCaseInsensitiveContains("not found") {
+                model.networkConfigUnavailable = "Not in use"
+            } else {
+                model.networkConfigUnavailable = "Not reported"
+            }
+        }
+        model.wifi = w
+    }
+
+    func setTimezone(_ name: String) async {
+        guard let client = connection.glkvmClient, name != model.systemTime?.timezoneName else { return }
+        do {
+            try await client.setTimezone(name)
+            model.systemTime = (try? await client.getSystemTime()) ?? GLKVMSystemTime(timezoneName: name, date: nil)
+        } catch {
+            recordError("Failed to set the timezone: \(error)")
+        }
+    }
+
+    func setHostname(_ hostname: String) async {
+        let trimmed = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client = connection.glkvmClient, !trimmed.isEmpty, trimmed != model.hostname else { return }
+        do {
+            try await client.setHostname(trimmed)
+            model.hostname = (try? await client.getHostname()) ?? trimmed
+        } catch {
+            recordError("Failed to set the hostname: \(error)")
+        }
+    }
+
+    /// Sends new Ethernet settings. A static address other than the one this window is
+    /// connected through moves the saved device there and reconnects to it; one the window
+    /// isn't using (it's on Tailscale, say) is added to the device. Switching to DHCP can move
+    /// the KVM anywhere: Search for KVM finds it.
+    func applyNetworkConfig(_ config: GLKVMNetworkConfig) async {
+        guard let client = connection.glkvmClient, config.isValidStatic else { return }
+        let previousIP = model.networkConfig?.ipAddress
+        let current = connection.connectedDevice?.address
+        model.isApplyingNetwork = true
+        defer { model.isApplyingNetwork = false }
+        webRTCManager.log.notice(.device, "Changing the KVM's Ethernet to \(config.mode == .dhcp ? "DHCP" : "static \(config.ipAddress)")")
+        do {
+            try await client.setNetworkConfig(config)
+        } catch GLKVMClient.ClientError.httpError(let status, let body) {
+            recordError("The KVM refused the network settings (HTTP \(status)\(body.map { ": \($0)" } ?? "")).")
+            return
+        } catch {
+            // No reply: the KVM may have moved before it answered.
+            webRTCManager.log.warning(.device, "No reply to the network change (\(error)); it may have taken effect")
+        }
+        if config.mode == .staticIP, let current, config.ipAddress != previousIP {
+            let moved = DeviceAddress(host: config.ipAddress, port: current.port)
+            model.moveToAddress?(moved, current.host == previousIP)
+            if current.host == previousIP { return }
+        }
+        try? await Task.sleep(for: .seconds(2))
+        if let read = try? await client.getNetworkConfig() {
+            model.networkConfig = read
+        }
+    }
+
+    /// Reset to Factory Settings. The KVM restarts with its settings, network, password and certificate
+    /// gone, so the window then disconnects and forgets the device's sign-in and pin.
+    func resetKVM() async {
+        guard let client = connection.glkvmClient else { return }
+        model.isResettingKVM = true
+        defer { model.isResettingKVM = false }
+        webRTCManager.log.notice(.device, "Factory reset requested")
+        do {
+            try await client.resetToFactorySettings()
+        } catch GLKVMClient.ClientError.httpError(let status, let body) {
+            recordError("The KVM refused the reset (HTTP \(status)\(body.map { ": \($0)" } ?? "")).")
+            return
+        } catch {
+            webRTCManager.log.warning(.device, "No reply to the reset (\(error)); it may be resetting")
+        }
+        model.kvmWasReset?()
     }
 
     // MARK: - Firmware
@@ -749,14 +854,16 @@ extension WebUISettingsActions {
         return value
     }
 
-    func resetKVM() async {
+    /// Reset Input and Video: restarts the KVM's keyboard and mouse (HID) and its video
+    /// streamer, nothing else. Not a factory reset (`resetKVM`).
+    func resetInputAndVideo() async {
         guard let client = connection.glkvmClient else { return }
         do {
             try await client.resetHid()
             try await client.resetStreamer()
         } catch {
             await MainActor.run {
-                recordError("Failed to reset: \(error)")
+                recordError("Failed to reset input and video: \(error)")
             }
         }
     }

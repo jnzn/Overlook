@@ -297,6 +297,27 @@ struct MultiAddressCatalogTests {
         #expect(catalog.availableDevices.first?.addresses == [Self.lan])
     }
 
+    @Test func afterAFactoryResetTheSignInAndPinsGoButTheDeviceStays() {
+        pin(Self.lan, "aa")
+        pin(Self.tailnet, "aa")
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust: trust)
+        let desk = saveDesk(in: catalog, token: "desk-token")
+        credentials.passwords[FakeCredentialStore.key(host: Self.lan.host, port: 443)] = "pw"
+
+        catalog.forgetSignInAndCertificate(of: desk)
+
+        #expect(credentials.tokens[FakeCredentialStore.key(host: Self.lan.host, port: 443)] == nil)
+        #expect(credentials.tokens[FakeCredentialStore.key(host: Self.tailnet.host, port: 443)] == nil)
+        #expect(credentials.passwords[FakeCredentialStore.key(host: Self.lan.host, port: 443)] == nil)
+        #expect(trust.pinnedFingerprint(host: Self.lan.host, port: 443) == nil)
+        #expect(trust.pinnedFingerprint(host: Self.tailnet.host, port: 443) == nil)
+        let kept = catalog.availableDevices.first { $0.id == desk.id }
+        #expect(kept?.addresses == [Self.lan, Self.tailnet])
+        #expect(kept?.nickname == "Desk")
+        #expect(kept?.authToken == "")
+    }
+
     @Test func forgettingADeviceClearsEveryAddress() {
         pin(Self.lan, "aa")
         pin(Self.tailnet, "aa")
