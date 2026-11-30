@@ -4,12 +4,9 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
-	<!-- The embedded WebRTC.framework is signed by its publisher (stasel), not by this app's
-	     identity. Hardened-runtime library validation rejects it at launch whenever the app is
-	     signed without the same Team ID (ad-hoc "Sign to Run Locally" archives). This exception
-	     keeps the rest of the hardened runtime and stays notarizable. -->
-	<key>com.apple.security.cs.disable-library-validation</key>
-	<true/>
+	<!-- No library-validation exception: a build with a Team ID re-signs the embedded
+	     WebRTC.framework with the app's identity, so it passes. Ad-hoc builds use
+	     Overlook-AdHoc.entitlements, which adds the exception (see Config/Signing.xcconfig). -->
 	<!-- Hardened-runtime resource access: without this the microphone request is refused
 	     outright. Ad-hoc Debug runs never showed it because Xcode omits the runtime flag when it
 	     signs those to run locally, hardened-runtime setting notwithstanding. -->

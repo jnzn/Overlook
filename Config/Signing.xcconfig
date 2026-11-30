@@ -14,4 +14,13 @@
 DEVELOPMENT_TEAM =
 PRODUCT_BUNDLE_IDENTIFIER = com.rcawston.Overlook
 
+// Entitlements by signing: an ad-hoc build (no team) gets Overlook-AdHoc.entitlements, which
+// disables library validation so the publisher-signed WebRTC.framework loads; a build with a team
+// re-signs the framework with its own identity and gets Overlook.entitlements, without that
+// exception. OVERLOOK_ENTITLEMENTS_<team> is defined for the empty team only, so any team falls
+// through to the default. DEVELOPMENT_TEAM is read when the setting is used, so Local.xcconfig and
+// a team given to xcodebuild both count.
+OVERLOOK_ENTITLEMENTS_ = Overlook/Overlook-AdHoc.entitlements
+CODE_SIGN_ENTITLEMENTS = $(OVERLOOK_ENTITLEMENTS_$(DEVELOPMENT_TEAM):default=Overlook/Overlook.entitlements)
+
 #include? "Local.xcconfig"

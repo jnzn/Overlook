@@ -606,9 +606,13 @@ Team ID — so an archive signed without one (Xcode's "Sign to Run Locally" / ad
 mapped file (non-platform) have different Team IDs"). Xcode disables the hardened runtime for
 ad-hoc *Debug* runs, which is why Build + Run never showed it.
 
-`Overlook.entitlements` therefore carries `com.apple.security.cs.disable-library-validation`.
-With a real Team ID (Developer ID export, as in `.github/workflows/release.yml`) Xcode re-signs the
-framework and the exception is not needed, but it does no harm and notarization accepts it.
+With a Team ID (your own in `Config/Local.xcconfig`, or Developer ID in
+`.github/workflows/release.yml`), Xcode re-signs the framework with the app's identity and library
+validation passes, so those builds use `Overlook.entitlements`, which has no exception. Only an
+ad-hoc build (no Team ID) gets `Overlook-AdHoc.entitlements`, which adds
+`com.apple.security.cs.disable-library-validation`; `Config/Signing.xcconfig` picks the file from
+`DEVELOPMENT_TEAM`. The exception lets any library load into the app, which can hold
+Accessibility and microphone access, so it is kept to the builds that can't do without it.
 
 ---
 
