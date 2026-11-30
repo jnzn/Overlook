@@ -306,11 +306,14 @@ struct WindowLifecycleTests {
 
     @Test func theWindowTitleNamesTheDevice() {
         let device = Fixtures.device(nickname: "Rack 3")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true) == "Overlook - Rack 3 / Connected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: device, isConnected: false) == "Overlook - Rack 3 / Disconnected")
+        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true) == "Rack 3 - Connected")
+        #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: device, isConnected: false) == "Rack 3 - Disconnected")
+        // Signed in, but the video reconnecting or down: the title says so, as the overlay does.
+        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true, stream: .connecting) == "Rack 3 - Connecting…")
+        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true, stream: .lost) == "Rack 3 - Connection Lost")
     }
 
-    /// A window with nothing chosen is just "Overlook", not "Overlook - Overlook / Disconnected".
+    /// A window with nothing chosen is just "Overlook", not "Overlook - Disconnected".
     @Test func aWindowWithNoDeviceIsJustOverlook() {
         #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: nil, isConnected: false) == "Overlook")
     }
@@ -320,14 +323,14 @@ struct WindowLifecycleTests {
     @Test func connectedNamesTheConnectedDevice() {
         let connected = Fixtures.device(id: "saved-a", nickname: "mdesktop", host: "192.168.0.131")
         let other = Fixtures.device(id: "saved-b", nickname: "Rack 3", host: "192.0.2.20")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: connected, selectedDevice: other, isConnected: true) == "Overlook - mdesktop / Connected")
+        #expect(ContentView.windowTitlePrefix(connectedDevice: connected, selectedDevice: other, isConnected: true) == "mdesktop - Connected")
     }
 
     /// Reconnecting after a drop (the device is still set, the link is not up) reads as
     /// disconnected from the chosen device.
     @Test func aDeviceStillSetButNotConnectedIsDisconnected() {
         let device = Fixtures.device(nickname: "mdesktop")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: false) == "Overlook - mdesktop / Disconnected")
+        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: false) == "mdesktop - Disconnected")
         #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: nil, isConnected: false) == "Overlook")
     }
 
@@ -337,16 +340,16 @@ struct WindowLifecycleTests {
         telemetry.videoKbps = 3400
         telemetry.videoFps = 30
         #expect(
-            ContentView.windowTitle(prefix: "Overlook - mdesktop / Connected", suffix: " / Mouse: Relative", telemetry: telemetry, isConnected: true)
-                == "Overlook - mdesktop / Connected / 12 ms RTT / 3400 kbps / 30 fps dynamic / Mouse: Relative"
+            ContentView.windowTitle(prefix: "mdesktop - Connected", suffix: " / Mouse: Relative", telemetry: telemetry, isConnected: true)
+                == "mdesktop - Connected / 12 ms RTT / 3400 kbps / 30 fps dynamic / Mouse: Relative"
         )
         #expect(
-            ContentView.windowTitle(prefix: "Overlook - mdesktop / Connected", suffix: "", telemetry: .empty, isConnected: true)
-                == "Overlook - mdesktop / Connected / — ms RTT / — kbps / — fps dynamic"
+            ContentView.windowTitle(prefix: "mdesktop - Connected", suffix: "", telemetry: .empty, isConnected: true)
+                == "mdesktop - Connected / — ms RTT / — kbps / — fps dynamic"
         )
         #expect(
-            ContentView.windowTitle(prefix: "Overlook - mdesktop / Disconnected", suffix: "", telemetry: telemetry, isConnected: false)
-                == "Overlook - mdesktop / Disconnected"
+            ContentView.windowTitle(prefix: "mdesktop - Disconnected", suffix: "", telemetry: telemetry, isConnected: false)
+                == "mdesktop - Disconnected"
         )
         #expect(ContentView.windowTitle(prefix: "Overlook", suffix: "", telemetry: .empty, isConnected: false) == "Overlook")
     }

@@ -113,33 +113,62 @@ struct ContentView: View {
     /// `WindowTitleTelemetryHost`, which observes `StreamTelemetryModel` on its own, so a stats
     /// tick never re-evaluates this view's body.
     private var windowTitlePrefix: String {
-        Self.windowTitlePrefix(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice, isConnected: isConnected)
+        Self.windowTitlePrefix(
+            connectedDevice: connection.connectedDevice,
+            selectedDevice: selectedDevice,
+            isConnected: isConnected,
+            stream: streamTitleState
+        )
+    }
+
+    /// The video's state as the title tells it. The session can stay signed in while its stream
+    /// is down (the KVM restarting, the network gone), and the title said "Connected" then.
+    enum StreamTitleState: Equatable {
+        case live
+        case connecting
+        case lost
+    }
+
+    private var streamTitleState: StreamTitleState {
+        if webRTCManager.isConnected { return .live }
+        if webRTCManager.isConnecting { return .connecting }
+        return webRTCManager.hasEverConnectedToStream ? .lost : .live
     }
 
     /// The device's name, not its type: with several windows open the title is what tells them
     /// apart (in the Window menu and Mission Control too), and every one of them is a GLKVM.
-    /// - Connected: "Overlook - <device> / Connected".
-    /// - Disconnected with a device chosen in this window: "Overlook - <device> / Disconnected".
+    /// - Connected: "<device> - Connected", or "- Connecting…" or "- Connection Lost"
+    ///   while the video is (re)connecting or down, as the video's own overlay says.
+    /// - Disconnected with a device chosen in this window: "<device> - Disconnected".
     /// - Nothing chosen: "Overlook".
-    static func windowTitlePrefix(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?, isConnected: Bool) -> String {
+    static func windowTitlePrefix(
+        connectedDevice: KVMDevice?,
+        selectedDevice: KVMDevice?,
+        isConnected: Bool,
+        stream: StreamTitleState = .live
+    ) -> String {
         if isConnected, let device = connectedDevice ?? selectedDevice {
-            return "Overlook - \(device.displayName) / Connected"
+            switch stream {
+            case .live: return "\(device.displayName) - Connected"
+            case .connecting: return "\(device.displayName) - Connecting…"
+            case .lost: return "\(device.displayName) - Connection Lost"
+            }
         }
         if let device = selectedDevice {
-            return "Overlook - \(device.displayName) / Disconnected"
+            return "\(device.displayName) - Disconnected"
         }
         return "Overlook"
     }
 
     /// The title in clean view, where it is hidden but still lists the window in a meeting app's
-    /// window picker: "Overlook - <device>", which stays put while the live numbers change.
+    /// window picker: the device's name, which stays put while the live numbers change.
     private var cleanViewTitle: String {
         Self.cleanViewTitle(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice)
     }
 
     static func cleanViewTitle(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?) -> String {
         guard let device = connectedDevice ?? selectedDevice else { return "Overlook" }
-        return "Overlook - \(device.displayName)"
+        return device.displayName
     }
 
     /// The whole title. The live HID round trip, kbps and fps follow the prefix only while
@@ -396,7 +425,8 @@ struct ContentView: View {
         .background(WindowTitleTelemetryHost(
             titlePrefix: windowTitlePrefix,
             titleSuffix: windowTitleSuffix,
-            isConnected: isConnected,
+            // The live numbers only while video flows; down, they are all dashes.
+            isConnected: isConnected && streamTitleState == .live,
             cleanViewTitle: windowState.isCleanView ? cleanViewTitle : nil
         ))
         .background(ConsoleWindowHook(state: windowState))

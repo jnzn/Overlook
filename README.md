@@ -266,7 +266,7 @@ To share only the target's screen in a video meeting, turn on **clean view**: pr
 
 - The video stays where it was on screen, and the stream does not reconnect.
 - Drag the top few points of the window to move it. Everything below that goes to the target as usual. Drag an edge to resize; the video keeps its shape.
-- The window is still listed as "Overlook - *device*", so a meeting app's window picker finds it.
+- The window is still listed by the KVM's name, so a meeting app's window picker finds it.
 - Press `⌃⌘C` again or choose the menu item to leave. The window gets its old frame and chrome back; if you moved or resized it in clean view, the chrome comes back around the video where it is now.
 - Clean view is not available in full screen, and entering full screen leaves it.
 
@@ -294,7 +294,7 @@ To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks
 
 ### Stream stats and the connection log
 
-The window title shows how the connection is doing: `Overlook - <KVM> / Connected / 3 ms RTT / 8120 kbps / 60 fps dynamic / Mouse: Relative`. The round trip is the keyboard and mouse link's, the number that says whether typing will feel right. The Connections panel adds the rest: resolution, jitter buffer and playout delay, decode time, packet loss and the ICE round trip.
+The window title shows how the connection is doing: `<KVM> - Connected / 3 ms RTT / 8120 kbps / 60 fps dynamic / Mouse: Relative`. While the video reconnects or is down it says `<KVM> - Connecting…` or `<KVM> - Connection Lost`. The round trip is the keyboard and mouse link's, the number that says whether typing will feel right. The Connections panel adds the rest: resolution, jitter buffer and playout delay, decode time, packet loss and the ICE round trip.
 
 <img src="docs/images/connections.png" alt="The Connections panel: the KVM, Scan and Manual Connect, and the connection's stream stats" width="400">
 

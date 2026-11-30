@@ -78,8 +78,8 @@ struct CleanViewGeometryTests {
 
     @Test func theTitleStaysPutForMeetingWindowPickers() {
         let device = Fixtures.device(nickname: "Rack 3")
-        #expect(ContentView.cleanViewTitle(connectedDevice: device, selectedDevice: nil) == "Overlook - Rack 3")
-        #expect(ContentView.cleanViewTitle(connectedDevice: nil, selectedDevice: device) == "Overlook - Rack 3")
+        #expect(ContentView.cleanViewTitle(connectedDevice: device, selectedDevice: nil) == "Rack 3")
+        #expect(ContentView.cleanViewTitle(connectedDevice: nil, selectedDevice: device) == "Rack 3")
         #expect(ContentView.cleanViewTitle(connectedDevice: nil, selectedDevice: nil) == "Overlook")
     }
 }
