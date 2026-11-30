@@ -532,6 +532,8 @@ class MenuBarAgent: NSObject, ObservableObject {
                 showError(title: "Failed to connect", message: "Overlook could not open a window for \(device.displayName).")
                 return
             }
+            // The window opens to show this connect, not to choose a KVM.
+            opened.isOpenedToConnect = true
             target = opened
         }
         Task { await connectSession(target, to: device, password: password, savePassword: savePassword) }

@@ -313,6 +313,14 @@ struct WindowLifecycleTests {
         #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true, stream: .lost) == "Rack 3 - Connection Lost")
     }
 
+    @Test func onlyAnEmptyWindowOpensItsConnectionsPanel() {
+        #expect(ContentView.opensConnectionsPanel(isConnected: false, isConnecting: false, isOpenedToConnect: false))
+        // Opened from the menu bar's Connect: the window shows the connect, not the panel.
+        #expect(!ContentView.opensConnectionsPanel(isConnected: false, isConnecting: false, isOpenedToConnect: true))
+        #expect(!ContentView.opensConnectionsPanel(isConnected: false, isConnecting: true, isOpenedToConnect: false))
+        #expect(!ContentView.opensConnectionsPanel(isConnected: true, isConnecting: false, isOpenedToConnect: false))
+    }
+
     /// A window with nothing chosen is just "Overlook", not "Overlook - Disconnected".
     @Test func aWindowWithNoDeviceIsJustOverlook() {
         #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: nil, isConnected: false) == "Overlook")

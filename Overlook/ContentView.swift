@@ -439,7 +439,13 @@ struct ContentView: View {
 
             updateInputCaptureForUIOverlays()
 
-            if !didAutoOpenConnections, !isConnected {
+            // An empty window opens on its Connections panel; one opened for a connect, or
+            // already signing in, shows the connect instead.
+            if !didAutoOpenConnections, Self.opensConnectionsPanel(
+                isConnected: isConnected,
+                isConnecting: session.connectingAddress != nil,
+                isOpenedToConnect: session.isOpenedToConnect
+            ) {
                 didAutoOpenConnections = true
                 panels.show(.connections)
             }
@@ -833,6 +839,12 @@ struct ContentView: View {
         }
     }
     
+    /// Whether a window opens its Connections panel as it appears: only when it has nothing to
+    /// show, neither a connection nor a connect under way or about to start.
+    static func opensConnectionsPanel(isConnected: Bool, isConnecting: Bool, isOpenedToConnect: Bool) -> Bool {
+        !isConnected && !isConnecting && !isOpenedToConnect
+    }
+
     /// How often a connected KVM is asked again whether GL.iNet offers newer firmware.
     static let firmwareCheckInterval: TimeInterval = 12 * 60 * 60
 

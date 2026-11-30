@@ -66,6 +66,9 @@ final class ConsoleSession: ObservableObject {
     /// The device a connect is signing in to, as the catalog listed it then, so that a connect to
     /// another of its addresses finds this window.
     private var connectingDevice: KVMDevice?
+    /// The window was opened for a connect already chosen (from the menu bar), so it does not
+    /// open its Connections panel as it appears, as an empty window does.
+    var isOpenedToConnect = false
     /// Set as the window closes. A connect still signing in then is undone when it lands.
     private(set) var isClosed = false
     /// Whether a connect has started since the operator last disconnected, so the next teardown
