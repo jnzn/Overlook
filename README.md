@@ -531,16 +531,27 @@ A build signed without a Team changes identity every time it's built, so the key
 
 ### Project structure
 
+- `Overlook/OverlookApp.swift`, `Overlook/AppEnvironment.swift`
+  - The app and its delegate, and the stores the app's objects use (their own, or scratch ones while the app hosts the tests).
 - `Overlook/ContentView.swift`
-  - Main app UI and full-screen experience.
+  - Main app UI and full-screen experience, the window title, and the window's connect, Reconnect and Search for KVM paths.
+- `Overlook/ConsoleWindowState.swift`, `Overlook/PanelPresentation.swift`
+  - The window a console is in (full screen, clean view, whether it can be seen), and which of the three trailing panels is open.
 - `Overlook/VideoSurfaceView.swift`
-  - Hosts the WebRTC video view.
+  - Hosts the video view.
   - Routes mouse/scroll events.
   - Implements OCR selection gestures.
+  - The video's notice (Connecting, Connection Lost, No Signal) with Reconnect and the Search for KVM panel.
+- `Overlook/VideoFrameView.swift`, `Overlook/VideoFrames.swift`
+  - The Metal video view, which draws each decoder's NV12 buffer on the GPU as it is, with its crop, rotation and colour matrix; and what sits on a connection's video track: the drawer that hands it frames (and stops while the window can't be seen), the relay to the manager, and the frame meter.
 - `Overlook/WebRTCManager.swift`
   - WebRTC peer connection + Janus signaling.
   - Receiver stats collection.
   - Optional audio/mic track.
+- `Overlook/WebRTCFactoryBuilder.h`, `Overlook/WebRTCFactoryBuilder.m`, `Overlook/RTCAudioDeviceShim.h`, `Overlook/Overlook-Bridging-Header.h`
+  - Builds the peer connection factory with Overlook's own audio device, from Objective-C.
+- `Overlook/WebRTCAudioDevice.swift`, `Overlook/CoreAudioDevices.swift`
+  - The CoreAudio device WebRTC plays and records through, and the Mac's audio devices.
 - `Overlook/InputManager.swift`
   - Keyboard/mouse capture.
   - Local→remote paste (`⇧⌘V`), queued through `RemotePaste.swift`.
@@ -550,8 +561,8 @@ A build signed without a Team changes identity every time it's built, so the key
 - `Overlook/OCRManager.swift` + `Overlook/OCRViews.swift`
   - Apple Vision OCR pipeline.
   - Text region overlay + "Recognized Text" sheet.
-- `Overlook/GLKVMClient.swift`
-  - Device HTTP APIs (streamer params, system config, EDID, HID print, etc.).
+- `Overlook/GLKVMClient.swift`, `Overlook/JSONValue.swift`
+  - Device HTTP APIs (streamer params, system config, EDID, HID print, firmware version, update and install, etc.), and the JSON values kvmd replies with.
 - `Overlook/ConsoleSession.swift`
   - Everything one console window drives: its connection, stream, input, OCR, capture and panels, and the one connect/disconnect path the window and the menu bar share.
 - `Overlook/SessionRegistry.swift`
@@ -567,9 +578,11 @@ A build signed without a Team changes identity every time it's built, so the key
 - `Overlook/SessionConnection.swift`
   - A session's connection to one device: authentication, connect and disconnect.
 - `Overlook/KVMDeviceManager.swift`
-  - The device catalog shared by every session: discovery and saved devices.
+  - The device catalog shared by every session: discovery, saved devices, and the search for a device that moved to another address.
+- `Overlook/ConnectionsPopoverView.swift`, `Overlook/ConnectSheets.swift`, `Overlook/StatusBarView.swift`
+  - The Connections panel, the Manual Connect and password (and two-factor code) sheets, and the status line.
 - `Overlook/MenuBarAgent.swift`
-  - Menu bar UI + quick actions.
+  - The menu bar item: its list of KVMs (Show, Connect or Disconnect, firmware updates, New Window), its menu and its icon.
 - `Overlook/StatusMenuModel.swift`
   - What the menu bar menu lists about the windows (connected sessions, the active one, recording) and its action labels, kept current from the registry.
 - `Overlook/ViewModes.swift`, `Overlook/CleanView.swift`
@@ -588,14 +601,18 @@ A build signed without a Team changes identity every time it's built, so the key
   - Nicknames and addresses, the device menu and Edit sheet, and what Scan lists.
 - `Overlook/DeviceTrustStore.swift`, `Overlook/KeychainTokenStore.swift`, `Overlook/DevicePasswordStore.swift`
   - Certificate pins, and tokens and passwords in the keychain.
-- `Overlook/ConnectionLog.swift`, `Overlook/ConnectionLogPanel.swift`, `Overlook/StreamTelemetry.swift`
-  - The connection log and its panel, and the stream stats.
+- `Overlook/ConnectionLog.swift`, `Overlook/ConnectionLogPanel.swift`, `Overlook/ConnectionLogView.swift`, `Overlook/StreamTelemetry.swift`, `Overlook/StreamTelemetryViews.swift`
+  - The connection log, its panel and its summary in the Connections panel, and the stream stats and their labels.
+- `Overlook/WebUISettingsPanel.swift`, `Overlook/WebUISettingsPanelModel.swift`, `Overlook/WebUISettingsSections.swift`, `Overlook/WebUISettingsActions.swift`, `Overlook/QualityPreset.swift`
+  - The KVM's panel: its chrome, the state that survives closing it, one view per section (the Firmware row and its update included), what loading and changing each setting does, and the web UI's quality presets.
 - `Overlook/SettingsWindow.swift`, `Overlook/MacPreferences.swift`
   - Overlook › Settings… and the preferences behind it.
 - `Overlook/OCRSnippet.swift`
   - Copy Text from Area.
 - `Overlook/MediaCaptureHub.swift`, `Overlook/SessionRecorder.swift`, `Overlook/CaptureManager.swift`, `Overlook/CaptureViews.swift`
   - Screenshots and recordings. `MediaCaptureHub` is where decoded frames (`WebRTCManager.renderFrame`) and playout PCM (`WebRTCAudioDevice`) are handed over, and holds `CaptureRegionGeometry` / `FrameCropper` (region → even-aligned pixel rect; per-frame NV12/BGRA plane copy into a pooled buffer); `SessionRecorder` muxes them with `AVAssetWriter`, cropping to the region it was started with; `CaptureManager` owns the UI state (including the session-only capture region), folders and file names; `CaptureViews` has the toolbar controls, the region selection overlay and outline, the Capture menu and the settings section. The drag itself lives in `VideoSurfaceView`, next to the OCR drag.
+- `Overlook/Info.plist`, `Overlook/Overlook.entitlements`, `Overlook/Overlook-AdHoc.entitlements`, `Config/Signing.xcconfig`
+  - The app's Info.plist (local network use, Bonjour services, ATS exceptions for Tailscale), its entitlements, and which entitlements a build gets (see below).
 
 ### Release builds and code signing
 
