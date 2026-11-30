@@ -147,6 +147,10 @@ final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
     private let lock = NSLock()
     private var isRetired = false
     private var isDrawPending = false
+    /// The window cannot be seen (minimized, on another Space, or covered): frames are kept but
+    /// not drawn, which skips the view's conversion and upload of each one.
+    private var isSuspended = false
+    private var hasFrame = false
     /// Draws done for frames, on the main thread. For tests.
     @MainActor private(set) var drawCount = 0
 
@@ -162,7 +166,8 @@ final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
         let schedulesDraw = lock.withLock { () -> Bool in
             guard !isRetired else { return false }
             videoView.renderFrame(frame)
-            guard !isDrawPending else { return false }
+            hasFrame = true
+            guard !isSuspended, !isDrawPending else { return false }
             isDrawPending = true
             return true
         }
@@ -175,11 +180,22 @@ final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
     @MainActor private func drawLatestFrame() {
         let draws = lock.withLock { () -> Bool in
             isDrawPending = false
-            return !isRetired
+            return !isRetired && !isSuspended
         }
         guard draws else { return }
         drawCount += 1
         Self.metalView(in: videoView)?.draw()
+    }
+
+    /// Stops drawing while the window cannot be seen, and draws the latest frame at once when it
+    /// can again. Decoding, and everything else that uses the frames, carries on.
+    @MainActor func setSuspended(_ suspended: Bool) {
+        let drawsNow = lock.withLock { () -> Bool in
+            guard isSuspended != suspended else { return false }
+            isSuspended = suspended
+            return !suspended && hasFrame && !isRetired && !isDrawPending
+        }
+        if drawsNow { drawLatestFrame() }
     }
 
     func setSize(_ size: CGSize) {

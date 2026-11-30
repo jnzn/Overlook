@@ -455,6 +455,10 @@ struct ContentView: View {
         .onChange(of: fitThisMac.areas) { _, _ in
             checkRefitOffer()
         }
+        // No drawing while the window cannot be seen; see `WebRTCManager.setVideoVisible`.
+        .onChange(of: windowState.isVisible, initial: true) { _, visible in
+            webRTCManager.setVideoVisible(visible)
+        }
         .onChange(of: settingsPanelModel.currentEdid) { _, hex in
             refitOffer.deviceEdidChanged(to: hex, fitThisMac: fitThisMac)
         }

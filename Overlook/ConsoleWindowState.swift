@@ -12,6 +12,9 @@ final class ConsoleWindowState: ObservableObject {
     /// The window is in macOS full screen: the toolbar hides with the menu bar and comes down
     /// with it when the pointer pushes to the top, and ⌃⌥⌘B brings up the controls bar.
     @Published private(set) var isFullScreen = false
+    /// Whether any of the window can be seen: false while it is minimized, on another Space, or
+    /// covered by other windows. True with no window.
+    @Published private(set) var isVisible = true
     /// The controls bar in full screen: up or down. Here rather than in the view, so ⌃⌥⌘B,
     /// Escape, a click on the video and the View menu reach it.
     let fullScreenControls = FullScreenControlsModel()
@@ -46,6 +49,7 @@ final class ConsoleWindowState: ObservableObject {
         windowSize.windowState = self
         windowSize.attach(to: window)
         isFullScreen = window?.styleMask.contains(.fullScreen) ?? false
+        isVisible = window?.occlusionState.contains(.visible) ?? true
         guard let window else { return }
 
         let center = NotificationCenter.default
@@ -60,6 +64,13 @@ final class ConsoleWindowState: ObservableObject {
             },
             center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.isFullScreen = true }
+            },
+            center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let window = note.object as? NSWindow else { return }
+                    let visible = window.occlusionState.contains(.visible)
+                    if visible != self.isVisible { self.isVisible = visible }
+                }
             },
             center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {

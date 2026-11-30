@@ -105,6 +105,60 @@ struct VideoTrackTeardownTests {
         #expect(drawer.drawCount == 1)
     }
 
+    @Test func aHiddenWindowDrawsNothingThenTheLatestFrameOnceShown() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        manager.setVideoVisible(false)
+        for _ in 0..<3 { drawer.renderFrame(makeFrame()) }
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 0)
+
+        manager.setVideoVisible(true)
+        #expect(drawer.drawCount == 1)
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 2)
+    }
+
+    @Test func aDrawScheduledBeforeHidingIsDropped() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        manager.setVideoVisible(false)
+        await runQueuedMainWork()
+
+        #expect(drawer.drawCount == 0)
+    }
+
+    @Test func aTrackAttachedWhileHiddenStartsHidden() async throws {
+        manager.setVideoVisible(false)
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 0)
+
+        manager.setVideoVisible(true)
+        #expect(drawer.drawCount == 1)
+    }
+
+    @Test func showingWithNoFrameYetDrawsNothing() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        manager.setVideoVisible(false)
+        manager.setVideoVisible(true)
+
+        #expect(drawer.drawCount == 0)
+    }
+
     @Test func aRetiredDrawerDrawsNothing() async throws {
         let old = FakeVideoTrack()
         manager.attachVideoTrack(old)

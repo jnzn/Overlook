@@ -407,6 +407,8 @@ class WebRTCManager: NSObject, ObservableObject {
     private var videoTrackRenderers: [RTCVideoRenderer] = []
     private var videoFrameRelay: VideoFrameRelay?
     private var videoViewDrawer: VideoViewDrawer?
+    /// Whether the window showing this video can be seen; see `setVideoVisible`.
+    private var isVideoVisible = true
     private var localAudioTrack: RTCAudioTrack?
     private var localAudioSender: RTCRtpSender?
     /// What the current connect will actually send: the mic only when macOS granted it, so a
@@ -2847,6 +2849,7 @@ class WebRTCManager: NSObject, ObservableObject {
         var renderers: [RTCVideoRenderer] = []
         if let videoView {
             let drawer = VideoViewDrawer(videoView: videoView)
+            drawer.setSuspended(!isVideoVisible)
             track.add(drawer)
             renderers.append(drawer)
             videoViewDrawer = drawer
@@ -2856,6 +2859,16 @@ class WebRTCManager: NSObject, ObservableObject {
         videoTrack = track
         videoTrackRenderers = renderers
         videoFrameRelay = relay
+    }
+
+    /// The window showing this video can be seen, or cannot (minimized, on another Space, or
+    /// covered). While it cannot, frames are not drawn; the stream, audio, recording, OCR and
+    /// stall detection carry on, as they use the frames, not the view.
+    func setVideoVisible(_ visible: Bool) {
+        guard visible != isVideoVisible else { return }
+        isVideoVisible = visible
+        videoViewDrawer?.setSuspended(!visible)
+        log.debug(.stream, visible ? "Window visible: drawing video" : "Window not visible: video not drawn")
     }
 
     /// A video view that draws each frame once, when it arrives (`VideoViewDrawer`).
@@ -3206,6 +3219,8 @@ final class WebRTCManager: NSObject, ObservableObject {
     }
 
     func latestPixelBuffer() -> CVPixelBuffer? { nil }
+
+    func setVideoVisible(_ visible: Bool) {}
 
     var latestFrameSize: CGSize? { nil }
     
