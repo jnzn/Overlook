@@ -1,5 +1,7 @@
 import Foundation
 import QuartzCore
+import AppKit
+import MetalKit
 import Testing
 @testable import Overlook
 
@@ -19,6 +21,11 @@ final class FakeVideoTrack: VideoRendererHost {
         added.lazy.compactMap { $0 as? VideoFrameRelay }.first
     }
 
+    /// The manager's video view drawer among the renderers added.
+    var drawer: VideoViewDrawer? {
+        added.lazy.compactMap { $0 as? VideoViewDrawer }.first
+    }
+
     func add(_ renderer: RTCVideoRenderer) {
         added.append(renderer)
     }
@@ -30,6 +37,14 @@ final class FakeVideoTrack: VideoRendererHost {
 
 private func makeFrame() -> RTCVideoFrame {
     RTCVideoFrame(buffer: RTCI420Buffer(width: 2, height: 2), rotation: ._0, timeStampNs: 0)
+}
+
+/// Waits until the work already queued on the main queue has run.
+@MainActor
+private func runQueuedMainWork() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
 }
 
 /// What the manager hangs on a connection's video track, and what a late frame from an old
@@ -48,14 +63,57 @@ struct VideoTrackTeardownTests {
         )
     }
 
-    @Test func aTrackGetsTheVideoViewAndTheManagersRelay() throws {
+    @Test func aTrackGetsADrawerForTheVideoViewAndTheManagersRelay() throws {
         let track = FakeVideoTrack()
         manager.attachVideoTrack(track)
 
         #expect(track.current.count == 2)
         #expect(track.relay != nil)
         let view = try #require(manager.videoView)
-        #expect(track.current.contains { $0 === view })
+        let drawer = try #require(track.drawer)
+        #expect(drawer.videoView === view)
+    }
+
+    @Test func theVideoViewsOwnDisplayTimerIsOff() throws {
+        // Its own display timer redrew (and re-uploaded) the last frame at the display's rate.
+        let view = try #require(manager.videoView)
+        let metalView = try #require(VideoViewDrawer.metalView(in: view))
+        #expect(metalView.isPaused)
+        #expect(metalView.enableSetNeedsDisplay)
+    }
+
+    @Test func aFrameIsDrawnOnce() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+
+        #expect(drawer.drawCount == 1)
+    }
+
+    @Test func framesFasterThanTheMainThreadAreOneDraw() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        for _ in 0..<5 { drawer.renderFrame(makeFrame()) }
+        await runQueuedMainWork()
+
+        #expect(drawer.drawCount == 1)
+    }
+
+    @Test func aRetiredDrawerDrawsNothing() async throws {
+        let old = FakeVideoTrack()
+        manager.attachVideoTrack(old)
+        let oldDrawer = try #require(old.drawer)
+        manager.attachVideoTrack(FakeVideoTrack())  // the next connection's track
+
+        oldDrawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+
+        #expect(oldDrawer.drawCount == 0)
     }
 
     @Test func replacingTheTrackTakesEveryRendererOffTheOldOne() {

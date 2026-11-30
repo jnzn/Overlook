@@ -407,6 +407,7 @@ class WebRTCManager: NSObject, ObservableObject {
     private var videoTrack: VideoRendererHost?
     private var videoTrackRenderers: [RTCVideoRenderer] = []
     private var videoFrameRelay: VideoFrameRelay?
+    private var videoViewDrawer: VideoViewDrawer?
     private var localAudioTrack: RTCAudioTrack?
     private var localAudioSender: RTCRtpSender?
     /// What the current connect will actually send: the mic only when macOS granted it, so a
@@ -639,7 +640,7 @@ class WebRTCManager: NSObject, ObservableObject {
         self.factory = factory
 
         if videoView == nil {
-            videoView = RTCMTLNSVideoView(frame: .zero)
+            videoView = Self.makeVideoView()
         }
     }
 
@@ -1065,7 +1066,7 @@ class WebRTCManager: NSObject, ObservableObject {
 
         do {
             if videoView == nil {
-                videoView = RTCMTLNSVideoView(frame: .zero)
+                videoView = Self.makeVideoView()
             }
             
             // Create peer connection
@@ -2854,8 +2855,10 @@ class WebRTCManager: NSObject, ObservableObject {
         )
         var renderers: [RTCVideoRenderer] = []
         if let videoView {
-            track.add(videoView)
-            renderers.append(videoView)
+            let drawer = VideoViewDrawer(videoView: videoView)
+            track.add(drawer)
+            renderers.append(drawer)
+            videoViewDrawer = drawer
         }
         track.add(relay)
         renderers.append(relay)
@@ -2864,12 +2867,21 @@ class WebRTCManager: NSObject, ObservableObject {
         videoFrameRelay = relay
     }
 
+    /// A video view that draws each frame once, when it arrives (`VideoViewDrawer`).
+    static func makeVideoView() -> RTCMTLNSVideoView {
+        let view = RTCMTLNSVideoView(frame: .zero)
+        VideoViewDrawer.drawOnDemand(view)
+        return view
+    }
+
     /// Takes every renderer this manager added off the current video track and lets go of it.
     /// The relay is retired first, so a frame it is handing on right now finishes before this
     /// returns, and nothing after it gets through.
     private func detachVideoTrack() {
         videoFrameRelay?.retire()
         videoFrameRelay = nil
+        videoViewDrawer?.retire()
+        videoViewDrawer = nil
         if let videoTrack {
             for renderer in videoTrackRenderers {
                 videoTrack.remove(renderer)
