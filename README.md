@@ -219,9 +219,9 @@ It's handy for commands, URLs, password manager output (use responsibly), and sh
 
 Each window is a console of its own. **File › New Window** (`⌘N`) opens another, disconnected, to connect to a second KVM. A KVM is open in one window at a time: connecting to one that is already open brings its window forward. Keyboard and mouse go only to the window in front, and switching windows releases anything held on the KVM you left. The Capture and View menus act on the window in front; the menu bar acts on the window you used last.
 
-Clicking Overlook's menu bar item lists your KVMs. **Connect** opens one in the window you used last if that window is free, and in a new window if it isn't; for a KVM that is already open, it brings that window forward. **Disconnect** disconnects the window you used last, and the trash button forgets a saved KVM. Right-click the item for the menu bar menu.
+Clicking Overlook's menu bar item lists your KVMs. **Connect** opens one in the window you used last if that window is free, and in a new window if it isn't. Every KVM that is connected shows **Disconnect**, which disconnects its own window, and **Show**, which brings that window forward; Show is greyed out for a KVM with no window open. A KVM whose firmware has an update says so in orange, and the menu bar item has an orange dot. **New Window** opens another console window. Forget or remove a KVM in a window's Connections panel, and scan from a window's Connections panel or the menu bar menu. Right-click the item for the menu bar menu.
 
-<img src="docs/images/menu-bar.png" alt="Overlook's menu bar list: two KVMs, one connected with Disconnect, one with Connect, and Scan and Quit" width="314">
+<img src="docs/images/menu-bar.png" alt="Overlook's menu bar list: two connected KVMs, each with Show and Disconnect, one marked Update available: V1.10.3 release1, New Window and Quit, and an orange dot on the menu bar icon" width="350">
 
 The menu bar menu lists every connected window under **Connected**, with a checkmark on the one it acts on and **● rec** after any that is recording; choosing another brings its window forward and makes it the one acted on. **Save Screenshot**, **Start/Stop Recording** and **Disconnect** *device* below the list act on that window only.
 

@@ -29,9 +29,6 @@ class MenuBarAgent: NSObject, ObservableObject {
     private var disconnectItem: NSMenuItem?
     private var devicesItem: NSMenuItem?
 
-    /// What the popover shows while no console window is open: a connection that is never
-    /// connected, so every device row offers Connect.
-    private lazy var idleConnection = SessionConnection(catalog: kvmDeviceManager)
     
     @Published var isConnected = false
     /// A connected KVM has a firmware update on offer: an orange dot on the icon.
@@ -93,7 +90,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private func bind(to session: ConsoleSession?) {
         sessionCancellables.removeAll()
         if let popover {
-            popover.contentViewController = makePopoverContent(connection: session?.connection ?? idleConnection)
+            popover.contentViewController = makePopoverContent()
         }
 
         guard let session else {
@@ -472,35 +469,34 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         if popover == nil {
             popover = NSPopover()
-            popover?.contentSize = NSSize(width: 300, height: 400)
+            popover?.contentSize = NSSize(width: 340, height: 400)
             popover?.behavior = .transient
-            popover?.contentViewController = makePopoverContent(connection: session?.connection ?? idleConnection)
+            popover?.contentViewController = makePopoverContent()
         }
         
         popover?.show(relativeTo: statusItem.button!.bounds, of: statusItem.button!, preferredEdge: .minY)
     }
 
     /// The popover's device list, showing `connection` — the active session's — as connected.
-    private func makePopoverContent(connection: SessionConnection) -> NSViewController {
+    private func makePopoverContent() -> NSViewController {
         NSHostingController(
             rootView: MenuBarView(
                 kvmDeviceManager: kvmDeviceManager,
-                connection: connection,
-                onShowWindow: { [weak self] in self?.showMainWindow() },
-                onScan: { [weak self] in self?.kvmDeviceManager.scanForDevices() },
+                registry: registry,
+                menuState: menuState,
+                onShowSession: { [weak self] session in
+                    session.bringWindowForward()
+                    self?.closePopover()
+                },
+                onNewWindow: { [weak self] in self?.openNewWindow() },
                 onConnect: { [weak self] device in
                     // Through the device's last-used address, as from the Devices menu.
                     self?.connectFromMenu(to: ConnectVia.plainConnect(device))
                 },
-                onDisconnect: { [weak self] in
-                    guard let self else { return }
-                    self.disconnectSession()
-                },
-                onForget: { [weak self] device in
-                    self?.forget(device)
-                },
-                onRemoveManual: { [weak self] device in
-                    self?.remove(device)
+                onDisconnect: { [weak self] session in
+                    // The window connected to that device, which need not be the one in front.
+                    session.disconnect()
+                    self?.closePopover()
                 }
             )
         )
@@ -765,6 +761,17 @@ class MenuBarAgent: NSObject, ObservableObject {
     @objc private func showMainWindowAction() {
         showMainWindow()
     }
+
+    /// The popover's New Window: one more console window, in front. Before any window has
+    /// appeared there is nothing to open one with, so the app's window is shown instead.
+    private func openNewWindow() {
+        closePopover()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        if registry.openWindow() == nil {
+            showMainWindow()
+        }
+    }
     
     @objc private func quitApp() {
         NSApplication.shared.terminate(nil)
@@ -825,15 +832,18 @@ class MenuBarAgent: NSObject, ObservableObject {
 // MARK: - Menu Bar View
 struct MenuBarView: View {
     @ObservedObject var kvmDeviceManager: KVMDeviceManager
-    @ObservedObject var connection: SessionConnection
+    /// Every window's session: a device is connected when any of them is connected to it.
+    let registry: SessionRegistry
+    /// Changes whenever a session connects or disconnects, which redraws the list.
+    @ObservedObject var menuState: StatusMenuState
 
-    let onShowWindow: () -> Void
-    let onScan: () -> Void
+    /// Brings forward the window showing a device.
+    let onShowSession: (ConsoleSession) -> Void
+    /// Opens one more console window, as File › New Window does.
+    let onNewWindow: () -> Void
     let onConnect: (KVMDevice) -> Void
-    let onDisconnect: () -> Void
-    let onForget: (KVMDevice) -> Void
-    let onRemoveManual: (KVMDevice) -> Void
-    
+    let onDisconnect: (ConsoleSession) -> Void
+
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -843,11 +853,6 @@ struct MenuBarView: View {
                 Text("Overlook")
                     .font(.headline)
                 Spacer()
-                Button("Show") {
-                    onShowWindow()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             .padding()
             
@@ -862,20 +867,22 @@ struct MenuBarView: View {
                             .padding()
                     } else {
                         ForEach(kvmDeviceManager.availableDevices) { device in
+                            let connectedSession = registry.session(connectedTo: device)
+                            // Connected, or still signing in: either way it has a window.
+                            let windowSession = registry.session(showing: device)
                             MenuBarDeviceRow(
                                 device: device,
-                                isConnected: connection.connectedDevice.map { $0.id == device.id || device.includes($0.address) } ?? false,
+                                isConnected: connectedSession != nil,
+                                hasWindow: windowSession != nil,
+                                firmwareUpdate: connectedSession?.connection.firmware.flatMap { $0.isUpdateAvailable ? $0.latest : nil },
+                                onShow: {
+                                    if let windowSession { onShowSession(windowSession) }
+                                },
                                 onConnect: {
                                     onConnect(device)
                                 },
                                 onDisconnect: {
-                                    onDisconnect()
-                                },
-                                onForget: {
-                                    onForget(device)
-                                },
-                                onRemoveManual: {
-                                    onRemoveManual(device)
+                                    if let connectedSession { onDisconnect(connectedSession) }
                                 }
                             )
                         }
@@ -888,8 +895,8 @@ struct MenuBarView: View {
             
             // Actions
             HStack {
-                Button("Scan") {
-                    onScan()
+                Button("New Window") {
+                    onNewWindow()
                 }
                 .buttonStyle(.bordered)
                 
@@ -902,66 +909,88 @@ struct MenuBarView: View {
             }
             .padding()
         }
-        .frame(width: 300, height: 400)
+        .frame(width: 340, height: 400)
     }
 }
 
+/// One KVM in the menu-bar popover: its name and address, a firmware update when one is on
+/// offer, Show (only while a window shows it) and Connect or Disconnect. Forgetting or removing a
+/// device is in the window's Connections panel.
 struct MenuBarDeviceRow: View {
     let device: KVMDevice
 
     let isConnected: Bool
+    /// A window shows this device, or is signing in to it.
+    let hasWindow: Bool
+    /// The version on offer while the connected KVM has a firmware update; nil otherwise.
+    let firmwareUpdate: String?
+    let onShow: () -> Void
     let onConnect: () -> Void
     let onDisconnect: () -> Void
-    let onForget: () -> Void
-    let onRemoveManual: () -> Void
-    
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(device.displayName)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                
-                Text(device.address.labelWithTag)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            
-            Spacer()
 
-            if device.id.hasPrefix("saved-") {
-                Button {
-                    onForget()
-                } label: {
-                    Image(systemName: "trash")
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(device.displayName)
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+
+                    Text(device.address.labelWithTag)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.borderless)
-                .help("Forget saved device")
-                .disabled(isConnected)
-            } else if device.id.hasPrefix("manual-") {
-                Button {
-                    onRemoveManual()
-                } label: {
-                    Image(systemName: "xmark.circle")
-                }
-                .buttonStyle(.borderless)
-                .help("Remove manual device")
-                .disabled(isConnected)
+                .layoutPriority(1)
+
+                Spacer(minLength: 8)
+
+                buttons
             }
-            
-            Button(isConnected ? "Disconnect" : "Connect") {
-                if isConnected {
-                    onDisconnect()
-                } else {
-                    onConnect()
-                }
+
+            // Under the row, across its width, so it reads on one line.
+            if let firmwareUpdate {
+                Label("Update available: \(firmwareUpdate)", systemImage: "circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .labelStyle(FirmwareDotLabelStyle())
+                    .lineLimit(1)
+                    .help("Install it from the KVM panel's System section")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
         .padding(.horizontal)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .background(Color(NSColor.controlBackgroundColor))
         .cornerRadius(6)
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button("Show", action: onShow)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!hasWindow)
+            .help(hasWindow ? "Bring this KVM's window forward" : "No window is open for this KVM")
+
+        Button(isConnected ? "Disconnect" : "Connect") {
+            if isConnected {
+                onDisconnect()
+            } else {
+                onConnect()
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+}
+
+/// A small dot before the text, for the popover's "Update available" line.
+private struct FirmwareDotLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 6))
+            configuration.title
+        }
     }
 }

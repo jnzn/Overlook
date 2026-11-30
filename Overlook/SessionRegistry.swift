@@ -112,6 +112,16 @@ final class SessionRegistry: ObservableObject {
         allSessions.first { $0 !== excluding && $0.isShowing(device) }
     }
 
+    /// The open window's session connected to `device` through any of its addresses; not one
+    /// still signing in to it. The menu-bar popover marks the device connected, whichever window
+    /// is in front.
+    func session(connectedTo device: KVMDevice) -> ConsoleSession? {
+        sessions.first { session in
+            guard let connected = session.connection.connectedDevice else { return false }
+            return connected.id == device.id || device.includes(connected.address) || connected.includes(device.address)
+        }
+    }
+
     /// Where a connect from the menu-bar agent goes.
     enum ConnectTarget {
         /// The device is already open in this session's window: bring it forward instead.

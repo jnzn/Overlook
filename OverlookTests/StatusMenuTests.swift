@@ -113,6 +113,25 @@ struct StatusMenuTests {
         #expect(menu.model.canDisconnect == false)
     }
 
+    @Test func everyConnectedKVMCountsAsConnectedWhicheverWindowIsInFront() async {
+        // The menu-bar popover asks this for each device row.
+        let rack1 = Fixtures.device(id: "manual-192.0.2.11", nickname: "Rack 1", host: "192.0.2.11")
+        let rack2 = Fixtures.device(id: "manual-192.0.2.12", nickname: "Rack 2", host: "192.0.2.12")
+        let rack3 = Fixtures.device(id: "manual-192.0.2.13", nickname: "Rack 3", host: "192.0.2.13")
+        let a = openWindow()
+        let b = openWindow()
+        _ = await a.connect(to: rack1)
+        _ = await b.connect(to: rack2)
+        registry.sessionDidBecomeKey(a)
+
+        #expect(registry.session(connectedTo: rack1) === a)
+        #expect(registry.session(connectedTo: rack2) === b)
+        #expect(registry.session(connectedTo: rack3) == nil)
+
+        b.disconnect()
+        #expect(registry.session(connectedTo: rack2) == nil)
+    }
+
     @Test func aKVMWithAFirmwareUpdateIsMarkedAndDotsTheIcon() async {
         let a = openWindow()
         let b = openWindow()
