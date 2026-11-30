@@ -64,6 +64,7 @@
 		0100015D /* FullScreenControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015D /* FullScreenControlsTests.swift */; };
 		01000158 /* RefitOfferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000158 /* RefitOfferTests.swift */; };
 		01000157 /* RefitOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000157 /* RefitOffer.swift */; };
+		01000171 /* VideoFrameView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000171 /* VideoFrameView.swift */; };
 		01000026 /* WebUISettingsSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000028 /* WebUISettingsSections.swift */; };
 		01000027 /* WebUISettingsActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000029 /* WebUISettingsActions.swift */; };
 		01000028 /* DevicePasswordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002A /* DevicePasswordStore.swift */; };
@@ -219,6 +220,7 @@
 		0200015D /* FullScreenControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenControlsTests.swift; sourceTree = "<group>"; };
 		02000158 /* RefitOfferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefitOfferTests.swift; sourceTree = "<group>"; };
 		02000157 /* RefitOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefitOffer.swift; sourceTree = "<group>"; };
+		02000171 /* VideoFrameView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFrameView.swift; sourceTree = "<group>"; };
 		02000028 /* WebUISettingsSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsSections.swift; sourceTree = "<group>"; };
 		02000029 /* WebUISettingsActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsActions.swift; sourceTree = "<group>"; };
 		0200002A /* DevicePasswordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePasswordStore.swift; sourceTree = "<group>"; };
@@ -364,6 +366,7 @@
 				02000165 /* CleanView.swift */,
 				02000163 /* ViewModes.swift */,
 				02000157 /* RefitOffer.swift */,
+				02000171 /* VideoFrameView.swift */,
 				02000027 /* WebUISettingsPanelModel.swift */,
 				02000130 /* QualityPreset.swift */,
 				02000028 /* WebUISettingsSections.swift */,
@@ -642,6 +645,7 @@
 				01000165 /* CleanView.swift in Sources */,
 				01000163 /* ViewModes.swift in Sources */,
 				01000157 /* RefitOffer.swift in Sources */,
+				01000171 /* VideoFrameView.swift in Sources */,
 				01000026 /* WebUISettingsSections.swift in Sources */,
 				01000027 /* WebUISettingsActions.swift in Sources */,
 				01000018 /* OCRViews.swift in Sources */,

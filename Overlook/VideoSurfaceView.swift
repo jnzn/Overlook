@@ -565,7 +565,7 @@ private struct PointerLockHint: View {
 
 #if canImport(WebRTC)
 struct VideoViewRepresentable: NSViewRepresentable {
-    let videoView: RTCMTLNSVideoView
+    let videoView: VideoFrameView
     /// Where the picture goes, in the view's top-left coordinates, for exact scale; nil fills the
     /// view (the video view scales the picture to fit inside itself).
     let videoRect: CGRect?
@@ -613,7 +613,7 @@ final class TrackingContainerView: NSView {
 
     private var trackingAreaRef: NSTrackingArea?
 
-    private weak var embeddedVideoView: RTCMTLNSVideoView?
+    private weak var embeddedVideoView: VideoFrameView?
 
     /// The picture's rect in top-left coordinates, for exact scale; nil fills the container.
     /// The container keeps the whole area for the mouse either way.
@@ -633,15 +633,13 @@ final class TrackingContainerView: NSView {
         }
     }
 
-    /// The layer the picture is scaled by. `RTCMTLNSVideoView` draws each frame, at the video's
-    /// own size, into the drawable of the `MTKView` inside it (its renderer turns
-    /// `autoResizeDrawable` off and `setSize:` sets `drawableSize` to the frame's size); Core
-    /// Animation then scales that drawable to the view with the `CAMetalLayer`'s filters. The
-    /// renderer's own shader samples the frame 1:1 into the drawable, so these filters are the
-    /// ones that decide how the picture looks. Screenshots and recordings never pass through
-    /// here: they take the decoded frame (`MediaCaptureHub`).
+    /// The layer the picture is scaled by. `VideoFrameView` draws each frame, at the video's own
+    /// size, into its `CAMetalLayer`'s drawable, sampling the frame 1:1; Core Animation then
+    /// scales that drawable to the view with the layer's filters, so these filters are the ones
+    /// that decide how the picture looks. Screenshots and recordings never pass through here:
+    /// they take the decoded frame (`MediaCaptureHub`).
     static func drawingLayer(in videoView: NSView) -> CALayer? {
-        videoView.subviews.first { $0 is MTKView }?.layer
+        (videoView as? VideoFrameView)?.metalLayer
     }
 
     /// Sets `scalingFilter` on the drawing layer, both ways: magnification for Points (2×2
@@ -703,7 +701,7 @@ final class TrackingContainerView: NSView {
         trackingAreaRef = area
     }
 
-    func embedVideoViewIfNeeded(_ videoView: RTCMTLNSVideoView) {
+    func embedVideoViewIfNeeded(_ videoView: VideoFrameView) {
         guard embeddedVideoView !== videoView else { return }
 
         embeddedVideoView?.removeFromSuperview()
@@ -723,8 +721,8 @@ final class TrackingContainerView: NSView {
     override func layout() {
         super.layout()
         embeddedVideoView?.frame = Self.videoFrame(for: videoRect, in: bounds)
-        // Again here: the MTKView's layer is made when the view becomes layer-backed, which can
-        // be after it was embedded.
+        // Again here: the video view's layer is made when it becomes layer-backed, which can be
+        // after it was embedded.
         applyScalingFilter()
     }
 

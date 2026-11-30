@@ -313,7 +313,7 @@ struct StatsEntry {
 #if canImport(WebRTC)
 @MainActor
 class WebRTCManager: NSObject, ObservableObject {
-    @Published var videoView: RTCMTLNSVideoView?
+    @Published var videoView: VideoFrameView?
     @Published var isConnected = false
     @Published var videoSize: CGSize?
     /// The app's audio settings, shared by every window's manager. Audio and Microphone both take
@@ -2872,10 +2872,8 @@ class WebRTCManager: NSObject, ObservableObject {
     }
 
     /// A video view that draws each frame once, when it arrives (`VideoViewDrawer`).
-    static func makeVideoView() -> RTCMTLNSVideoView {
-        let view = RTCMTLNSVideoView(frame: .zero)
-        VideoViewDrawer.drawOnDemand(view)
-        return view
+    static func makeVideoView() -> VideoFrameView {
+        VideoFrameView(frame: .zero)
     }
 
     /// Takes every renderer this manager added off the current video track and lets go of it.

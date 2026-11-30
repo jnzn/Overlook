@@ -659,10 +659,10 @@ struct FitThisMacScalingFilterTests {
     }
 
 #if canImport(WebRTC)
-    /// On the real renderer: the filter lands on the `CAMetalLayer` of the `MTKView` inside
-    /// `RTCMTLNSVideoView`, which is what scales the frame to the view, and switches back.
+    /// On the real video view: the filter lands on its `CAMetalLayer`, which is what scales the
+    /// frame to the view, and switches back.
     @Test func theVideoViewsDrawingLayerFollowsTheFilter() async throws {
-        try #require(RTCMTLNSVideoView.isMetalAvailable())
+        try #require(VideoFrameView.isMetalAvailable)
         let window = NSWindow(
             contentRect: NSRect(x: 100, y: 100, width: 800, height: 500),
             styleMask: [.titled],
@@ -676,7 +676,7 @@ struct FitThisMacScalingFilterTests {
         }
         let container = TrackingContainerView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         window.contentView = container
-        let videoView = RTCMTLNSVideoView(frame: .zero)
+        let videoView = VideoFrameView(frame: .zero)
         container.embedVideoViewIfNeeded(videoView)
         container.layoutSubtreeIfNeeded()
 

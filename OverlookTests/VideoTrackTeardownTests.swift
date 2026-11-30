@@ -2,7 +2,7 @@ import Foundation
 import QuartzCore
 import CoreVideo
 import AppKit
-import MetalKit
+import simd
 import Testing
 @testable import Overlook
 
@@ -75,12 +75,47 @@ struct VideoTrackTeardownTests {
         #expect(drawer.videoView === view)
     }
 
-    @Test func theVideoViewsOwnDisplayTimerIsOff() throws {
-        // Its own display timer redrew (and re-uploaded) the last frame at the display's rate.
+    @Test func aFrameInAWindowIsDrawnToTheScreenOnceAtItsOwnSize() async throws {
+        try #require(VideoFrameView.isMetalAvailable)
         let view = try #require(manager.videoView)
-        let metalView = try #require(VideoViewDrawer.metalView(in: view))
-        #expect(metalView.isPaused)
-        #expect(metalView.enableSetNeedsDisplay)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = view
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(RTCVideoFrame(buffer: RTCI420Buffer(width: 64, height: 36), rotation: ._0, timeStampNs: 0))
+        await runQueuedMainWork()
+
+        #expect(view.drawnFrames == 1)
+        #expect(view.metalLayer?.drawableSize == CGSize(width: 64, height: 36))
+    }
+
+    @Test func aViewInNoWindowDrawsNothingUntilItIsPutInOne() async throws {
+        try #require(VideoFrameView.isMetalAvailable)
+        let view = try #require(manager.videoView)
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 1)
+        #expect(view.drawnFrames == 0)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = view
+        #expect(view.drawnFrames == 1)
     }
 
     @Test func aFrameIsDrawnOnce() async throws {
@@ -304,4 +339,71 @@ struct VideoFrameMeterTests {
         #expect(published.allSatisfy { (28...32).contains($0) })
     }
 
+}
+
+/// What the video view draws: the decoder's NV12 buffer with its crop and turn, and the colour
+/// conversion it asks for.
+@Suite("Video frame drawing")
+struct VideoFrameDrawingTests {
+    private func nv12(width: Int, height: Int, fullRange: Bool = false) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let format = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        #expect(CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attributes, &buffer) == kCVReturnSuccess)
+        return try #require(buffer)
+    }
+
+    @Test func aDecodersBufferIsDrawnAsItIsWithItsCrop() throws {
+        let buffer = try nv12(width: 1920, height: 1088)
+        let cropped = RTCCVPixelBuffer(pixelBuffer: buffer, adaptedWidth: 1920, adaptedHeight: 1080, cropWidth: 1920, cropHeight: 1080, cropX: 0, cropY: 0)
+        let frame = try #require(DrawableVideoFrame(RTCVideoFrame(buffer: cropped, rotation: ._0, timeStampNs: 0)))
+
+        #expect(frame.pixelBuffer === buffer)
+        #expect(frame.crop == CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        #expect(frame.displaySize == CGSize(width: 1920, height: 1080))
+    }
+
+    @Test func aQuarterTurnSwapsTheSize() throws {
+        let buffer = try nv12(width: 640, height: 480)
+        let frame = try #require(DrawableVideoFrame(RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer), rotation: ._90, timeStampNs: 0)))
+        #expect(frame.quarterTurns == 1)
+        #expect(frame.displaySize == CGSize(width: 480, height: 640))
+    }
+
+    @Test func anI420FrameIsCopiedIntoNV12() throws {
+        let frame = try #require(DrawableVideoFrame(RTCVideoFrame(buffer: RTCI420Buffer(width: 4, height: 2), rotation: ._0, timeStampNs: 0)))
+        #expect(DrawableVideoFrame.isNV12(frame.pixelBuffer))
+        #expect(frame.displaySize == CGSize(width: 4, height: 2))
+    }
+
+    @Test func videoRangeBlackAndWhiteAreBlackAndWhite() {
+        let conversion = YCbCrConversion(matrix: .bt709, fullRange: false)
+        let black = conversion.rgb(y: 16 / 255, cb: 128 / 255, cr: 128 / 255)
+        let white = conversion.rgb(y: 235 / 255, cb: 128 / 255, cr: 128 / 255)
+        #expect(simd_reduce_max(simd_abs(black)) < 0.01)
+        #expect(simd_reduce_min(white) > 0.99)
+    }
+
+    @Test func fullRangeIsNotExpanded() {
+        let conversion = YCbCrConversion(matrix: .bt709, fullRange: true)
+        let grey = conversion.rgb(y: 0.5, cb: 128 / 255, cr: 128 / 255)
+        #expect(abs(grey.x - 0.5) < 0.01 && abs(grey.y - 0.5) < 0.01 && abs(grey.z - 0.5) < 0.01)
+    }
+
+    @Test func bt709AndBt601RedDiffer() {
+        // BT.709 red, video range: Y 63, Cb 102, Cr 240.
+        let red709 = YCbCrConversion(matrix: .bt709, fullRange: false).rgb(y: 63 / 255, cb: 102 / 255, cr: 240 / 255)
+        #expect(red709.x > 0.98 && red709.y < 0.02 && red709.z < 0.02)
+        let red601 = YCbCrConversion(matrix: .bt601, fullRange: false).rgb(y: 63 / 255, cb: 102 / 255, cr: 240 / 255)
+        // Read as BT.601, the same samples come out a duller red.
+        #expect(red601.x < 0.95)
+    }
+
+    @Test func anUntaggedBufferIsBT709AtHDAndBT601Below() throws {
+        #expect(YCbCrConversion(for: try nv12(width: 1280, height: 720)) == YCbCrConversion(matrix: .bt709, fullRange: false))
+        #expect(YCbCrConversion(for: try nv12(width: 640, height: 480)) == YCbCrConversion(matrix: .bt601, fullRange: false))
+        let tagged = try nv12(width: 640, height: 480, fullRange: true)
+        CVBufferSetAttachment(tagged, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        #expect(YCbCrConversion(for: tagged) == YCbCrConversion(matrix: .bt709, fullRange: true))
+    }
 }

@@ -6,9 +6,6 @@ import QuartzCore
 #if canImport(AppKit)
 import AppKit
 #endif
-#if canImport(MetalKit)
-import MetalKit
-#endif
 
 /// When a connection's frames arrive: the last one's time (what freeze detection reads) and the
 /// frame rate the stats panel shows.
@@ -129,35 +126,29 @@ final class VideoFrameRelay: NSObject, RTCVideoRenderer, @unchecked Sendable {
     }
 }
 
-/// Hands each of one connection's frames to the video view, then has the view draw it once.
-///
-/// `RTCMTLNSVideoView` leaves its `MTKView` running on its own display timer, so it drew the last
-/// frame at the display's refresh rate whether or not a new one had come in, and its I420
-/// renderer copied the whole frame to the GPU on every draw: about 11 MB a draw for a 3456 × 2160
-/// target, 60 or more times a second on a still screen. `drawOnDemand(_:)` stops that timer, and
-/// this draws the view once for each frame that arrives, on the main thread. AppKit can still
-/// have the view draw when it needs to, as when the view first appears. The frame reaches the
-/// view before the draw is asked for, so the draw shows it. Draws asked for faster than the main
-/// thread takes them are one draw, of the latest frame.
+/// Hands each of one connection's frames to the video view, which draws it once, on the main
+/// thread (`VideoFrameView`). Frames that come faster than the main thread takes them are one
+/// draw, of the latest. The frame is only held here on libwebrtc's decoder thread; turning it
+/// into something drawable waits for the draw, so a frame that is never drawn (the window can't
+/// be seen) costs nothing.
 ///
 /// Like `VideoFrameRelay`, one is made for each connection's track and retired when the track is
 /// let go of: once `retire()` returns, nothing from that track reaches the view.
 final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
-    let videoView: RTCMTLNSVideoView
+    let videoView: VideoFrameView
     private let lock = NSLock()
     private var isRetired = false
     private var isDrawPending = false
     /// The window cannot be seen (minimized, on another Space, or covered): frames are kept but
-    /// not drawn, which skips the view's conversion and upload of each one.
+    /// not drawn.
     private var isSuspended = false
-    private var hasFrame = false
+    private var latestFrame: RTCVideoFrame?
     /// Draws done for frames, on the main thread. For tests.
     @MainActor private(set) var drawCount = 0
 
-    init(videoView: RTCMTLNSVideoView) {
+    init(videoView: VideoFrameView) {
         self.videoView = videoView
         super.init()
-        Self.drawOnDemand(videoView)
     }
 
     /// libwebrtc's decoder thread.
@@ -165,8 +156,7 @@ final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
         guard let frame else { return }
         let schedulesDraw = lock.withLock { () -> Bool in
             guard !isRetired else { return false }
-            videoView.renderFrame(frame)
-            hasFrame = true
+            latestFrame = frame
             guard !isSuspended, !isDrawPending else { return false }
             isDrawPending = true
             return true
@@ -178,13 +168,15 @@ final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
     }
 
     @MainActor private func drawLatestFrame() {
-        let draws = lock.withLock { () -> Bool in
+        let frame = lock.withLock { () -> RTCVideoFrame? in
             isDrawPending = false
-            return !isRetired && !isSuspended
+            return isRetired || isSuspended ? nil : latestFrame
         }
-        guard draws else { return }
+        guard let frame else { return }
         drawCount += 1
-        Self.metalView(in: videoView)?.draw()
+        if let drawable = DrawableVideoFrame(frame) {
+            videoView.display(drawable)
+        }
     }
 
     /// Stops drawing while the window cannot be seen, and draws the latest frame at once when it
@@ -193,33 +185,19 @@ final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
         let drawsNow = lock.withLock { () -> Bool in
             guard isSuspended != suspended else { return false }
             isSuspended = suspended
-            return !suspended && hasFrame && !isRetired && !isDrawPending
+            return !suspended && latestFrame != nil && !isRetired && !isDrawPending
         }
         if drawsNow { drawLatestFrame() }
     }
 
-    func setSize(_ size: CGSize) {
-        lock.withLock {
-            guard !isRetired else { return }
-            videoView.setSize(size)
-        }
-    }
+    /// The view takes the picture's size from each frame.
+    func setSize(_ size: CGSize) {}
 
     func retire() {
-        lock.withLock { isRetired = true }
-    }
-
-    /// The `MTKView` `RTCMTLNSVideoView` draws into.
-    static func metalView(in videoView: NSView) -> MTKView? {
-        videoView.subviews.lazy.compactMap { $0 as? MTKView }.first
-    }
-
-    /// Stops the view's own display timer: it draws when a drawer draws it, and when AppKit marks
-    /// it for display (as when it first appears).
-    static func drawOnDemand(_ videoView: NSView) {
-        guard let metalView = metalView(in: videoView) else { return }
-        if !metalView.isPaused { metalView.isPaused = true }
-        if !metalView.enableSetNeedsDisplay { metalView.enableSetNeedsDisplay = true }
+        lock.withLock {
+            isRetired = true
+            latestFrame = nil
+        }
     }
 }
 #endif
