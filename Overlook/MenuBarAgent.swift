@@ -33,6 +33,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     @Published var isConnected = false
     /// A connected KVM has a firmware update on offer: an orange dot on the icon.
     private var hasFirmwareUpdate = false
+    /// The worst connected session's connection: the icon is amber while slow, red while lost.
+    private var health: StatusMenuModel.Health = .good
     @Published var currentDevice: KVMDevice?
     @Published var availableDevices: [KVMDevice] = []
     
@@ -116,6 +118,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private func apply(_ model: StatusMenuModel) {
         isConnected = model.isAnyConnected
         hasFirmwareUpdate = model.hasAnyFirmwareUpdate
+        health = model.health
         updateStatusIcon()
 
         screenshotItem?.isEnabled = model.canSaveScreenshot
@@ -790,24 +793,38 @@ class MenuBarAgent: NSObject, ObservableObject {
         guard let button = statusItem?.button else { return }
         
         if isConnected {
-            let description = hasFirmwareUpdate ? "Overlook - Connected, firmware update available" : "Overlook - Connected"
-            button.image = Self.statusImage(description: description, withUpdateDot: hasFirmwareUpdate)
-            button.contentTintColor = .systemGreen
+            var description = "Overlook - Connected"
+            let color: NSColor
+            switch health {
+            case .good:
+                color = .systemGreen
+            case .slow:
+                color = .systemOrange
+                description += ", slow connection"
+            case .lost:
+                color = .systemRed
+                description += ", connection lost"
+            }
+            if hasFirmwareUpdate {
+                description += ", firmware update available"
+            }
+            button.image = Self.statusImage(description: description, color: color, withUpdateDot: hasFirmwareUpdate)
+            button.contentTintColor = color
         } else {
-            button.image = Self.statusImage(description: "Overlook - Disconnected", withUpdateDot: false)
+            button.image = Self.statusImage(description: "Overlook - Disconnected", color: .labelColor, withUpdateDot: false)
             button.contentTintColor = .labelColor
         }
     }
 
     /// The status item's symbol, with an orange dot at its top right while a connected KVM has a
     /// firmware update on offer. An image with a dot cannot be a template (the dot would take the
-    /// tint), so the symbol is drawn in the connected green itself.
-    private static func statusImage(description: String, withUpdateDot: Bool) -> NSImage? {
+    /// tint), so the symbol is drawn in the connection's colour itself.
+    private static func statusImage(description: String, color: NSColor, withUpdateDot: Bool) -> NSImage? {
         guard let symbol = NSImage(systemSymbolName: "display.2", accessibilityDescription: description) else { return nil }
         guard withUpdateDot else { return symbol }
         let size = symbol.size
         let image = NSImage(size: size, flipped: false) { rect in
-            NSColor.systemGreen.set()
+            color.set()
             symbol.draw(in: rect)
             rect.fill(using: .sourceAtop)
             let diameter = max(5, size.height * 0.4)

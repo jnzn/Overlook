@@ -10,6 +10,24 @@ import Combine
 /// one and a marker on any that is recording, then the actions, which act on the active session.
 /// Choosing another session brings its window forward, which makes it active.
 struct StatusMenuModel: Equatable {
+    /// A connected session's connection, as the menu-bar icon shows it: green, amber while slow,
+    /// red while its video is lost, as the window's title dot does.
+    enum Health: Equatable {
+        case good
+        case slow
+        case lost
+
+        init(phase: StreamPhase, slowReason: SlowReason?) {
+            if phase.isReconnecting {
+                self = .lost
+            } else if slowReason != nil {
+                self = .slow
+            } else {
+                self = .good
+            }
+        }
+    }
+
     /// One session as the menu sees it.
     struct SessionState: Equatable {
         let id: ObjectIdentifier
@@ -18,6 +36,7 @@ struct StatusMenuModel: Equatable {
         var isRecording: Bool
         /// The connected KVM's firmware has an update on offer.
         var hasFirmwareUpdate = false
+        var health: Health = .good
     }
 
     /// A connected session, as listed under "Connected".
@@ -52,6 +71,8 @@ struct StatusMenuModel: Equatable {
     /// The active session's device, while that session is connected.
     let activeDeviceName: String?
     let isActiveRecording: Bool
+    /// The worst of the connected sessions' connections: the icon's colour.
+    let health: Health
 
     init(sessions: [SessionState], activeID: ObjectIdentifier?) {
         connected = sessions.compactMap { state in
@@ -63,6 +84,14 @@ struct StatusMenuModel: Equatable {
                 isRecording: state.isRecording,
                 hasFirmwareUpdate: state.hasFirmwareUpdate
             )
+        }
+        let connectedHealth = sessions.filter { $0.deviceName != nil }.map(\.health)
+        if connectedHealth.contains(.lost) {
+            health = .lost
+        } else if connectedHealth.contains(.slow) {
+            health = .slow
+        } else {
+            health = .good
         }
         let active = sessions.first { $0.id == activeID }
         activeDeviceName = active?.deviceName
@@ -130,18 +159,23 @@ final class StatusMenuState: ObservableObject {
         for session in sessions {
             let id = ObjectIdentifier(session)
             guard sessionCancellables[id] == nil else { continue }
+            let connectionHealth = session.connectionHealth
             sessionCancellables[id] = session.connection.$connectedDevice
                 .combineLatest(
                     session.captureManager.$isRecording,
-                    session.connection.$firmware.map { $0?.isUpdateAvailable == true }.removeDuplicates()
+                    session.connection.$firmware.map { $0?.isUpdateAvailable == true }.removeDuplicates(),
+                    connectionHealth.$phase.combineLatest(connectionHealth.$slowReason)
+                        .map { phase, slowReason in StatusMenuModel.Health(phase: phase, slowReason: slowReason) }
+                        .removeDuplicates()
                 )
-                .sink { [weak self] device, isRecording, hasFirmwareUpdate in
+                .sink { [weak self] device, isRecording, hasFirmwareUpdate, health in
                     guard let self else { return }
                     self.states[id] = StatusMenuModel.SessionState(
                         id: id,
                         deviceName: device?.displayName,
                         isRecording: isRecording,
-                        hasFirmwareUpdate: hasFirmwareUpdate
+                        hasFirmwareUpdate: hasFirmwareUpdate,
+                        health: health
                     )
                     self.rebuild()
                 }

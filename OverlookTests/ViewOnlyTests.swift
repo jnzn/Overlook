@@ -278,11 +278,24 @@ struct ViewOnlyTests {
 
     // MARK: - Title and menu
 
-    @Test func theTitleEndsInViewOnly() {
-        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: true, isAbsoluteMouse: false, isPointerLocked: false) == " / View only")
-        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: false, isAbsoluteMouse: true, isPointerLocked: false) == " / Mouse: Absolute")
-        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: false, isAbsoluteMouse: false, isPointerLocked: true) == " / Mouse: Relative (captured)")
-        #expect(ContentView.windowTitleSuffix(isConnected: false, isViewOnly: true, isAbsoluteMouse: true, isPointerLocked: false) == "")
+    /// View only takes the title's note over the mouse's: the mouse sends nothing then.
+    @Test func theTitleSaysViewOnly() {
+        #expect(ConsoleTitle.inputNote(isViewOnly: true, isRelativeMouse: true, isPointerLocked: true)
+                == ConsoleTitle.Note(text: "View only", tone: .secondary))
+        #expect(ConsoleTitle.inputNote(isViewOnly: true, isRelativeMouse: false, isPointerLocked: false)?.text == "View only")
+        #expect(ConsoleTitle.inputNote(isViewOnly: false, isRelativeMouse: false, isPointerLocked: false) == nil)
+        let disconnected = ConsoleTitle(
+            deviceName: "Rack 3",
+            isConnected: false,
+            phase: .live,
+            slowReason: nil,
+            isViewOnly: true,
+            isRelativeMouse: false,
+            isPointerLocked: false,
+            connectedVia: nil,
+            hidRoundTripMs: nil
+        )
+        #expect(disconnected.note == nil)
     }
 
     @Test func theMenuItemNeedsAConnectionToTurnItOn() {

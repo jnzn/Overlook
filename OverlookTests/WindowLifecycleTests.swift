@@ -304,13 +304,70 @@ struct WindowLifecycleTests {
 
     // MARK: - The title
 
-    @Test func theWindowTitleNamesTheDevice() {
-        let device = Fixtures.device(nickname: "Rack 3")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true) == "Rack 3 - Connected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: device, isConnected: false) == "Rack 3 - Disconnected")
-        // Signed in, but the video reconnecting or down: the title says so, as the overlay does.
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true, stream: .connecting) == "Rack 3 - Connecting…")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: true, stream: .lost) == "Rack 3 - Connection Lost")
+    private func title(
+        _ name: String? = "Rack 3",
+        connected: Bool = true,
+        phase: StreamPhase = .live,
+        slow: SlowReason? = nil,
+        viewOnly: Bool = false,
+        relative: Bool = false,
+        locked: Bool = false,
+        via: DeviceAddress? = DeviceAddress(host: "192.168.0.131", port: 443),
+        ms: Int? = 8
+    ) -> ConsoleTitle {
+        ConsoleTitle(
+            deviceName: name,
+            isConnected: connected,
+            phase: phase,
+            slowReason: slow,
+            isViewOnly: viewOnly,
+            isRelativeMouse: relative,
+            isPointerLocked: locked,
+            connectedVia: via,
+            hidRoundTripMs: ms
+        )
+    }
+
+    @Test func theTitleIsTheDeviceAndADot() {
+        // Connected, the video live, absolute mouse: the name and a green dot, nothing more.
+        #expect(title() == ConsoleTitle(name: "Rack 3", dot: .green, note: nil, dotHelp: "Connected via LAN · keys 8 ms"))
+        #expect(title(connected: false) == ConsoleTitle(name: "Rack 3", dot: .gray, note: nil, dotHelp: "Disconnected"))
+        // The video's first connect: red, and no note about it.
+        #expect(title(phase: .connecting).dot == .red)
+        #expect(title(phase: .connecting).note == nil)
+    }
+
+    @Test func aWindowWithNoDeviceIsJustOverlook() {
+        #expect(title(nil) == ConsoleTitle(name: "Overlook", dot: nil, note: nil, dotHelp: nil))
+        #expect(title(nil, connected: false) == ConsoleTitle(name: "Overlook", dot: nil, note: nil, dotHelp: nil))
+    }
+
+    @Test func aLostOrSlowConnectionTakesTheNote() {
+        let lost = title(phase: .reconnecting(ReconnectAttempt(number: 1, of: 4)), viewOnly: true)
+        #expect(lost.dot == .red)
+        #expect(lost.note == ConsoleTitle.Note(text: "Reconnecting…", tone: .error))
+        #expect(title(phase: .reconnecting(nil)).note?.text == "Reconnecting…")
+
+        let slow = title(slow: .keys(ms: 340), relative: true)
+        #expect(slow.dot == .amber)
+        #expect(slow.note == ConsoleTitle.Note(text: "Slow connection", tone: .warning))
+    }
+
+    @Test func theNoteSaysWhatTheMouseDoes() {
+        #expect(title(relative: true, locked: true).note == ConsoleTitle.Note(text: "Pointer captured · ⌃⌥ releases", tone: .secondary))
+        #expect(title(relative: true).note == ConsoleTitle.Note(text: "Click the video to capture the pointer", tone: .secondary))
+        #expect(title(relative: false).note == nil)
+        // Not while disconnected.
+        #expect(title(connected: false, relative: true).note == nil)
+    }
+
+    @Test func theDotsTooltipNamesTheNetworkAndTheKeys() {
+        #expect(title(ms: nil).dotHelp == "Connected via LAN")
+        #expect(title(via: DeviceAddress(host: "mdesktopkvm.tail1234.ts.net", port: 443)).dotHelp == "Connected via Tailscale · keys 8 ms")
+        #expect(title(via: DeviceAddress(host: "203.0.113.7", port: 443), ms: 41).dotHelp == "Connected via public · keys 41 ms")
+        #expect(title(via: nil).dotHelp == "Connected · keys 8 ms")
+        // Slow still says how it is connected.
+        #expect(title(slow: .loss(percent: 3)).dotHelp == "Connected via LAN · keys 8 ms")
     }
 
     @Test func onlyAnEmptyWindowOpensItsConnectionsPanel() {
@@ -321,44 +378,16 @@ struct WindowLifecycleTests {
         #expect(!ContentView.opensConnectionsPanel(isConnected: true, isConnecting: false, isOpenedToConnect: false))
     }
 
-    /// A window with nothing chosen is just "Overlook", not "Overlook - Disconnected".
-    @Test func aWindowWithNoDeviceIsJustOverlook() {
-        #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: nil, isConnected: false) == "Overlook")
-    }
-
     /// While connected the title names the connected device, even if another one is chosen in the
-    /// Connections panel.
-    @Test func connectedNamesTheConnectedDevice() {
+    /// Connections panel; otherwise the one chosen, and nothing (so "Overlook") when none is.
+    @Test func theTitleNamesTheConnectedDeviceOrTheChosenOne() {
         let connected = Fixtures.device(id: "saved-a", nickname: "mdesktop", host: "192.168.0.131")
         let other = Fixtures.device(id: "saved-b", nickname: "Rack 3", host: "192.0.2.20")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: connected, selectedDevice: other, isConnected: true) == "mdesktop - Connected")
-    }
-
-    /// Reconnecting after a drop (the device is still set, the link is not up) reads as
-    /// disconnected from the chosen device.
-    @Test func aDeviceStillSetButNotConnectedIsDisconnected() {
-        let device = Fixtures.device(nickname: "mdesktop")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: device, isConnected: false) == "mdesktop - Disconnected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: device, selectedDevice: nil, isConnected: false) == "Overlook")
-    }
-
-    @Test func theLiveNumbersFollowOnlyWhileConnected() {
-        var telemetry = StreamTelemetry.empty
-        telemetry.hidRoundTripMs = 12
-        telemetry.videoKbps = 3400
-        telemetry.videoFps = 30
-        #expect(
-            ContentView.windowTitle(prefix: "mdesktop - Connected", suffix: " / Mouse: Relative", telemetry: telemetry, isConnected: true)
-                == "mdesktop - Connected / 12 ms RTT / 3400 kbps / 30 fps dynamic / Mouse: Relative"
-        )
-        #expect(
-            ContentView.windowTitle(prefix: "mdesktop - Connected", suffix: "", telemetry: .empty, isConnected: true)
-                == "mdesktop - Connected / — ms RTT / — kbps / — fps dynamic"
-        )
-        #expect(
-            ContentView.windowTitle(prefix: "mdesktop - Disconnected", suffix: "", telemetry: telemetry, isConnected: false)
-                == "mdesktop - Disconnected"
-        )
-        #expect(ContentView.windowTitle(prefix: "Overlook", suffix: "", telemetry: .empty, isConnected: false) == "Overlook")
+        #expect(ContentView.titleDevice(connectedDevice: connected, selectedDevice: other, isConnected: true)?.displayName == "mdesktop")
+        #expect(ContentView.titleDevice(connectedDevice: nil, selectedDevice: other, isConnected: false)?.displayName == "Rack 3")
+        // Reconnecting after a drop (the device still set, the link not up) names the chosen one.
+        #expect(ContentView.titleDevice(connectedDevice: connected, selectedDevice: connected, isConnected: false)?.displayName == "mdesktop")
+        #expect(ContentView.titleDevice(connectedDevice: connected, selectedDevice: nil, isConnected: false) == nil)
+        #expect(ContentView.titleDevice(connectedDevice: nil, selectedDevice: nil, isConnected: false) == nil)
     }
 }

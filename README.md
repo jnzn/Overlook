@@ -268,7 +268,7 @@ Sizes are worked out for the window's screen, as multiples of 16, with a thin bl
 
 ### View only
 
-To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and full screen). It is per window, and lit or checked while on, and the window title ends in " / View only".
+To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and full screen). It is per window, and lit or checked while on, and the window title says **View only**.
 
 - No key, click, scroll, paste, boot-key tap or Ctrl+Alt+Delete reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
 - Dragging on the video moves the window.
@@ -312,7 +312,20 @@ To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks
 
 ### Stream stats and the connection log
 
-The window title shows how the connection is doing: `<KVM> - Connected / 3 ms RTT / 8120 kbps / 60 fps dynamic / Mouse: Relative`. While the video reconnects or is down it says `<KVM> - Connecting…` or `<KVM> - Connection Lost`. The round trip is the keyboard and mouse link's, the number that says whether typing will feel right. The Connections panel adds the rest: resolution, jitter buffer and playout delay, decode time, packet loss and the ICE round trip.
+The window title is the KVM's name and a dot for the connection:
+
+- **Green**: connected, and the video is live.
+- **Amber**: the connection is slow. The title says **Slow connection**.
+- **Red**: the video is connecting, or was lost and is reconnecting. The title says **Reconnecting…** once the video had been up.
+- **Gray**: not connected. A window with no KVM chosen is titled **Overlook**, with no dot.
+
+Otherwise the title says **View only** in [view only](#view-only), and in relative mouse mode **Click the video to capture the pointer** or **Pointer captured · ⌃⌥ releases**. In absolute mode it says nothing more. Hold the pointer on the dot to see how you're connected and how long keys take: "Connected via LAN · keys 8 ms" (or Tailscale, or public). The Window menu, Mission Control and a meeting app's window picker list the window by the KVM's name alone.
+
+The connection is slow when, for 5 seconds running, keys take over 150 ms to reach the KVM and be answered, the video arrives at under half the frame rate of the KVM's HDMI input, or over 2% of the video's packets are lost. It stops being slow once none of these has held for 5 seconds. While it is slow, an amber notice at the top of the video says why: "Slow connection: keys take 340 ms", "video at 12 of 30 fps" or "3% of video lost". While the video is lost a red one says "Connection lost", and "reconnecting (retry 2 of 4)" while Overlook retries. **Show log** in either opens the connection log. The menu-bar icon turns amber or red too, for the worst of the connected windows.
+
+**View › Show Stats** shows three lines over the top-right corner of the video: `Keys 8 ms` (the keyboard and mouse link's round trip, the number that says whether typing will feel right), `Video 455 kbps · 30 fps`, and `Lost 0%` (video packets lost over the last 5 seconds). It is off at first, and on or off for every window on this Mac. The Connections panel adds the rest: resolution, jitter buffer and playout delay, decode time, packet counts and the ICE round trip.
+
+Neither the notices nor the stats are drawn in clean view, or into screenshots and recordings.
 
 <img src="docs/images/connections.png" alt="The Connections panel: the KVM, Scan and Manual Connect, and the connection's stream stats" width="400">
 
@@ -442,7 +455,7 @@ A change writes only what you changed; settings the web UI keeps for itself are 
 
 - The KVM's mouse mode, the jiggler, mouse polling, sensitivity, scroll rate and direction.
 
-The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connect, whenever input capture resumes, and when the KVM reports a HID state change. The active mode is shown at the end of the window title.
+The device's **Mouse mode** (Absolute / Relative) is read from the KVM on connect, whenever input capture resumes, and when the KVM reports a HID state change. In relative mode the window title says whether the pointer is captured; in absolute mode it says nothing about the mouse.
 
 - **Absolute** (default): the target's cursor follows your local cursor's position over the video. This only works when the KVM's HDMI input is the target's *only* display — with an extended desktop, absolute coordinates span every display and the cursor lands off-screen.
 - **Relative**: works like a VM console. **Click the video to capture the pointer** — the local cursor is hidden and frozen while movement, clicks and scrolling go to the target. **Press and let go of `⌃⌥` (Control+Option) to release.** The release happens as you let go, so a chord that starts with `⌃⌥` (`⌃⌥⌘B`, or `⌃⌥←` for the target) does not release the pointer. The pointer is also released when the window loses focus or an overlay opens.
@@ -499,7 +512,7 @@ Overlook looks for a KVM presenting the certificate it remembers for this one, a
 
 - Check that the KVM's own web UI shows video.
 - Click **Reconnect**, or disconnect and connect again.
-- Watch the kbps and fps in the window title to see whether frames are arriving, and the [connection log](#stream-stats-and-the-connection-log) for what the connection did.
+- Turn on **View › Show Stats** and watch the kbps and fps to see whether frames are arriving, and the [connection log](#stream-stats-and-the-connection-log) for what the connection did.
 - If the error mentions **WebRTC (Native)**, set the KVM's video mode back to **WebRTC** in its web UI.
 
 ### "No Signal from Target"
@@ -527,7 +540,7 @@ The KVM presented a different certificate from the one Overlook remembered for i
 
 ### In relative mode the cursor drifts, stalls or moves the wrong way
 
-- Check that the window title says **Mouse: Relative**. If it says Absolute, Overlook hasn't picked up the KVM's setting yet: open the KVM's panel once, or disconnect and connect again.
+- Check that the window title says **Click the video to capture the pointer** or **Pointer captured**. If it says neither, Overlook has the KVM in absolute mode and hasn't picked up its setting yet: open the KVM's panel once, or disconnect and connect again.
 - Click the video to capture the pointer; movement is forwarded only while it's captured.
 - Turn off pointer acceleration on the target (Windows: "Enhance pointer precision"), then tune **Local sensitivity** in **Settings › Input**.
 
@@ -560,7 +573,7 @@ A build signed without a Team changes identity every time it's built, so the key
 - `Overlook/OverlookApp.swift`, `Overlook/AppEnvironment.swift`
   - The app and its delegate, and the stores the app's objects use (their own, or scratch ones while the app hosts the tests).
 - `Overlook/ContentView.swift`
-  - Main app UI and full-screen experience, the window title, and the window's connect, Reconnect and Search for KVM paths.
+  - Main app UI and full-screen experience, the window's own title (the KVM's name), the connection notice and the stats display over the video, and the window's connect, Reconnect and Search for KVM paths.
 - `Overlook/ConsoleWindowState.swift`, `Overlook/PanelPresentation.swift`
   - The window a console is in (full screen, clean view, whether it can be seen), and which of the trailing panels is open.
 - `Overlook/VideoSurfaceView.swift`
@@ -628,7 +641,7 @@ A build signed without a Team changes identity every time it's built, so the key
 - `Overlook/DeviceTrustStore.swift`, `Overlook/KeychainTokenStore.swift`, `Overlook/DevicePasswordStore.swift`
   - Certificate pins, and tokens and passwords in the keychain.
 - `Overlook/ConnectionLog.swift`, `Overlook/ConnectionLogPanel.swift`, `Overlook/ConnectionLogView.swift`, `Overlook/StreamTelemetry.swift`, `Overlook/StreamTelemetryViews.swift`
-  - The connection log, its panel and its summary in the Connections panel, and the stream stats and their labels.
+  - The connection log, its panel and its summary in the Connections panel, the stream stats and their labels, the slow-connection check, and the title drawn in the toolbar, the connection notice and View › Show Stats.
 - `Overlook/KVMStorage.swift`, `Overlook/KVMFilesPanel.swift`
   - The Files panel: the KVM's storage as kvmd reports it, upload and download names, the session's transfers in line and the operations on the storage (`KVMFilesModel`), and the panel's views.
 - `Overlook/WebUISettingsPanel.swift`, `Overlook/WebUISettingsPanelModel.swift`, `Overlook/WebUISettingsSections.swift`, `Overlook/WebUISettingsActions.swift`, `Overlook/QualityPreset.swift`

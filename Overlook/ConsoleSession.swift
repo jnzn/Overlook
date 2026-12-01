@@ -63,6 +63,9 @@ final class ConsoleSession: ObservableObject {
     @Published private(set) var connectCount = 0
     /// The refit offer this session's window shows after a connect.
     let refitOffer = RefitOfferModel()
+    /// The video's phase and whether the connection is slow: the title's dot and note, the notice
+    /// over the video, the stats display and the menu-bar icon.
+    let connectionHealth = ConnectionHealthModel()
     /// The window showing this session, as its `ContentView` sees it, and whether it is full
     /// screen.
     let windowState = ConsoleWindowState()
@@ -217,6 +220,41 @@ final class ConsoleSession: ObservableObject {
         .sink { [weak snippet, weak capture] available in
             snippet?.isAvailable = available
             capture?.isVideoShowing = available
+        }
+        .store(in: &cancellables)
+
+        // The connection's health follows the stream, and the slow-connection check samples the
+        // telemetry once a second while video flows (not while the target has no signal: there
+        // are no frames to count then).
+        let health = connectionHealth
+        let telemetry = webRTCManager.telemetry
+        health.readTelemetry = { [weak telemetry] in telemetry?.snapshot }
+        Publishers.CombineLatest(
+            Publishers.CombineLatest3(
+                webRTCManager.$isConnected,
+                webRTCManager.$isConnecting,
+                webRTCManager.$hasEverConnectedToStream
+            ),
+            Publishers.CombineLatest3(
+                webRTCManager.$isStreamStalled,
+                webRTCManager.$isTargetSignalLost,
+                webRTCManager.$reconnectAttempt
+            )
+        )
+        .sink { [weak health] stream, trouble in
+            guard let health else { return }
+            let phase = StreamPhase.of(
+                isConnected: stream.0,
+                isConnecting: stream.1,
+                hasEverConnected: stream.2,
+                isStalled: trouble.0,
+                isTargetSignalLost: trouble.1,
+                reconnectAttempt: trouble.2
+            )
+            if phase != health.phase {
+                health.phase = phase
+            }
+            health.setMeasuring(phase == .live && stream.0 && !trouble.1)
         }
         .store(in: &cancellables)
 
@@ -813,6 +851,7 @@ extension View {
             .environmentObject(session.panels)
             .environmentObject(session.files)
             .environmentObject(session.refitOffer)
+            .environmentObject(session.connectionHealth)
             .environmentObject(session.windowState)
             .environmentObject(session.webRTCManager.audioPreferences)
             // The log every window shares, and which session's lines are this window's.

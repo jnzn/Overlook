@@ -239,3 +239,293 @@ private struct StreamStatRow: View {
         }
     }
 }
+
+// MARK: - The title
+
+/// What the window's title says: the device's name, a dot for the connection, and a short note
+/// when there is one. No live numbers: those are in View › Show Stats and the Connections panel.
+struct ConsoleTitle: Equatable {
+    enum Dot: Equatable {
+        /// Connected, the video live.
+        case green
+        /// Connected, but slow (`SlowConnectionDetector`).
+        case amber
+        /// The video connecting, or lost and reconnecting.
+        case red
+        /// A device chosen, not connected.
+        case gray
+    }
+
+    enum Tone: Equatable {
+        case secondary
+        case warning
+        case error
+    }
+
+    struct Note: Equatable {
+        let text: String
+        let tone: Tone
+    }
+
+    static let noDeviceName = "Overlook"
+    static let pointerCapturedNote = "Pointer captured · ⌃⌥ releases"
+    static let clickToCaptureNote = "Click the video to capture the pointer"
+    static let viewOnlyNote = "View only"
+    static let slowNote = "Slow connection"
+    static let reconnectingNote = "Reconnecting…"
+
+    let name: String
+    /// Nil with no device chosen.
+    let dot: Dot?
+    let note: Note?
+    /// The dot's tooltip.
+    let dotHelp: String?
+
+    /// - Connected: green, or amber while slow ("Slow connection"), or red while the video
+    ///   connects or is lost ("Reconnecting…" once it had been up).
+    /// - The note otherwise: view only, or in relative mouse mode whether the pointer is
+    ///   captured; nothing in absolute mode.
+    init(
+        deviceName: String?,
+        isConnected: Bool,
+        phase: StreamPhase,
+        slowReason: SlowReason?,
+        isViewOnly: Bool,
+        isRelativeMouse: Bool,
+        isPointerLocked: Bool,
+        connectedVia: DeviceAddress?,
+        hidRoundTripMs: Int?
+    ) {
+        guard let deviceName else {
+            self.init(name: Self.noDeviceName, dot: nil, note: nil, dotHelp: nil)
+            return
+        }
+        guard isConnected else {
+            self.init(name: deviceName, dot: .gray, note: nil, dotHelp: "Disconnected")
+            return
+        }
+        let inputNote = Self.inputNote(isViewOnly: isViewOnly, isRelativeMouse: isRelativeMouse, isPointerLocked: isPointerLocked)
+        switch phase {
+        case .reconnecting:
+            self.init(name: deviceName, dot: .red, note: Note(text: Self.reconnectingNote, tone: .error), dotHelp: "Connection lost")
+        case .connecting:
+            self.init(name: deviceName, dot: .red, note: inputNote, dotHelp: "Connecting…")
+        case .live:
+            let help = Self.connectedHelp(via: connectedVia, hidRoundTripMs: hidRoundTripMs)
+            if slowReason != nil {
+                self.init(name: deviceName, dot: .amber, note: Note(text: Self.slowNote, tone: .warning), dotHelp: help)
+            } else {
+                self.init(name: deviceName, dot: .green, note: inputNote, dotHelp: help)
+            }
+        }
+    }
+
+    init(name: String, dot: Dot?, note: Note?, dotHelp: String?) {
+        self.name = name
+        self.dot = dot
+        self.note = note
+        self.dotHelp = dotHelp
+    }
+
+    /// View only first: the mouse sends nothing then, so its mode means nothing.
+    static func inputNote(isViewOnly: Bool, isRelativeMouse: Bool, isPointerLocked: Bool) -> Note? {
+        if isViewOnly { return Note(text: viewOnlyNote, tone: .secondary) }
+        guard isRelativeMouse else { return nil }
+        return Note(text: isPointerLocked ? pointerCapturedNote : clickToCaptureNote, tone: .secondary)
+    }
+
+    /// "Connected via LAN · keys 8 ms": the network, and the HID round trip when known.
+    static func connectedHelp(via address: DeviceAddress?, hidRoundTripMs: Int?) -> String {
+        var text = address.map { "Connected via \(networkName(of: $0))" } ?? "Connected"
+        if let ms = hidRoundTripMs {
+            text += " · keys \(ms) ms"
+        }
+        return text
+    }
+
+    /// LAN or Tailscale by the address's tag (`AddressTag`); "public" for an address only the
+    /// internet reaches; otherwise the address itself (a `.local` or single-label name, which
+    /// could be either).
+    static func networkName(of address: DeviceAddress) -> String {
+        if let tag = address.tag { return tag.rawValue }
+        return MediaNetworkRules.isDirectlyReachable(host: address.host) ? address.label : "public"
+    }
+}
+
+/// The title in the toolbar, in place of the window's own. It observes the telemetry (for the
+/// dot's tooltip) and the connection's health itself, so neither re-evaluates `ContentView`.
+struct ConsoleTitleView: View {
+    @EnvironmentObject private var telemetryModel: StreamTelemetryModel
+    @EnvironmentObject private var health: ConnectionHealthModel
+
+    let deviceName: String?
+    let isConnected: Bool
+    let isViewOnly: Bool
+    let isRelativeMouse: Bool
+    let isPointerLocked: Bool
+    let connectedVia: DeviceAddress?
+
+    var body: some View {
+        let title = ConsoleTitle(
+            deviceName: deviceName,
+            isConnected: isConnected,
+            phase: health.phase,
+            slowReason: health.slowReason,
+            isViewOnly: isViewOnly,
+            isRelativeMouse: isRelativeMouse,
+            isPointerLocked: isPointerLocked,
+            connectedVia: connectedVia,
+            hidRoundTripMs: telemetryModel.snapshot.hidRoundTripMs
+        )
+        HStack(spacing: 6) {
+            Text(title.name)
+                .font(.headline)
+            if let dot = title.dot {
+                Circle()
+                    .fill(Self.color(of: dot))
+                    .frame(width: 8, height: 8)
+                    // A little room around the dot, so its tooltip is easy to find.
+                    .padding(3)
+                    .contentShape(Rectangle())
+                    .help(title.dotHelp ?? "")
+                    .accessibilityLabel(title.dotHelp ?? "")
+            }
+            if let note = title.note {
+                Text(note.text)
+                    .font(.subheadline)
+                    .foregroundColor(Self.color(of: note.tone))
+            }
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    static func color(of dot: ConsoleTitle.Dot) -> Color {
+        switch dot {
+        case .green: return .green
+        case .amber: return .orange
+        case .red: return .red
+        case .gray: return .gray
+        }
+    }
+
+    static func color(of tone: ConsoleTitle.Tone) -> Color {
+        switch tone {
+        case .secondary: return .secondary
+        case .warning: return .orange
+        case .error: return .red
+        }
+    }
+}
+
+// MARK: - The notice over the video
+
+/// The capsule at the top of the video while the connection is slow or lost.
+struct ConnectionNotice: Equatable {
+    enum Tone: Equatable {
+        case warning
+        case error
+    }
+
+    let text: String
+    let tone: Tone
+
+    /// Lost comes first. While the automatic reconnect runs the notice says which retry it is on;
+    /// before it starts and after it gives up, only that the connection is lost (the video's own
+    /// overlay then offers Reconnect). Nothing while the video connects for the first time.
+    static func make(phase: StreamPhase, slowReason: SlowReason?) -> ConnectionNotice? {
+        switch phase {
+        case .reconnecting(let attempt?):
+            return ConnectionNotice(text: "Connection lost · reconnecting (retry \(attempt.number) of \(attempt.of))", tone: .error)
+        case .reconnecting(nil):
+            return ConnectionNotice(text: "Connection lost", tone: .error)
+        case .connecting:
+            return nil
+        case .live:
+            return slowReason.map { ConnectionNotice(text: slowText($0), tone: .warning) }
+        }
+    }
+
+    static func slowText(_ reason: SlowReason) -> String {
+        switch reason {
+        case .keys(let ms):
+            return "Slow connection: keys take \(ms) ms"
+        case .video(let fps, let of):
+            return "Slow connection: video at \(fps) of \(of) fps"
+        case .loss(let percent):
+            return "Slow connection: \(percent)% of video lost"
+        }
+    }
+}
+
+/// Shows the connection's notice, if there is one, with Show log, which opens the Connection Log
+/// panel. Observes the connection's health itself.
+struct ConnectionNoticeHost: View {
+    @EnvironmentObject private var health: ConnectionHealthModel
+
+    let onShowLog: () -> Void
+
+    var body: some View {
+        let notice = ConnectionNotice.make(phase: health.phase, slowReason: health.slowReason)
+        ZStack {
+            if let notice {
+                HStack(spacing: 10) {
+                    Text(notice.text)
+                    Button {
+                        onShowLog()
+                    } label: {
+                        Text("Show log")
+                            .fontWeight(.semibold)
+                            .underline()
+                    }
+                    .buttonStyle(.plain)
+                }
+                .font(.callout)
+                .lineLimit(1)
+                .foregroundColor(notice.tone == .error ? .white : .black)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(notice.tone == .error ? Color.red : Color.orange))
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: notice)
+    }
+}
+
+// MARK: - Show Stats
+
+/// View › Show Stats: three lines over the top-right corner of the video. Observes the telemetry
+/// and the connection's health itself, so a stats tick re-evaluates only this.
+struct StreamStatsOverlay: View {
+    /// On or off for every window on this Mac; off at first.
+    static let showStatsKey = "overlook.view.showStats"
+    static let menuTitle = "Show Stats"
+
+    @EnvironmentObject private var telemetryModel: StreamTelemetryModel
+    @EnvironmentObject private var health: ConnectionHealthModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Self.lines(telemetry: telemetryModel.snapshot, lossPercent: health.lossPercent), id: \.self) { line in
+                Text(line)
+            }
+        }
+        .font(.caption.monospaced())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        // Clicks go through to the video.
+        .allowsHitTesting(false)
+    }
+
+    /// "Keys 8 ms", "Video 455 kbps · 30 fps", "Lost 0%", with a dash for what is not known yet.
+    static func lines(telemetry: StreamTelemetry, lossPercent: Int?) -> [String] {
+        [
+            "Keys \(telemetry.hidRoundTripMs.map { "\($0) ms" } ?? "—")",
+            "Video \(telemetry.videoKbps.map(String.init) ?? "—") kbps · \(telemetry.videoFps.map(String.init) ?? "—") fps",
+            "Lost \(lossPercent.map { "\($0)%" } ?? "—")",
+        ]
+    }
+}

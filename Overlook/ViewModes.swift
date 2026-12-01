@@ -29,8 +29,8 @@ struct ViewOnlyToggle: View {
 }
 
 /// View › View Only (⇧⌘M) and View › Clean View (⌃⌘C), each with a check mark while it is on in
-/// the key window. They sit after the panel entries and before the toolbar's and full-screen
-/// items.
+/// the key window, then View › Show Stats, on or off for every window on this Mac. They sit after
+/// the panel entries and before the toolbar's and full-screen items.
 ///
 /// While keys are going to the target the menus never see ⇧⌘M or ⌃⌘C, so `InputManager` keeps
 /// them and the session acts on them. With view only on, capture is off and this item's own key
@@ -40,6 +40,7 @@ struct ViewModeCommands: Commands {
     @FocusedObject private var inputManager: InputManager?
     @FocusedObject private var connection: SessionConnection?
     @FocusedObject private var windowState: ConsoleWindowState?
+    @AppStorage(StreamStatsOverlay.showStatsKey) private var showsStats = false
 
     static let viewOnlyTitle = "View Only"
     static let viewOnlySymbol = "eye"
@@ -73,6 +74,9 @@ struct ViewModeCommands: Commands {
             .keyboardShortcut("c", modifiers: [.control, .command])
             // Not in full screen; entering full screen ends it.
             .disabled(!(windowState?.canToggleCleanView ?? false))
+
+            // The stats over the video's top-right corner, while connected and not in clean view.
+            Toggle(StreamStatsOverlay.menuTitle, isOn: $showsStats)
 
             Divider()
         }

@@ -76,11 +76,14 @@ struct CleanViewGeometryTests {
         #expect(drag.origin(forMouse: NSPoint(x: 500, y: 700)) == NSPoint(x: 100, y: 200))
     }
 
+    /// The window's own title, which a meeting app's window picker lists, is the device's name
+    /// alone in and out of clean view: nothing in it changes while the connection does.
     @Test func theTitleStaysPutForMeetingWindowPickers() {
         let device = Fixtures.device(nickname: "Rack 3")
-        #expect(ContentView.cleanViewTitle(connectedDevice: device, selectedDevice: nil) == "Rack 3")
-        #expect(ContentView.cleanViewTitle(connectedDevice: nil, selectedDevice: device) == "Rack 3")
-        #expect(ContentView.cleanViewTitle(connectedDevice: nil, selectedDevice: nil) == "Overlook")
+        #expect(ContentView.titleDevice(connectedDevice: device, selectedDevice: nil, isConnected: true)?.displayName == "Rack 3")
+        #expect(ContentView.titleDevice(connectedDevice: nil, selectedDevice: device, isConnected: false)?.displayName == "Rack 3")
+        #expect(ContentView.titleDevice(connectedDevice: nil, selectedDevice: nil, isConnected: false) == nil)
+        #expect(ConsoleTitle.noDeviceName == "Overlook")
     }
 }
 

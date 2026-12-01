@@ -335,6 +335,9 @@ class WebRTCManager: NSObject, ObservableObject {
     @Published var isStreamStalled = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
+    /// The automatic reconnect's attempt while its retry loop runs (`requestReconnect`), for the
+    /// window's notice; nil otherwise, including after the loop has given up.
+    @Published private(set) var reconnectAttempt: ReconnectAttempt?
     /// True while the session is kept for a target whose HDMI output is off (rebooting, asleep,
     /// powered down): WebRTC, Janus and the HID socket stay up, no stall reconnect runs, and the
     /// overlay says "No Signal from Target". See `TargetSignalWatch`.
@@ -1212,7 +1215,12 @@ class WebRTCManager: NSObject, ObservableObject {
         reconnectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             // Whoever cancelled this loop has already replaced the handle; don't wipe theirs.
-            defer { if !Task.isCancelled { self.reconnectTask = nil } }
+            defer {
+                if !Task.isCancelled {
+                    self.reconnectTask = nil
+                    self.reconnectAttempt = nil
+                }
+            }
             let delays: [UInt64] = [delayNanoseconds, 1_000_000_000, 2_000_000_000, 4_000_000_000]
             for (index, delay) in delays.enumerated() {
                 try? await Task.sleep(nanoseconds: delay)
@@ -1223,6 +1231,7 @@ class WebRTCManager: NSObject, ObservableObject {
                     self.log.info(.lifecycle, "Reconnect stood down, connection recovered: \(reason)")
                     return
                 }
+                self.reconnectAttempt = ReconnectAttempt(number: index + 1, of: delays.count)
                 if index == 0 {
                     // Past the stand-down check: this is a real reconnect, so record it now.
                     self.lastDisconnectReason = reason
@@ -2374,6 +2383,7 @@ class WebRTCManager: NSObject, ObservableObject {
         var totalProcessingDelaySeconds: Double?
         var framesDecoded: Double?
         var packetsLost: Int?
+        var packetsReceived: Int?
         var framesDropped: Int?
         var pliCount: Int?
         var nackCount: Int?
@@ -2413,6 +2423,9 @@ class WebRTCManager: NSObject, ObservableObject {
             }
             if let n = numberValue(statistic.values["packetsLost"]) {
                 packetsLost = n.intValue
+            }
+            if let n = numberValue(statistic.values["packetsReceived"]) {
+                packetsReceived = n.intValue
             }
             if let n = numberValue(statistic.values["framesDropped"]) {
                 framesDropped = n.intValue
@@ -2549,6 +2562,7 @@ class WebRTCManager: NSObject, ObservableObject {
             decodeMs: decodeMs,
             processingDelayMs: processingDelayMs,
             packetsLost: packetsLost,
+            packetsReceived: packetsReceived,
             framesDropped: framesDropped,
             pliCount: pliCount,
             nackCount: nackCount,
@@ -2702,6 +2716,7 @@ class WebRTCManager: NSObject, ObservableObject {
         if cancelReconnect {
             reconnectTask?.cancel()
             reconnectTask = nil
+            reconnectAttempt = nil
         }
 
         connectionTimer?.invalidate()
@@ -3068,6 +3083,7 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published var isStreamStalled = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
+    @Published private(set) var reconnectAttempt: ReconnectAttempt?
     let audioPreferences: AudioPreferences
     var audioEnabled: Bool { audioPreferences.audioEnabled }
     var micEnabled: Bool { audioPreferences.micEnabled }

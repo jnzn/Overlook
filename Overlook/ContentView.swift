@@ -112,109 +112,38 @@ struct ContentView: View {
         }
     }
 
-    /// Everything in the window title that changes at connection-level frequency: device,
-    /// state, mouse mode. The live HID RTT / kbps / fps part is inserted by
-    /// `WindowTitleTelemetryHost`, which observes `StreamTelemetryModel` on its own, so a stats
-    /// tick never re-evaluates this view's body.
-    private var windowTitlePrefix: String {
-        Self.windowTitlePrefix(
-            connectedDevice: connection.connectedDevice,
-            selectedDevice: selectedDevice,
-            isConnected: isConnected,
-            stream: streamTitleState
-        )
+    /// The device the title names: the connected one while connected, otherwise the one chosen
+    /// in this window. The window's own title is its name, or "Overlook" with none: with several
+    /// windows open that is what tells them apart in the Window menu, Mission Control and a
+    /// meeting app's window picker, and every one of them is a GLKVM.
+    static func titleDevice(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?, isConnected: Bool) -> KVMDevice? {
+        isConnected ? (connectedDevice ?? selectedDevice) : selectedDevice
     }
 
-    /// The video's state as the title tells it. The session can stay signed in while its stream
-    /// is down (the KVM restarting, the network gone), and the title said "Connected" then.
-    enum StreamTitleState: Equatable {
-        case live
-        case connecting
-        case lost
+    private var titleDevice: KVMDevice? {
+        Self.titleDevice(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice, isConnected: isConnected)
     }
 
-    private var streamTitleState: StreamTitleState {
-        if webRTCManager.isConnected { return .live }
-        if webRTCManager.isConnecting { return .connecting }
-        return webRTCManager.hasEverConnectedToStream ? .lost : .live
-    }
-
-    /// The device's name, not its type: with several windows open the title is what tells them
-    /// apart (in the Window menu and Mission Control too), and every one of them is a GLKVM.
-    /// - Connected: "<device> - Connected", or "- Connecting…" or "- Connection Lost"
-    ///   while the video is (re)connecting or down, as the video's own overlay says.
-    /// - Disconnected with a device chosen in this window: "<device> - Disconnected".
-    /// - Nothing chosen: "Overlook".
-    static func windowTitlePrefix(
-        connectedDevice: KVMDevice?,
-        selectedDevice: KVMDevice?,
-        isConnected: Bool,
-        stream: StreamTitleState = .live
-    ) -> String {
-        if isConnected, let device = connectedDevice ?? selectedDevice {
-            switch stream {
-            case .live: return "\(device.displayName) - Connected"
-            case .connecting: return "\(device.displayName) - Connecting…"
-            case .lost: return "\(device.displayName) - Connection Lost"
-            }
-        }
-        if let device = selectedDevice {
-            return "\(device.displayName) - Disconnected"
-        }
-        return "Overlook"
-    }
-
-    /// The title in clean view, where it is hidden but still lists the window in a meeting app's
-    /// window picker: the device's name, which stays put while the live numbers change.
-    private var cleanViewTitle: String {
-        Self.cleanViewTitle(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice)
-    }
-
-    static func cleanViewTitle(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?) -> String {
-        guard let device = connectedDevice ?? selectedDevice else { return "Overlook" }
-        return device.displayName
-    }
-
-    /// The whole title. The live HID round trip, kbps and fps follow the prefix only while
-    /// connected; a disconnected window has no numbers to show.
-    static func windowTitle(prefix: String, suffix: String, telemetry: StreamTelemetry, isConnected: Bool) -> String {
-        guard isConnected else { return prefix + suffix }
-        // The HID round trip takes the slot the guest resolution used to have: it is the number
-        // that says whether typing will feel right, and the resolution is in the Connections panel.
-        let rtt = telemetry.hidRoundTripMs.map { "\($0) ms RTT" } ?? "— ms RTT"
-        let kbps = telemetry.videoKbps.map { "\($0) kbps" } ?? "— kbps"
-        let fps = telemetry.videoFps.map { "\($0) fps dynamic" } ?? "— fps dynamic"
-        return "\(prefix) / \(rtt) / \(kbps) / \(fps)\(suffix)"
-    }
-
-    /// Trailing segment of the window title: view only, or the mouse mode; empty when not
-    /// connected.
-    private var windowTitleSuffix: String {
-        Self.windowTitleSuffix(
+    /// The title drawn in the toolbar: the device, the connection's dot and a note.
+    private var consoleTitle: some View {
+        ConsoleTitleView(
+            deviceName: titleDevice?.displayName,
             isConnected: isConnected,
             isViewOnly: inputManager.isViewOnly,
-            isAbsoluteMouse: inputManager.isGLKVMAbsoluteMouseMode,
-            isPointerLocked: inputManager.isPointerLocked
+            isRelativeMouse: inputManager.isRelativeMouseMode,
+            isPointerLocked: inputManager.isPointerLocked,
+            connectedVia: connection.connectedDevice?.address
         )
     }
 
-    /// " / View only" while the window is view only: the mouse mode means nothing then, as the
-    /// mouse sends nothing. Otherwise the mouse mode.
-    static func windowTitleSuffix(
-        isConnected: Bool,
-        isViewOnly: Bool,
-        isAbsoluteMouse: Bool,
-        isPointerLocked: Bool
-    ) -> String {
-        guard isConnected else { return "" }
-        if isViewOnly {
-            return " / View only"
-        }
-        if isAbsoluteMouse {
-            return " / Mouse: Absolute"
-        }
-        return isPointerLocked ? " / Mouse: Relative (captured)" : " / Mouse: Relative"
+    /// macOS 26 gives each toolbar item a glass pill, which the title goes without.
+    private static var toolbarHasGlass: Bool {
+        if #available(macOS 26.0, *) { return true }
+        return false
     }
+
+    /// View › Show Stats, for every window on this Mac.
+    @AppStorage(StreamStatsOverlay.showStatsKey) private var showsStats = false
 
     private func applyAppAppearance() {
         AppAppearance.apply(appAppearance)
@@ -259,12 +188,34 @@ struct ContentView: View {
             // the panels and their dimming layer.
             ScreenshotFlash(trigger: captureManager.screenshotFlashCount)
 
-            if captureManager.isRecording, let mode = captureManager.activeRecordingMode {
-                RecordingBadge(clock: captureManager.clock, mode: mode, isCropped: captureManager.activeRecordingRegion != nil)
-                    .padding(.top, isFullscreen ? 10 : 12)
-                    .padding(.trailing, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .transition(.opacity)
+            // The stats display (View › Show Stats) goes under the badge, top right too. Neither
+            // the stats nor the connection notice is drawn into screenshots or recordings, which
+            // are made from the decoded frames.
+            VStack(alignment: .trailing, spacing: 8) {
+                if captureManager.isRecording, let mode = captureManager.activeRecordingMode {
+                    RecordingBadge(clock: captureManager.clock, mode: mode, isCropped: captureManager.activeRecordingRegion != nil)
+                        .transition(.opacity)
+                }
+                if showsStats && isConnected && !windowState.isCleanView {
+                    StreamStatsOverlay()
+                        .transition(.opacity)
+                }
+            }
+            .padding(.top, isFullscreen ? 10 : 12)
+            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+
+            // The connection's notice, top center: slow, or lost. Not in clean view, which draws
+            // nothing over the video.
+            if isConnected && !windowState.isCleanView {
+                ConnectionNoticeHost(onShowLog: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        panels.show(.log)
+                    }
+                })
+                .padding(.top, isFullscreen ? 10 : 12)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
 
             // The session's own notice (the device is open in another window) and the refit
@@ -435,13 +386,7 @@ struct ContentView: View {
         // The Fit this Mac sizes need the window; this hands it over as the view goes into it.
         .background(FitThisMacWindowHook(model: fitThisMac))
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, windowState: windowState))
-        .background(WindowTitleTelemetryHost(
-            titlePrefix: windowTitlePrefix,
-            titleSuffix: windowTitleSuffix,
-            // The live numbers only while video flows; down, they are all dashes.
-            isConnected: isConnected && streamTitleState == .live,
-            cleanViewTitle: windowState.isCleanView ? cleanViewTitle : nil
-        ))
+        .background(WindowTitleSetter(title: titleDevice?.displayName ?? ConsoleTitle.noDeviceName))
         .background(ConsoleWindowHook(state: windowState))
         .preferredColorScheme(preferredColorScheme)
         .onAppear {
@@ -521,9 +466,9 @@ struct ContentView: View {
                 try? await Task.sleep(for: .seconds(Self.firmwareCheckInterval))
             }
         }
-        .onChange(of: streamTitleState, initial: true) { _, state in
-            switch state {
-            case .lost:
+        .onReceive(session.connectionHealth.$phase) { phase in
+            switch phase {
+            case .reconnecting:
                 if streamLostSince == nil { streamLostSince = Date() }
             case .live:
                 streamLostSince = nil
@@ -689,6 +634,19 @@ struct ContentView: View {
         // than the app, so it does not belong with tools. The toolbar stays in full screen, hidden
         // with the menu bar until the pointer pushes to the top (`FullScreenPresentation`).
         .toolbar {
+            // The title, drawn here in place of the window's own, which is plain text and hidden
+            // (`WindowTitleSetter`). Clean view hides it with the toolbar.
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) { consoleTitle }
+                    .sharedBackgroundVisibility(.hidden)
+                // The system title, now hidden, was what pushed the buttons to the right edge;
+                // without it they line up after the drawn title, so a flexible space does it.
+                ToolbarSpacer(.flexible)
+            }
+            if !Self.toolbarHasGlass {
+                ToolbarItem(placement: .navigation) { consoleTitle }
+            }
+
             ToolbarItemGroup(placement: .automatic) {
                 Button(action: { togglePanel(.connections) }) {
                     Image(systemName: "personalhotspot")
@@ -1220,36 +1178,11 @@ extension WindowAspectRatioSetter.Coordinator: WindowDelegateParticipant {
     }
 }
 
-/// Appends the live kbps/fps to the window title while connected.
-///
-/// This is the only view in the window chrome that observes `StreamTelemetryModel`, so a stats
-/// tick re-evaluates this leaf and writes the title — nothing above it.
-private struct WindowTitleTelemetryHost: View {
-    @EnvironmentObject private var telemetryModel: StreamTelemetryModel
-
-    let titlePrefix: String
-    let titleSuffix: String
-    let isConnected: Bool
-    /// The fixed title of clean view, which takes the place of everything else; nil outside it.
-    let cleanViewTitle: String?
-
-    var body: some View {
-        WindowTitleSetter(
-            title: cleanViewTitle ?? ContentView.windowTitle(
-                prefix: titlePrefix,
-                suffix: titleSuffix,
-                telemetry: telemetryModel.snapshot,
-                isConnected: isConnected
-            ),
-            isTitleHidden: cleanViewTitle != nil
-        )
-    }
-}
-
+/// Keeps the window's own title the plain device name (or "Overlook") for the Window menu, Mission
+/// Control and a meeting app's window picker, and keeps it hidden: `ConsoleTitleView` draws the
+/// title in the toolbar, with the connection's dot and note, which a window title cannot show.
 private struct WindowTitleSetter: NSViewRepresentable {
     let title: String
-    /// Clean view hides the title; it is kept for the window's name only.
-    let isTitleHidden: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -1261,7 +1194,6 @@ private struct WindowTitleSetter: NSViewRepresentable {
         let view = WindowHookView(frame: .zero)
         let coordinator = context.coordinator
         coordinator.title = title
-        coordinator.isTitleHidden = isTitleHidden
         view.onWindow = { window in
             guard let window else { return }
             DispatchQueue.main.async {
@@ -1275,7 +1207,6 @@ private struct WindowTitleSetter: NSViewRepresentable {
     func updateNSView(_ nsView: WindowHookView, context: Context) {
         let coordinator = context.coordinator
         coordinator.title = title
-        coordinator.isTitleHidden = isTitleHidden
         if let window = nsView.window {
             coordinator.window = window
         }
@@ -1287,7 +1218,6 @@ private struct WindowTitleSetter: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         var title = ""
-        var isTitleHidden = false
         weak var window: NSWindow?
 
         func apply() {
@@ -1295,10 +1225,10 @@ private struct WindowTitleSetter: NSViewRepresentable {
             if window.title != title {
                 window.title = title
             }
-            // Compare before writing: an unconditional set here relaid out the titlebar on
-            // every pass. Clean view hides it, and puts it back itself as it ends.
-            if !isTitleHidden, window.styleMask.contains(.fullScreen) == false, window.titleVisibility != .visible {
-                window.titleVisibility = .visible
+            // Compare before writing: an unconditional set here relaid out the titlebar on every
+            // pass. Hidden in and out of full screen; clean view saves and puts back this state.
+            if window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
             }
         }
     }
