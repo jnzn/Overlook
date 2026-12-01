@@ -76,21 +76,27 @@ struct BootKeyTappingStrip: View {
 
 // MARK: - Keyboard menu (menu bar of the app)
 
-/// The Keyboard menu: Send Ctrl+Alt+Delete first, then Tap Boot Key, which lists the keys with a
-/// check mark on the one remembered for the key window's device; choosing one chooses it and
-/// starts tapping. Stop Tapping ends a run. All act on the key window's session and are greyed
-/// out unless it is connected, and the first two while it is view only. No key equivalents: every
-/// chord kept here is one the target loses.
+/// The Keyboard menu: Send Ctrl+Alt+Delete first, then Type Snippet, which lists the snippets
+/// (Settings › Snippets) and ends with Edit Snippets…, then Tap Boot Key, which lists the keys
+/// with a check mark on the one remembered for the key window's device; choosing one chooses it
+/// and starts tapping. Stop Tapping ends a run. All act on the key window's session and are greyed
+/// out unless it is connected, and Send Ctrl+Alt+Delete, the snippets and Tap Boot Key while it
+/// is view only. No key equivalents: every chord kept here is one the target loses.
 struct KeyboardCommands: Commands {
     @FocusedObject private var bootKeys: BootKeyTapper?
     @FocusedObject private var connection: SessionConnection?
     @FocusedObject private var inputManager: InputManager?
     /// App-wide, like Settings › Input's switch: on or off for every window.
     @ObservedObject private var inputPreferences = InputPreferences.shared
+    /// One list for every window and every KVM.
+    @ObservedObject private var snippets = SnippetPreferences.shared
+    @Environment(\.openSettings) private var openSettings
 
     private var isConnected: Bool { Self.isAvailable(hasSession: bootKeys != nil, connectedDevice: connection?.connectedDevice) }
 
     static let ctrlAltDeleteTitle = "Send Ctrl+Alt+Delete"
+    static let typeSnippetTitle = "Type Snippet"
+    static let editSnippetsTitle = "Edit Snippets…"
     /// Worded as a state, not an action, so its check mark reads as on or off next to Send
     /// Ctrl+Alt+Delete, which is one.
     static let macOSShortcutsTitle = "macOS Shortcuts Go to Target"
@@ -105,6 +111,30 @@ struct KeyboardCommands: Commands {
                 connectedDevice: connection?.connectedDevice,
                 isViewOnly: inputManager?.isViewOnly ?? false
             ))
+
+            Menu(Self.typeSnippetTitle) {
+                // By name only: a snippet's text is never shown here, and a secret one has a
+                // lock after its name.
+                ForEach(snippets.snippets) { snippet in
+                    Button(snippet.menuTitle) {
+                        inputManager?.typeSnippet(snippet)
+                    }
+                    .disabled(!Self.canTypeSnippet(
+                        snippet,
+                        hasSession: inputManager != nil,
+                        connectedDevice: connection?.connectedDevice,
+                        isViewOnly: inputManager?.isViewOnly ?? false
+                    ))
+                }
+                if !snippets.snippets.isEmpty {
+                    Divider()
+                }
+                // Available disconnected too: the snippets are this Mac's, not the window's.
+                Button(Self.editSnippetsTitle) {
+                    SettingsTabSelection.shared.tab = .snippets
+                    openSettings()
+                }
+            }
 
             Divider()
 
@@ -168,5 +198,12 @@ struct KeyboardCommands: Commands {
     /// Whether Send Ctrl+Alt+Delete is enabled: connected, and not view only.
     static func canSendCtrlAltDelete(hasSession: Bool, connectedDevice: KVMDevice?, isViewOnly: Bool) -> Bool {
         isAvailable(hasSession: hasSession, connectedDevice: connectedDevice) && !isViewOnly
+    }
+
+    /// Whether a snippet's item under Type Snippet is enabled: connected, not view only, and the
+    /// snippet has something to type.
+    static func canTypeSnippet(_ snippet: Snippet, hasSession: Bool, connectedDevice: KVMDevice?, isViewOnly: Bool) -> Bool {
+        canSendCtrlAltDelete(hasSession: hasSession, connectedDevice: connectedDevice, isViewOnly: isViewOnly)
+            && snippet.canBeTyped
     }
 }

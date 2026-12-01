@@ -16,6 +16,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case audio
     case capture
     case input
+    case snippets
     case network
 
     var id: String { rawValue }
@@ -26,6 +27,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .audio: return "Audio"
         case .capture: return "Capture"
         case .input: return "Input"
+        case .snippets: return "Snippets"
         case .network: return "Network"
         }
     }
@@ -36,6 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .audio: return "speaker.wave.2"
         case .capture: return "camera"
         case .input: return "computermouse"
+        case .snippets: return "text.append"
         case .network: return "network"
         }
     }
@@ -68,10 +71,21 @@ enum SettingsTab: String, CaseIterable, Identifiable {
                 InputPreferences.Keys.trackpadScrollSpeed,
                 InputPreferences.Keys.sendsSystemShortcuts,
             ]
+        case .snippets:
+            return [SnippetPreferences.Keys.snippets]
         case .network:
             return [NetworkPreferences.Keys.mediaAddresses]
         }
     }
+}
+
+/// Which tab the Settings window shows. One for the app, so a menu item can open the window on
+/// the tab it is about (Keyboard › Type Snippet › Edit Snippets…).
+@MainActor
+final class SettingsTabSelection: ObservableObject {
+    static let shared = SettingsTabSelection()
+
+    @Published var tab: SettingsTab = .general
 }
 
 // MARK: - What the open windows are doing
@@ -139,10 +153,11 @@ struct OverlookSettingsView: View {
     let input: InputPreferences
     let network: NetworkPreferences
     let connection: ConnectionPreferences
+    let snippets: SnippetPreferences
     @StateObject private var sessions: SettingsSessionsModel
     @StateObject private var paneHeights = SettingsPaneHeights()
 
-    @State private var selectedTab: SettingsTab = .general
+    @ObservedObject private var selection = SettingsTabSelection.shared
 
     /// The app's shared settings objects unless a caller hands others.
     init(
@@ -151,18 +166,20 @@ struct OverlookSettingsView: View {
         capture: CapturePreferences? = nil,
         input: InputPreferences? = nil,
         network: NetworkPreferences? = nil,
-        connection: ConnectionPreferences? = nil
+        connection: ConnectionPreferences? = nil,
+        snippets: SnippetPreferences? = nil
     ) {
         self.audio = audio ?? .shared
         self.capture = capture ?? .shared
         self.input = input ?? .shared
         self.network = network ?? .shared
         self.connection = connection ?? .shared
+        self.snippets = snippets ?? .shared
         _sessions = StateObject(wrappedValue: SettingsSessionsModel(registry: registry))
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: $selection.tab) {
             ForEach(SettingsTab.allCases) { tab in
                 pane(for: tab)
                     .tabItem { Label(tab.title, systemImage: tab.systemImage) }
@@ -183,6 +200,8 @@ struct OverlookSettingsView: View {
             CaptureSettingsPane(preferences: capture)
         case .input:
             InputSettingsPane(preferences: input)
+        case .snippets:
+            SnippetsSettingsPane(preferences: snippets)
         case .network:
             NetworkSettingsPane(preferences: network, sessions: sessions)
         }

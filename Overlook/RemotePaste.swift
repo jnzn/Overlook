@@ -30,8 +30,8 @@ final class RemotePasteQueue {
         var partsDone: Int
     }
 
-    private var tail: Task<Void, Never>?
-    private var pastes: [UUID: Task<Void, Never>] = [:]
+    private var tail: Task<Bool, Never>?
+    private var pastes: [UUID: Task<Bool, Never>] = [:]
     /// Told when a paste starts, after each part, and when it ends or is stopped (nil).
     var onProgress: ((Progress?) -> Void)?
 
@@ -43,20 +43,29 @@ final class RemotePasteQueue {
     /// paste is done, has failed, or was stopped.
     @discardableResult
     func enqueue(_ text: String, to client: GLKVMClient, log: SessionLog, after: Task<Void, Never>? = nil) -> Task<Void, Never> {
+        let typing = enqueueTyping(text, to: client, log: log, after: after)
+        return Task { _ = await typing.value }
+    }
+
+    /// The same, with a task that says whether all of the text was typed: false when it failed or
+    /// was stopped. A snippet's text goes this way, so its next step waits for the text and a
+    /// failure ends the snippet.
+    func enqueueTyping(_ text: String, to client: GLKVMClient, log: SessionLog, after: Task<Void, Never>? = nil) -> Task<Bool, Never> {
         let parts = Self.parts(of: text)
         let characterCount = text.count
         let previous = tail
         let id = UUID()
-        let task = Task { [weak self] in
-            await previous?.value
+        let task = Task<Bool, Never> { [weak self] in
+            _ = await previous?.value
             await after?.value
-            await Self.type(parts, characterCount: characterCount, to: client, log: log) { progress in
+            let typed = await Self.type(parts, characterCount: characterCount, to: client, log: log) { progress in
                 self?.onProgress?(progress)
             }
             self?.pastes[id] = nil
             if self?.pastes.isEmpty == true {
                 self?.onProgress?(nil)
             }
+            return typed
         }
         pastes[id] = task
         tail = task
@@ -73,14 +82,15 @@ final class RemotePasteQueue {
         onProgress?(nil)
     }
 
+    /// Types the parts in order; true when every one was typed.
     private static func type(
         _ parts: [String],
         characterCount: Int,
         to client: GLKVMClient,
         log: SessionLog,
         report: (Progress) -> Void
-    ) async {
-        guard !Task.isCancelled else { return }
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
         var progress = Progress(characterCount: characterCount, partCount: parts.count, partsDone: 0)
         report(progress)
         let keymap = try? await client.getSystemConfig().keymap
@@ -90,7 +100,7 @@ final class RemotePasteQueue {
         for (index, part) in parts.enumerated() {
             guard !Task.isCancelled else {
                 log.notice(.hid, "Paste stopped after part \(index) of \(parts.count)")
-                return
+                return false
             }
             do {
                 try await client.hidPrint(text: part, keymap: keymap)
@@ -102,9 +112,10 @@ final class RemotePasteQueue {
                 } else {
                     log.warning(.hid, "Paste to remote failed at part \(index + 1) of \(parts.count): \(error.localizedDescription)")
                 }
-                return
+                return false
             }
         }
+        return true
     }
 
     /// Splits `text` into parts of at most `maxScalars` code points (kvmd counts code points),

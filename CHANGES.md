@@ -74,6 +74,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Trackpad scroll speed**: the 10 points per wheel step could not be changed, and suited some targets better than others. **Settings › Input › Trackpad scroll speed** sets it, from 0.25× to 4× in 0.25 steps (1× is 10 points per step, 2× is 5). A notched wheel still sends one step per click.
 - **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
 - **macOS shortcuts**: `⌘Tab`, `⌘Space`, Mission Control and the screenshot keys were always acted on by macOS. They can now go to the target instead, with **Keyboard › macOS Shortcuts Go to Target** or **Settings › Input**.
+- **Snippets**: text typed often, or a key sequence such as a boot menu's, had to go through the clipboard or be typed by hand each time. **Keyboard › Type Snippet** types named snippets kept on this Mac, untrimmed, with escape sequences for keys, combinations and pauses; a secret one's text is kept in the keychain. **Settings › Snippets** edits them, with a preview of what each sends.
 - **Unused input path**: keys, clicks, moves and scrolls had a second way out, over a WebRTC data channel the device never opens, which nothing ever selected. It is gone, with the data channel; all input goes over the HID socket.
 
 ## Audio

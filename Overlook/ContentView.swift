@@ -221,9 +221,13 @@ struct ContentView: View {
             // The session's own notice (the device is open in another window) and the refit
             // offer stay until answered; a capture notice can come and go under them.
             if refitOffer.offer != nil || session.sessionNotice != nil || captureManager.notice != nil
-                || inputManager.pasteProgress != nil {
+                || inputManager.pasteProgress != nil || inputManager.typingSnippetName != nil {
                 VStack(alignment: .trailing, spacing: 8) {
-                    if let progress = inputManager.pasteProgress {
+                    // A snippet's text is typed as a paste is; its notice stands for both.
+                    if let name = inputManager.typingSnippetName {
+                        SnippetProgressView(name: name, onStop: { inputManager.stopPaste() })
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let progress = inputManager.pasteProgress {
                         PasteProgressView(progress: progress, onStop: { inputManager.stopPaste() })
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }

@@ -209,6 +209,105 @@ final class ConnectionPreferences: ObservableObject {
     }
 }
 
+// MARK: - Snippets
+
+/// Keyboard › Type Snippet's snippets: one list for every KVM, in Settings › Snippets' order. The
+/// list is stored under `overlook.snippets.v1`; a secret snippet's text is not, it is kept in the
+/// keychain (`SnippetSecretStore`) under the snippet's id.
+@MainActor
+final class SnippetPreferences: ObservableObject {
+    enum Keys {
+        static let snippets = "overlook.snippets.v1"
+    }
+
+    /// A snippet as stored in the defaults: a secret one without its text.
+    private struct Record: Codable {
+        var id: UUID
+        var name: String
+        var text: String?
+        var interpretsEscapes: Bool
+        var isSecret: Bool
+    }
+
+    @Published private(set) var snippets: [Snippet]
+
+    /// The app's, on this Mac's own defaults and keychain (the test host's suite and a store in
+    /// memory when hosting the tests).
+    static let shared = SnippetPreferences(defaults: AppEnvironment.defaults, secrets: AppEnvironment.makeSnippetSecretStore())
+
+    let defaults: UserDefaults
+    private let secrets: SnippetSecretStore
+
+    init(defaults: UserDefaults, secrets: SnippetSecretStore) {
+        self.defaults = defaults
+        self.secrets = secrets
+        let records = defaults.data(forKey: Keys.snippets)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        snippets = records.map { record in
+            Snippet(
+                id: record.id,
+                name: record.name,
+                text: record.isSecret ? (secrets.text(for: record.id) ?? "") : (record.text ?? ""),
+                interpretsEscapes: record.interpretsEscapes,
+                isSecret: record.isSecret
+            )
+        }
+    }
+
+    func snippet(id: UUID) -> Snippet? {
+        snippets.first { $0.id == id }
+    }
+
+    /// Adds an empty snippet at the end of the list and returns it.
+    @discardableResult
+    func add() -> Snippet {
+        let snippet = Snippet(name: "New Snippet")
+        snippets.append(snippet)
+        save()
+        return snippet
+    }
+
+    /// Replaces the snippet with the same id. A secret one's text goes to the keychain before the
+    /// list is saved without it; one that stops being secret has its text saved in the list before
+    /// the keychain item goes.
+    func update(_ snippet: Snippet) {
+        guard let index = snippets.firstIndex(where: { $0.id == snippet.id }) else { return }
+        let old = snippets[index]
+        guard old != snippet else { return }
+        if snippet.isSecret, !old.isSecret || old.text != snippet.text {
+            secrets.setText(snippet.text, for: snippet.id)
+        }
+        snippets[index] = snippet
+        save()
+        if old.isSecret, !snippet.isSecret {
+            secrets.deleteText(for: snippet.id)
+        }
+    }
+
+    func remove(id: UUID) {
+        guard let index = snippets.firstIndex(where: { $0.id == id }) else { return }
+        let removed = snippets.remove(at: index)
+        save()
+        if removed.isSecret {
+            secrets.deleteText(for: removed.id)
+        }
+    }
+
+    private func save() {
+        let records = snippets.map { snippet in
+            Record(
+                id: snippet.id,
+                name: snippet.name,
+                text: snippet.isSecret ? nil : snippet.text,
+                interpretsEscapes: snippet.interpretsEscapes,
+                isSecret: snippet.isSecret
+            )
+        }
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        defaults.set(data, forKey: Keys.snippets)
+    }
+}
+
 // MARK: - Appearance
 
 /// Light, dark, or following the system, for every Overlook window. Stored under

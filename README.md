@@ -27,6 +27,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 
 - **Copy text from the screen**: select text on the live video and Overlook reads it with Apple Vision, on your Mac. Or press `⇧⌘T`, drag a box, and the text is on your clipboard. See [Copy text from the screen](#copy-text-from-the-screen-ocr).
 - **Paste to the target**: `⇧⌘V` types your Mac's clipboard into the target. See [Paste to the target](#paste-to-the-target).
+- **Snippets**: named pieces of text, with keys, combinations and pauses, typed into the target from **Keyboard › Type Snippet**. See [Snippets](#snippets).
 - **Low-latency video** over WebRTC, with live stream stats and a connection log. See [Stream stats and the connection log](#stream-stats-and-the-connection-log).
 - **Screenshots and recordings** of the whole screen or a region you choose. See [Screenshots and recordings](#screenshots-and-recordings).
 - **Several KVMs at once**: one window per KVM, nicknames, and a LAN address and a Tailscale name for the same KVM, with video kept on the network you chose. See [Several KVMs at once](#several-kvms-at-once).
@@ -334,6 +335,32 @@ To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks
 
 **Keyboard › Send Ctrl+Alt+Delete** sends Ctrl+Alt+Delete to the target, for a Windows sign-in screen, say: Left Control, Left Alt and Delete (the forward delete key) go down in that order, are held briefly, and come up in reverse order, in line with every other key. It is greyed out unless the window is connected, and while it is view only. It has no shortcut.
 
+### Snippets
+
+A snippet is a piece of text with a name, kept on this Mac for every KVM: a user name, a command you type often, or the keys that get a target into its boot menu. **Keyboard › Type Snippet** lists them by name; choosing one types it into the target the way a paste is typed, and the window shows **Typing "name"** with a **Stop** button while it runs. Disconnecting or turning on view only stops it too. The snippets are greyed out while the window is disconnected or view only. They have no keyboard shortcuts. **Edit Snippets…**, at the bottom of the list, opens **Settings › Snippets**.
+
+- The text is typed exactly as written: spaces at either end are kept (a paste trims them), and each line break is a Return.
+- A **secret** snippet's text is kept in the keychain, not in Overlook's settings. The menu and the Settings list show only its name, with a lock; Settings shows its text as dots. The log never records any snippet's text.
+- Snippets run one after another: a second one waits for the first to finish.
+
+With **Interpret escape sequences** on, a snippet can also press keys and pause:
+
+| Sequence | Sends |
+|---|---|
+| `\n` | Return |
+| `\t` | Tab |
+| `\\` | A backslash |
+| `\e` | Escape |
+| `\b` | Backspace |
+| `\{F2}`, `\{Esc}`, `\{PageDown}` | That key: F1–F24, Esc, Return (or Enter), Tab, Backspace, Delete (or Del), Insert, Home, End, PageUp, PageDown, Up, Down, Left, Right, Space, PrintScreen, Pause, Menu, a letter or a digit |
+| `\{Ctrl+Alt+Del}`, `\{Win+R}`, `\{Shift+F10}` | A combination: the modifiers go down in order, then the key, and all come up in reverse order |
+| `\{wait 2s}`, `\{wait 0.5s}` | A pause, of at most 30 seconds |
+| `\u{e9}` | The Unicode character with that hexadecimal code (é) |
+
+- Modifiers can be written the Windows way or the Mac way, in any case: Ctrl, Control or ⌃; Alt, Option, Opt or ⌥; Shift or ⇧; Win, Cmd, Command, Meta, Super or ⌘. Win and ⌘ are the same key on the target.
+- Any other backslash sequence, a key name Overlook doesn't know, or a `\{` without its `}` is an error. Settings says what is wrong and where, and the snippet keeps its last version that worked until it's fixed.
+- Text goes through the KVM's text-entry API, as a paste does; keys and combinations go over the same connection as the keys you type. Each step finishes before the next one starts.
+
 ### Stream stats and the connection log
 
 The window title is the KVM's name and a dot for the connection:
@@ -444,6 +471,14 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 - The list of Overlook's shortcuts.
 
 <img src="docs/images/settings-input.png" alt="Settings › Input: relative mode, the macOS shortcuts switch with Accessibility access allowed, and Overlook's shortcuts" width="400">
+
+#### Snippets
+
+- The list of snippets (see [Snippets](#snippets)), with **+** and **−** to add and remove one.
+- For the selected snippet: **Name**, **Text** (a password field for a secret snippet), **Interpret escape sequences**, and **Secret (kept in the Keychain)**.
+- With escape sequences on, **Insert escape sequence…** under the text lists keys, common combinations for Windows, Linux and Mac targets, **Other key or combination…** (press the keys and they're written for you), a pause, a backslash and **Unicode character…**. The sequence goes in where the cursor is.
+- **Will send** shows what the snippet sends: text as it is, keys and combinations as small labels, pauses in orange, or what is wrong in red.
+- Changes are saved as you make them.
 
 #### Network
 
@@ -621,6 +656,8 @@ A build signed without a Team changes identity every time it's built, so the key
   - HID transport via WebSocket to the device.
 - `Overlook/RemotePaste.swift`
   - Splits a paste into parts the device's `hid/print` types one request at a time, and runs pastes one after another.
+- `Overlook/Snippets.swift`, `Overlook/SnippetViews.swift`
+  - Snippets: the escape-sequence parser, the runner that sends a snippet's steps in order, the keychain store for secret text, Settings › Snippets and the window's notice while one is typed. The list itself is `SnippetPreferences`, in `MacPreferences.swift`.
 - `Overlook/OCRManager.swift` + `Overlook/OCRViews.swift`
   - Apple Vision OCR pipeline.
   - Text region overlay + "Recognized Text" sheet.

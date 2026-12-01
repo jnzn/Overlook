@@ -187,6 +187,11 @@ class InputManager: ObservableObject {
     private let remotePaste = RemotePasteQueue()
     /// The paste being typed, for the window's "Pasting… Stop" notice; nil when none is.
     @Published private(set) var pasteProgress: RemotePasteQueue.Progress?
+    /// Keyboard › Type Snippet's runs, one at a time; their text goes through `remotePaste`.
+    private let snippetRunner = SnippetRunner()
+    /// The name of the snippet being typed, for the window's "Typing… Stop" notice; nil when none
+    /// is.
+    @Published private(set) var typingSnippetName: String?
     /// A paste past `largePasteThreshold` characters, held until it is confirmed or cancelled.
     @Published private(set) var pendingLargePaste: PendingPaste?
 
@@ -377,6 +382,9 @@ class InputManager: ObservableObject {
         remotePaste.onProgress = { [weak self] progress in
             self?.pasteProgress = progress
         }
+        snippetRunner.onRunning = { [weak self] name in
+            self?.typingSnippetName = name
+        }
         // `@Published` sends the new value before it is stored, so it is passed along.
         systemShortcutsWatch = self.inputPreferences.$sendsSystemShortcuts
             .dropFirst()
@@ -439,8 +447,9 @@ class InputManager: ObservableObject {
         // Tapping belongs to the device it was started on; its release goes out on that device's
         // socket before the socket is let go of.
         bootKeys.stop(.disconnected)
-        // A paste belongs to the device it was started on. It must not go on typing after a
-        // disconnect, or into a target this window no longer shows.
+        // A paste or a snippet belongs to the device it was started on. It must not go on typing
+        // after a disconnect, or into a target this window no longer shows.
+        snippetRunner.cancelAll()
         remotePaste.cancelAll()
         pendingLargePaste = nil
         mouseModeRefreshTask?.cancel()
@@ -480,6 +489,7 @@ class InputManager: ObservableObject {
         guard viewOnly != isViewOnly else { return }
         if viewOnly {
             bootKeys.stop(.viewOnly)
+            snippetRunner.cancelAll()
             remotePaste.cancelAll()
             pendingLargePaste = nil
             cancelDisplayWake()
@@ -764,6 +774,7 @@ class InputManager: ObservableObject {
     /// everything queued behind fails at once.
     func shutdown() async {
         bootKeys.stop(.disconnected)
+        snippetRunner.cancelAll()
         remotePaste.cancelAll()
         pendingLargePaste = nil
         cancelDisplayWake()
@@ -1388,8 +1399,10 @@ class InputManager: ObservableObject {
         pendingLargePaste = nil
     }
 
-    /// Stops the paste being typed and any queued behind it.
+    /// Stops the paste being typed and any queued behind it, and the snippet being typed and any
+    /// queued behind it.
     func stopPaste() {
+        snippetRunner.cancelAll()
         remotePaste.cancelAll()
     }
 
@@ -1503,6 +1516,69 @@ class InputManager: ObservableObject {
         }
     }
 
+    // MARK: - Snippets
+
+    /// How long a snippet's key or combination is held before it is released. Short, like a
+    /// person's press; tests make it zero.
+    var snippetKeyHold: Duration = .milliseconds(50)
+
+    /// Whether Keyboard › Type Snippet can be used: connected, and not view only.
+    var canTypeSnippet: Bool {
+        !isViewOnly && glkvmClient != nil
+    }
+
+    /// Keyboard › Type Snippet: types the snippet on the target, after any snippet still being
+    /// typed. Only ever from the operator's menu choice. A boot-key run in progress stops first,
+    /// as for any key of the operator's own. Returns the run's task, or nil when nothing was sent.
+    @discardableResult
+    func typeSnippet(_ snippet: Snippet) -> Task<Void, Never>? {
+        guard canTypeSnippet, case .success(let steps) = snippet.parsed, !steps.isEmpty else { return nil }
+        bootKeys.operatorPressedKey()
+        // The name and the number of steps only: a snippet's text is never logged.
+        log.notice(.hid, "Typing snippet \"\(snippet.displayName)\" (\(steps.count) step\(steps.count == 1 ? "" : "s"))")
+        return snippetRunner.enqueue(steps, name: snippet.displayName, to: self, log: log)
+    }
+
+    /// A snippet's text, typed through `hid/print` like a paste and shown with the paste's
+    /// progress, but not trimmed.
+    func typeSnippetText(_ text: String) async -> Bool {
+        guard !isViewOnly, let client = glkvmClient else { return false }
+        let typing = remotePaste.enqueueTyping(text, to: client, log: log)
+        // A stopped run stops the text it is typing too, whoever stopped the run.
+        return await withTaskCancellationHandler {
+            await typing.value
+        } onCancel: {
+            typing.cancel()
+        }
+    }
+
+    /// A snippet's key or combination: the presses in order, the hold, then the releases in
+    /// reverse order, in line with every other key. Waits until the releases have gone out, so
+    /// the snippet's next step comes after them.
+    func pressSnippetKeys(_ keys: [String]) async -> Bool {
+        guard !isViewOnly, glkvmWebSocketClient != nil, !keys.isEmpty else { return false }
+        for key in keys {
+            sendHIDKey(key, isDown: true)
+        }
+        let hold = snippetKeyHold
+        if hold > .zero {
+            try? await Task.sleep(for: hold)
+        }
+        // The releases go out whatever happened meanwhile (a stop cuts the hold short), so
+        // nothing is left held on the target.
+        var lastRelease: Task<Void, Never>?
+        for key in keys.reversed() {
+            lastRelease = sendHIDKey(key, isDown: false)
+        }
+        await lastRelease?.value
+        return true
+    }
+
+    /// A snippet's pause; a stop cuts it short.
+    func pauseSnippet(seconds: Double) async {
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
     private func sendKey(_ step: SentInput) {
         guard case .key(let keyCode, let isDown) = step else { return }
         sendKeyEvent(KeyEvent(keyCode: keyCode, isKeyDown: isDown, modifiers: [], timestamp: CACurrentMediaTime()))
@@ -1522,15 +1598,23 @@ class InputManager: ObservableObject {
         // View only sends no presses, whatever asks; a release can still go out.
         if isViewOnly, event.isKeyDown { return }
         sentInputObserver?(.key(event.keyCode, isDown: event.isKeyDown))
-        guard let key = glkvmKeyForMacKeyCode(event.keyCode),
-              let ws = glkvmWebSocketClient else { return }
-        if event.isKeyDown {
+        guard let key = glkvmKeyForMacKeyCode(event.keyCode) else { return }
+        sendHIDKey(key, isDown: event.isKeyDown)
+    }
+
+    /// Presses or releases the key kvmd calls `key` over the HID socket, in order with every other
+    /// HID command, and keeps `remoteHeldKeys` in step. Callers check view only first. Returns
+    /// the queued command, or nil when there is no socket.
+    @discardableResult
+    private func sendHIDKey(_ key: String, isDown: Bool) -> Task<Void, Never>? {
+        guard let ws = glkvmWebSocketClient else { return nil }
+        if isDown {
             remoteHeldKeys.insert(key)
         } else {
             remoteHeldKeys.remove(key)
         }
-        enqueueHIDCommand(label: event.isKeyDown ? "key down" : "key up") {
-            try await ws.sendHidKey(key: key, state: event.isKeyDown)
+        return enqueueHIDCommand(label: isDown ? "key down" : "key up") {
+            try await ws.sendHidKey(key: key, state: isDown)
         }
     }
     

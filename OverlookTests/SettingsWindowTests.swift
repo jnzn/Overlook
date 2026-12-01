@@ -36,8 +36,8 @@ struct SettingsWindowTests {
     // MARK: - The window's tabs
 
     @Test func theTabsAreInOrderWithTheirSymbols() {
-        #expect(SettingsTab.allCases.map(\.title) == ["General", "Audio", "Capture", "Input", "Network"])
-        #expect(SettingsTab.allCases.map(\.systemImage) == ["gearshape", "speaker.wave.2", "camera", "computermouse", "network"])
+        #expect(SettingsTab.allCases.map(\.title) == ["General", "Audio", "Capture", "Input", "Snippets", "Network"])
+        #expect(SettingsTab.allCases.map(\.systemImage) == ["gearshape", "speaker.wave.2", "camera", "computermouse", "text.append", "network"])
     }
 
     /// The keys are the ones these settings were stored under before they moved, so every value
@@ -57,6 +57,7 @@ struct SettingsWindowTests {
             "overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput",
             "overlook.input.trackpadScrollSpeed", "overlook.input.sendSystemShortcuts",
         ])
+        #expect(SettingsTab.snippets.storedKeys == ["overlook.snippets.v1"])
         #expect(SettingsTab.network.storedKeys == ["overlook.network.mediaAddresses"])
     }
 
@@ -115,6 +116,7 @@ struct SettingsWindowTests {
         #expect(view.input === InputPreferences.shared)
         #expect(view.network === NetworkPreferences.shared)
         #expect(view.connection === ConnectionPreferences.shared)
+        #expect(view.snippets === SnippetPreferences.shared)
     }
 
     @Test func theTestHostHasNoSettingsWindowOpen() {

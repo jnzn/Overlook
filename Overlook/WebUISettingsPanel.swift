@@ -185,7 +185,7 @@ struct WebUISettingsPanel: View {
                     openSettings()
                 }
                 .buttonStyle(.link)
-                .help("Open Overlook's own settings: appearance, audio, capture, input and network")
+                .help("Open Overlook's own settings: appearance, audio, capture, input, snippets and network")
                 Spacer()
             }
             .padding(.horizontal)
