@@ -127,6 +127,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Release builds**: hardened-runtime library validation rejected the vendor-signed WebRTC.framework, so any Release build signed without a Team ID died at launch with a dyld Team ID mismatch.
 - **Scan cancellation**: a scan could not be cancelled, and results from an abandoned scan still landed in the device list.
 - **Scan probes**: 64 concurrent probes tripped router rate limiting and starved the mDNS browsers; each dead address cost up to six HTTP timeouts.
+- **Scan progress**: the progress value was a timer that crept to 90% whatever the scan was doing, and the panel showed only a spinner. The panel now shows a bar driven by the scan itself, the network being checked with its addresses done and total, what the scan is doing (connecting to each address, checking the ports that answered, waiting for Bonjour) with the number found so far, and each KVM as it is found, marked Saved or New.
 - **OCR busy state**: an OCR that found no text left the busy state set.
 - **Empty OCR result**: a drag over an area with no text opened an empty Recognized Text sheet. It now shows a "No text found" notice instead.
 - **Disconnected title**: a disconnected window was titled "Overlook - Overlook / Disconnected". It now names the device chosen in that window ("mdesktop - Disconnected"), or is just "Overlook" when none is.

@@ -96,7 +96,7 @@ Overlook finds KVMs by Bonjour and by sweeping the Mac's own Ethernet and Wi-Fi 
 
 From the main window:
 
-- Click **Scan** to search your network (click again to cancel).
+- Click **Scan** to search your network. While it runs, the panel shows a progress bar, the network being checked and how far through it the scan is ("Checking 192.168.0.0/24: 118 of 253"), what the scan is doing and how many KVMs it has found, and each KVM as it is found, marked Saved or New. **Cancel scan** stops it.
 - Or click **Manual Connect…** to enter a host name or IP address, with a port if it isn't 443.
 - **Edit…** next to a saved device gives it a nickname and more addresses (a LAN address and a Tailscale name, say).
 

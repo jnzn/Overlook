@@ -224,6 +224,16 @@ enum DiscoverySweep {
         var hostsAnswering: Int { Set(openTargets.map(\.host)).count }
     }
 
+    /// What a sweep reports as it goes, for the scan's progress in the Connections panel.
+    enum Report: Sendable {
+        /// Every port of this address has had its first connect.
+        case addressDone(String)
+        /// A port accepted a connection and waits for its HTTP check.
+        case checkQueued
+        /// An HTTP check ended, with the device when it found one.
+        case checkDone(KVMDevice?)
+    }
+
     /// How long a connect attempt may take before the port counts as closed. On the home network
     /// (measured 2026-11-09) the GLKVMs accepted in 8 to 28 ms, most hosts answered (accepted or
     /// refused) within 30 ms, and the slowest answer, from a host on Wi-Fi, took 284 ms: power
@@ -263,13 +273,15 @@ enum DiscoverySweep {
     /// answers then overlap the rest of the sweep instead of adding to it. Once every target has
     /// had one try, the unsure ones get a second. Once the calling task is cancelled no new
     /// connect or probe starts; what already started finishes, and the outcome holds what was
-    /// learned by then.
+    /// learned by then. `report` hears of each address once all its ports have had their first
+    /// try (a second try changes nothing there), and of each HTTP check as it is queued and ends.
     static func run(
         targets: [Target],
         connectLimit: Int = connectLimit,
         probeLimit: Int = probeLimit,
         connect: @escaping @Sendable (Target) async -> PortState,
-        probe: @escaping @Sendable (Target) async -> KVMDevice?
+        probe: @escaping @Sendable (Target) async -> KVMDevice?,
+        report: @escaping @Sendable (Report) -> Void = { _ in }
     ) async -> Outcome {
         enum Event: Sendable {
             case connected(Int, PortState)
@@ -279,6 +291,11 @@ enum DiscoverySweep {
         var states = [PortState?](repeating: nil, count: targets.count)
         var devices: [Int: KVMDevice] = [:]
         var retried = 0
+        // The ports of each address still waiting for their first try.
+        var portsLeft: [String: Int] = [:]
+        for target in targets {
+            portsLeft[target.host, default: 0] += 1
+        }
         await withTaskGroup(of: Event.self) { group in
             var connectQueue = ArraySlice(targets.indices)
             var probeQueue: [Int] = []
@@ -310,13 +327,24 @@ enum DiscoverySweep {
                 switch event {
                 case .connected(let index, let state):
                     connecting -= 1
+                    let isFirstTry = states[index] == nil
                     states[index] = state
+                    if isFirstTry {
+                        let host = targets[index].host
+                        let left = (portsLeft[host] ?? 1) - 1
+                        portsLeft[host] = left
+                        if left == 0 {
+                            report(.addressDone(host))
+                        }
+                    }
                     if state == .open {
                         probeQueue.append(index)
+                        report(.checkQueued)
                     }
                 case .probed(let index, let device):
                     probing -= 1
                     devices[index] = device
+                    report(.checkDone(device))
                 }
             }
         }
@@ -326,6 +354,129 @@ enum DiscoverySweep {
         outcome.found = devices.keys.sorted().compactMap { devices[$0] }
         outcome.retried = retried
         return outcome
+    }
+}
+
+/// How far a scan has got, as the Connections panel shows it while the scan runs: the network
+/// being swept and how many of its addresses are done, what the scan is waiting on, and the KVMs
+/// found so far. `KVMDeviceManager` feeds it the sweep's reports and each Bonjour browse's end.
+struct ScanProgress: Equatable, Sendable {
+    /// One network the sweep covers.
+    struct Network: Equatable, Sendable {
+        /// `192.168.0.0/24`.
+        let cidr: String
+        /// How many of its addresses the sweep connects to: the range less the Mac's own address,
+        /// and less any address an earlier network already covers.
+        let total: Int
+        /// How many of them have had every port tried.
+        var done = 0
+
+        var isFinished: Bool { done >= total }
+    }
+
+    /// A KVM the scan found, in the order found.
+    struct Found: Equatable, Sendable {
+        /// The saved or added device it is listed as, or else its host: one entry for each.
+        let key: String
+        /// The listed device's name when it is one, otherwise the KVM's own name or address.
+        let name: String
+        /// Whether it is a saved device.
+        let isSaved: Bool
+    }
+
+    /// What the scan is waiting on.
+    enum Stage: Equatable, Sendable {
+        /// Connecting to each address of the networks.
+        case connecting
+        /// Every address has been tried; the HTTP checks of this many open ports are left.
+        case checking(Int)
+        /// Only Bonjour is left.
+        case bonjour
+    }
+
+    private(set) var networks: [Network]
+    private(set) var found: [Found] = []
+    /// HTTP checks of ports that accepted a connection: queued so far, and ended.
+    private(set) var checksQueued = 0
+    private(set) var checksDone = 0
+    /// The Bonjour browses the scan runs, and how many have ended.
+    let bonjourBrowses: Int
+    private(set) var bonjourDone = 0
+    /// The network each swept address counts towards, as an index into `networks`.
+    private let networkOfAddress: [String: Int]
+
+    /// `ranges` as `LocalSweep.ranges` gives them, and `sweptAddresses` as `LocalSweep.hosts`
+    /// does: each address once, without the Mac's own.
+    init(ranges: [LocalSweep.Range], sweptAddresses: [String], bonjourBrowses: Int) {
+        let swept = Set(sweptAddresses)
+        var networkOfAddress: [String: Int] = [:]
+        var networks: [Network] = []
+        for range in ranges {
+            let index = networks.count
+            var total = 0
+            for host in range.hosts where swept.contains(host) && networkOfAddress[host] == nil {
+                networkOfAddress[host] = index
+                total += 1
+            }
+            networks.append(Network(cidr: range.cidr, total: total))
+        }
+        self.networks = networks
+        self.networkOfAddress = networkOfAddress
+        self.bonjourBrowses = bonjourBrowses
+    }
+
+    /// The network being swept: the first one not finished, or the last once all are. Nil when
+    /// the scan sweeps none.
+    var currentNetwork: Network? {
+        networks.first { !$0.isFinished } ?? networks.last
+    }
+
+    var stage: Stage {
+        if networks.contains(where: { !$0.isFinished }) {
+            return .connecting
+        }
+        let checksLeft = checksQueued - checksDone
+        return checksLeft > 0 ? .checking(checksLeft) : .bonjour
+    }
+
+    /// The bar's value, 0 to 1. Each swept address, each HTTP check and each Bonjour browse is
+    /// one step. A check is only counted once its port has answered, so the bar can step back a
+    /// little when one is queued.
+    var fraction: Double {
+        let steps = networks.reduce(0) { $0 + $1.total } + checksQueued + bonjourBrowses
+        guard steps > 0 else { return 0 }
+        let done = networks.reduce(0) { $0 + min($1.done, $1.total) } + checksDone + bonjourDone
+        return min(Double(done) / Double(steps), 1)
+    }
+
+    /// Every port of `address` has had its first try. An address the scan does not sweep counts
+    /// for nothing.
+    mutating func addressDone(_ address: String) {
+        guard let index = networkOfAddress[address], !networks[index].isFinished else { return }
+        networks[index].done += 1
+    }
+
+    mutating func checkQueued() {
+        checksQueued += 1
+    }
+
+    mutating func checkDone() {
+        checksDone = min(checksDone + 1, checksQueued)
+    }
+
+    mutating func bonjourBrowseEnded() {
+        bonjourDone = min(bonjourDone + 1, bonjourBrowses)
+    }
+
+    /// A KVM the sweep or Bonjour found. `listedAs` is the saved or added device already listed
+    /// at its address, if any (`DiscoveredMerge.listedAs`). Found again, on another port, another
+    /// Bonjour service or another of a saved device's addresses, it is not listed twice.
+    mutating func noteFound(_ device: KVMDevice, listedAs: KVMDevice?) {
+        let host = DiscoveredMerge.hostKey(device.host)
+        guard !host.isEmpty else { return }
+        let key = listedAs.map { "device:\($0.id)" } ?? "host:\(host)"
+        guard !found.contains(where: { $0.key == key }) else { return }
+        found.append(Found(key: key, name: listedAs?.displayName ?? device.displayName, isSaved: listedAs?.isSaved == true))
     }
 }
 

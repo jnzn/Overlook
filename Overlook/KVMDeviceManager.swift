@@ -86,10 +86,11 @@ struct KVMDeviceUpdate: Equatable {
 final class KVMDeviceManager: NSObject, ObservableObject {
     @Published var availableDevices: [KVMDevice] = []
     @Published var isScanning = false
+    /// How far the running scan has got, for the Connections panel; nil when no scan is running.
+    @Published private(set) var scanProgress: ScanProgress?
     /// The networks the running scan sweeps, in CIDR form (`192.168.0.0/24`), as its start is
     /// logged. Empty when no scan is running, or when the Mac has no network to sweep.
-    @Published private(set) var scanRanges: [String] = []
-    @Published var scanProgress: Double = 0.0
+    var scanRanges: [String] { scanProgress?.networks.map(\.cidr) ?? [] }
     @Published var autoScanEnabled: Bool = false
 
     /// Announces removed and forgotten devices. The catalog does not know which sessions exist,
@@ -103,12 +104,25 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     let deviceUpdates = PassthroughSubject<KVMDeviceUpdate, Never>()
     
     private var networkMonitor: NWPathMonitor?
-    private var scanTimer: Timer?
 
     // The running scan and its generation. Results are only published when the generation still
     // matches, so a cancelled scan never overwrites the device list after the fact.
     private var scanTask: Task<Void, Never>?
+    /// Takes the sweep's reports into `scanProgress`, in the order the sweep made them.
+    private var scanReportTask: Task<Void, Never>?
+    /// The running scan's progress as of its latest report. `scanProgress` follows it at most
+    /// every `scanProgressInterval`: the sweep reports dozens of addresses a second, and every
+    /// window's view is worked out again on each change.
+    private var liveScanProgress: ScanProgress?
+    private var scanProgressPublish: Task<Void, Never>?
+    private static let scanProgressInterval: Duration = .milliseconds(100)
     private var scanGeneration = 0
+
+    /// What one of a scan's sources returned.
+    private enum ScanSourceResult: Sendable {
+        case bonjour([KVMDevice])
+        case sweep([KVMDevice])
+    }
 
     /// One record per host:port, written by versions before devices had several addresses.
     /// Read once to migrate, then left as it is, so going back to an earlier build still finds
@@ -190,33 +204,60 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         scanGeneration += 1
         let generation = scanGeneration
         isScanning = true
-        scanProgress = 0.0
         let pinnedDevices = availableDevices.filter { $0.id.hasPrefix("manual-") || $0.isSaved }
         availableDevices = pinnedDevices
 
         let interfaces = discovery.interfaces()
         let sweepHosts = LocalSweep.hosts(for: interfaces)
-        scanRanges = LocalSweep.ranges(for: interfaces).map(\.cidr)
+        liveScanProgress = ScanProgress(
+            ranges: LocalSweep.ranges(for: interfaces),
+            sweptAddresses: sweepHosts,
+            bonjourBrowses: Self.bonjourServiceTypes.count
+        )
+        scanProgress = liveScanProgress
         logScanStart(interfaces: interfaces)
         let started = Date()
         let discovery = discovery
         let scanLog = scanLog
 
+        // The sweep reports each address and HTTP check as it goes; they reach the panel in order.
+        let (reports, reporter) = AsyncStream.makeStream(of: DiscoverySweep.Report.self)
+        scanReportTask = Task { @MainActor [weak self] in
+            for await report in reports {
+                guard let self, self.scanGeneration == generation else { return }
+                self.noteSweepReport(report, pinned: pinnedDevices)
+            }
+        }
+
         // Bonjour and the sweep side by side. Cancelling this task cancels each of
         // them: the Bonjour browsers stop, the sweep starts no new connect or probe, and probes in
         // flight are cancelled with their requests.
         scanTask = Task { [weak self] in
-            await withTaskGroup(of: [KVMDevice].self) { group in
+            await withTaskGroup(of: ScanSourceResult.self) { group in
                 for type in Self.bonjourServiceTypes {
-                    group.addTask { await discovery.bonjour(type: type) }
+                    group.addTask { .bonjour(await discovery.bonjour(type: type)) }
                 }
-                group.addTask { await discovery.sweep(hosts: sweepHosts) }
+                group.addTask {
+                    let found = await discovery.sweep(hosts: sweepHosts) { reporter.yield($0) }
+                    reporter.finish()
+                    return .sweep(found)
+                }
 
                 var allDevices: [KVMDevice] = []
-                for await devices in group {
+                for await result in group {
                     if Task.isCancelled {
                         group.cancelAll()
                         return
+                    }
+                    let devices: [KVMDevice]
+                    let isBonjour: Bool
+                    switch result {
+                    case .bonjour(let found):
+                        devices = found
+                        isBonjour = true
+                    case .sweep(let found):
+                        devices = found
+                        isBonjour = false
                     }
                     allDevices.append(contentsOf: devices)
 
@@ -224,6 +265,10 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                     await MainActor.run {
                         guard let self, self.scanGeneration == generation else { return }
                         self.availableDevices = Self.scanListing(pinned: pinnedDevices, found: found)
+                        // The sweep's finds come in its reports, one at a time.
+                        if isBonjour {
+                            self.noteBonjourBrowseEnded(found: devices, pinned: pinnedDevices)
+                        }
                     }
                 }
 
@@ -235,13 +280,43 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
             }
         }
+    }
 
-        // Update progress
-        scanTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.scanProgress < 0.9 else { return }
-                self.scanProgress += 0.05
+    /// One of the sweep's reports, into the scan's progress. A KVM it found is listed as saved
+    /// when a device in `pinned` has its address.
+    private func noteSweepReport(_ report: DiscoverySweep.Report, pinned: [KVMDevice]) {
+        switch report {
+        case .addressDone(let address):
+            liveScanProgress?.addressDone(address)
+        case .checkQueued:
+            liveScanProgress?.checkQueued()
+        case .checkDone(let device):
+            liveScanProgress?.checkDone()
+            if let device {
+                liveScanProgress?.noteFound(device, listedAs: DiscoveredMerge.listedAs(device, among: pinned))
             }
+        }
+        scheduleScanProgressPublish()
+    }
+
+    /// A Bonjour browse has ended with the KVMs in `found`.
+    private func noteBonjourBrowseEnded(found: [KVMDevice], pinned: [KVMDevice]) {
+        liveScanProgress?.bonjourBrowseEnded()
+        for device in found {
+            liveScanProgress?.noteFound(device, listedAs: DiscoveredMerge.listedAs(device, among: pinned))
+        }
+        scheduleScanProgressPublish()
+    }
+
+    /// Publishes `liveScanProgress` once `scanProgressInterval` has passed, unless a publish is
+    /// already waiting, which will take this change with it.
+    private func scheduleScanProgressPublish() {
+        guard scanProgressPublish == nil else { return }
+        scanProgressPublish = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.scanProgressInterval)
+            guard let self, !Task.isCancelled else { return }
+            self.scanProgressPublish = nil
+            self.scanProgress = self.liveScanProgress
         }
     }
 
@@ -301,11 +376,13 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     private func finishScan() {
         scanTask = nil
+        scanReportTask?.cancel()
+        scanReportTask = nil
+        scanProgressPublish?.cancel()
+        scanProgressPublish = nil
         isScanning = false
-        scanRanges = []
-        scanProgress = 1.0
-        scanTimer?.invalidate()
-        scanTimer = nil
+        liveScanProgress = nil
+        scanProgress = nil
     }
 
     /// The services of `type` that resolve to an address and answer there as a GLKVM, the same
@@ -589,7 +666,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     /// The /24 sweep, in `DiscoverySweep`'s two stages: a TCP connect to every swept host's
     /// ports, then HTTP probes on the ports that accepted.
-    nonisolated static func scanKnownPorts(hosts: [String], session: URLSession) async -> [KVMDevice] {
+    nonisolated static func scanKnownPorts(
+        hosts: [String],
+        session: URLSession,
+        report: @escaping @Sendable (DiscoverySweep.Report) -> Void
+    ) async -> [KVMDevice] {
         guard !hosts.isEmpty else { return [] }
         let started = Date()
         let targets = DiscoverySweep.targets(hosts: hosts, ports: Self.sweptPorts)
@@ -600,7 +681,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             },
             probe: { target in
                 await DiscoveryHTTPProbe(session: session).identify(host: target.host, port: target.port)
-            }
+            },
+            report: report
         )
         guard !Task.isCancelled else { return outcome.found }
         let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
@@ -1131,7 +1213,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
             }
             if !sweepHosts.isEmpty {
-                group.addTask { await discovery.sweep(hosts: sweepHosts) }
+                group.addTask { await discovery.sweep(hosts: sweepHosts) { _ in } }
             }
             var all: [KVMDevice] = []
             for await devices in group { all.append(contentsOf: devices) }
@@ -1405,8 +1487,9 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     
     deinit {
         scanTask?.cancel()
+        scanReportTask?.cancel()
+        scanProgressPublish?.cancel()
         networkMonitor?.cancel()
-        scanTimer?.invalidate()
     }
 }
 
@@ -1418,8 +1501,9 @@ protocol ScanDiscovery: Sendable {
     func interfaces() -> [IPv4Interface]
     /// The GLKVMs among the Bonjour services of `type` (one of `bonjourServiceTypes`).
     func bonjour(type: String) async -> [KVMDevice]
-    /// The GLKVMs among `hosts`, swept on `sweptPorts`.
-    func sweep(hosts: [String]) async -> [KVMDevice]
+    /// The GLKVMs among `hosts`, swept on `sweptPorts`, telling `report` of each address and
+    /// HTTP check as it goes (`DiscoverySweep.run`).
+    func sweep(hosts: [String], report: @escaping @Sendable (DiscoverySweep.Report) -> Void) async -> [KVMDevice]
     /// The SHA-256 fingerprint of the certificate `host:port` presents, in `DeviceTrustStore`'s
     /// form, or nil when it presents none. Only the TLS handshake: nothing is sent to the host.
     func certificateFingerprint(host: String, port: Int) async -> String?
@@ -1475,8 +1559,8 @@ struct LiveScanDiscovery: ScanDiscovery {
         await KVMDeviceManager.discoverBonjour(type: type, session: Self.probeSession)
     }
 
-    func sweep(hosts: [String]) async -> [KVMDevice] {
-        await KVMDeviceManager.scanKnownPorts(hosts: hosts, session: Self.probeSession)
+    func sweep(hosts: [String], report: @escaping @Sendable (DiscoverySweep.Report) -> Void) async -> [KVMDevice] {
+        await KVMDeviceManager.scanKnownPorts(hosts: hosts, session: Self.probeSession, report: report)
     }
 
     func certificateFingerprint(host: String, port: Int) async -> String? {

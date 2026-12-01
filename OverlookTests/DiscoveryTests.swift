@@ -1133,6 +1133,7 @@ final class FakeScanDiscovery: ScanDiscovery, @unchecked Sendable {
     private var sources: [String: Source] = [:]
     private var _cancelled: [String] = []
     private var _sweptHosts: [[String]] = []
+    private var _report: (@Sendable (DiscoverySweep.Report) -> Void)?
     private var _entered: [String] = []
     let interfaceList: [IPv4Interface]
 
@@ -1160,6 +1161,12 @@ final class FakeScanDiscovery: ScanDiscovery, @unchecked Sendable {
 
     var cancelled: [String] { lock.withLock { _cancelled } }
     var sweptHosts: [[String]] { lock.withLock { _sweptHosts } }
+
+    /// Reports to the running sweep's caller, as the sweep would as it goes.
+    func sendReport(_ report: DiscoverySweep.Report) {
+        let send = lock.withLock { _report }
+        send?(report)
+    }
     /// The sources a scan has called, in the order it called them.
     var entered: [String] { lock.withLock { _entered } }
 
@@ -1189,51 +1196,266 @@ final class FakeScanDiscovery: ScanDiscovery, @unchecked Sendable {
 
     func interfaces() -> [IPv4Interface] { interfaceList }
     func bonjour(type: String) async -> [KVMDevice] { await run(type) }
-    func sweep(hosts: [String]) async -> [KVMDevice] {
-        lock.withLock { _sweptHosts.append(hosts) }
+    func sweep(hosts: [String], report: @escaping @Sendable (DiscoverySweep.Report) -> Void) async -> [KVMDevice] {
+        lock.withLock {
+            _sweptHosts.append(hosts)
+            _report = report
+        }
         return await run("sweep")
     }
 }
 
-/// The Connections panel's Scan / Cancel scan button and its caption.
+/// How a scan's progress adds up: the sweep's reports, and the panel's view of them.
+@Suite("Scan progress")
+struct ScanProgressTests {
+    static let wifi = IPv4Interface(name: "en0", address: "192.168.0.42", netmask: "255.255.255.0")
+
+    /// A scan of the /24 around `wifi`, with the app's two Bonjour browses.
+    static func progress(_ interfaces: [IPv4Interface] = [wifi]) -> ScanProgress {
+        ScanProgress(
+            ranges: LocalSweep.ranges(for: interfaces),
+            sweptAddresses: LocalSweep.hosts(for: interfaces),
+            bonjourBrowses: KVMDeviceManager.bonjourServiceTypes.count
+        )
+    }
+
+    /// Marks the first `count` swept addresses of `interface`'s network done.
+    static func sweep(_ progress: inout ScanProgress, _ count: Int, of interface: IPv4Interface = wifi) {
+        let addresses = LocalSweep.range(for: interface)!.hosts.filter { $0 != interface.address }
+        for address in addresses.prefix(count) {
+            progress.addressDone(address)
+        }
+    }
+
+    /// Collects a sweep's reports, from whichever task makes them.
+    final class Reports: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reports: [DiscoverySweep.Report] = []
+        private var tries: [DiscoverySweep.Target: Int] = [:]
+
+        func add(_ report: DiscoverySweep.Report) {
+            lock.withLock { reports.append(report) }
+        }
+
+        /// Counts a connect to `target` and returns which try it is.
+        func tried(_ target: DiscoverySweep.Target) -> Int {
+            lock.withLock {
+                tries[target, default: 0] += 1
+                return tries[target] ?? 0
+            }
+        }
+
+        var addressesDone: [String] {
+            lock.withLock {
+                reports.compactMap { report -> String? in
+                    guard case .addressDone(let address) = report else { return nil }
+                    return address
+                }
+            }
+        }
+
+        var checksQueued: Int {
+            lock.withLock {
+                reports.filter { report in
+                    guard case .checkQueued = report else { return false }
+                    return true
+                }.count
+            }
+        }
+
+        var checksDone: [KVMDevice?] {
+            lock.withLock {
+                reports.compactMap { report -> KVMDevice?? in
+                    guard case .checkDone(let device) = report else { return nil }
+                    return device
+                }
+            }
+        }
+    }
+
+    @Test func aSweepReportsEachAddressOnceAndEachCheck() async {
+        let hosts = ["192.168.0.1", "192.168.0.2", "192.168.0.3"]
+        let router = DiscoverySweep.Target(host: "192.168.0.1", port: 443)
+        let glkvm = DiscoverySweep.Target(host: "192.168.0.2", port: 80)
+        let reports = Reports()
+        let outcome = await DiscoverySweep.run(
+            targets: DiscoverySweep.targets(hosts: hosts, ports: [443, 80]),
+            connect: { target in
+                let attempt = reports.tried(target)
+                switch target {
+                // Unsure first, so it is tried a second time; the address is done after the first.
+                case router: return attempt == 1 ? .unsure : .open
+                case glkvm: return .open
+                default: return .closed
+                }
+            },
+            probe: { target in
+                target == glkvm
+                    ? Fixtures.device(id: "scanned-192.168.0.2-80", nickname: nil, host: target.host, port: target.port)
+                    : nil
+            },
+            report: { reports.add($0) }
+        )
+        #expect(outcome.retried == 1)
+        #expect(reports.addressesDone.sorted() == hosts)
+        #expect(reports.checksQueued == 2)
+        #expect(reports.checksDone.count == 2)
+        #expect(reports.checksDone.compactMap { $0?.host } == ["192.168.0.2"])
+    }
+
+    @Test func aScanStartsAtNothingOnTheMacsNetwork() {
+        let progress = Self.progress()
+        // The /24 less the Mac's own address.
+        #expect(progress.networks == [ScanProgress.Network(cidr: "192.168.0.0/24", total: 253)])
+        #expect(progress.currentNetwork?.cidr == "192.168.0.0/24")
+        #expect(progress.stage == .connecting)
+        #expect(progress.fraction == 0)
+        #expect(progress.found.isEmpty)
+    }
+
+    @Test func eachAddressCheckAndBrowseIsAStep() {
+        var progress = Self.progress()
+        Self.sweep(&progress, 118)
+        #expect(progress.currentNetwork?.done == 118)
+        // 253 addresses and 2 browses.
+        #expect(progress.fraction == 118.0 / 255.0)
+
+        // An address the scan does not sweep counts for nothing.
+        progress.addressDone("10.0.0.1")
+        progress.addressDone("192.168.0.42")
+        #expect(progress.currentNetwork?.done == 118)
+
+        // A queued check adds a step; it counts as done when it ends.
+        progress.checkQueued()
+        #expect(progress.fraction == 118.0 / 256.0)
+        progress.checkDone()
+        #expect(progress.fraction == 119.0 / 256.0)
+
+        progress.bonjourBrowseEnded()
+        #expect(progress.fraction == 120.0 / 256.0)
+    }
+
+    @Test func theStageFollowsWhatIsLeft() {
+        var progress = Self.progress()
+        progress.checkQueued()
+        progress.checkQueued()
+        #expect(progress.stage == .connecting)
+
+        Self.sweep(&progress, 253)
+        #expect(progress.networks.first?.isFinished == true)
+        #expect(progress.stage == .checking(2))
+        progress.checkDone()
+        #expect(progress.stage == .checking(1))
+        progress.checkDone()
+        #expect(progress.stage == .bonjour)
+
+        progress.bonjourBrowseEnded()
+        progress.bonjourBrowseEnded()
+        #expect(progress.fraction == 1)
+        // A browse or check reported twice never takes the bar past the end.
+        progress.bonjourBrowseEnded()
+        progress.checkDone()
+        #expect(progress.fraction == 1)
+    }
+
+    @Test func networksAreSweptOneAfterAnother() {
+        let ethernet = IPv4Interface(name: "en5", address: "10.0.5.7", netmask: "255.255.255.0")
+        var progress = Self.progress([Self.wifi, ethernet])
+        #expect(progress.networks.map(\.cidr) == ["192.168.0.0/24", "10.0.5.0/24"])
+        #expect(progress.networks.map(\.total) == [253, 253])
+
+        Self.sweep(&progress, 253)
+        #expect(progress.currentNetwork?.cidr == "10.0.5.0/24")
+        Self.sweep(&progress, 10, of: ethernet)
+        #expect(progress.currentNetwork?.done == 10)
+        #expect(progress.fraction == 263.0 / 508.0)
+    }
+
+    @Test func anAddressCountsTowardsTheFirstNetworkThatHasIt() {
+        // A /26 inside the /24: every one of its addresses is the /24's already.
+        let inner = IPv4Interface(name: "en5", address: "192.168.0.70", netmask: "255.255.255.192")
+        let progress = Self.progress([Self.wifi, inner])
+        #expect(progress.networks.map(\.cidr) == ["192.168.0.0/24", "192.168.0.64/26"])
+        // Less the Mac's two addresses.
+        #expect(progress.networks.map(\.total) == [252, 0])
+    }
+
+    @Test func eachKVMIsListedOnceAsSavedOrNew() {
+        var progress = Self.progress()
+        let saved = Fixtures.device(
+            id: "saved-1", nickname: "Linux KVM", host: "192.168.0.131",
+            addresses: [DeviceAddress(host: "192.168.0.131", port: 443), DeviceAddress(host: "10.0.0.5", port: 443)]
+        )
+        let added = Fixtures.device(id: "manual-test", nickname: "Added KVM", host: "192.168.0.99")
+        let comet = Fixtures.device(id: "scanned-192.168.0.131-443", nickname: "comet-1234", host: "192.168.0.131")
+        let fresh = Fixtures.device(id: "scanned-192.168.0.114-443", nickname: nil, host: "192.168.0.114")
+
+        progress.noteFound(comet, listedAs: saved)
+        progress.noteFound(fresh, listedAs: nil)
+        // The same KVM again: on another port, and at the saved device's other address.
+        progress.noteFound(Fixtures.device(id: "scanned-192.168.0.114-80", nickname: nil, host: "192.168.0.114", port: 80), listedAs: nil)
+        progress.noteFound(Fixtures.device(id: "scanned-10.0.0.5-443", nickname: nil, host: "10.0.0.5"), listedAs: saved)
+        // Added by hand but not saved: new.
+        progress.noteFound(Fixtures.device(id: "scanned-192.168.0.99-443", nickname: nil, host: "192.168.0.99"), listedAs: added)
+
+        #expect(progress.found.map(\.name) == ["Linux KVM", fresh.displayName, "Added KVM"])
+        #expect(progress.found.map(\.isSaved) == [true, false, false])
+    }
+}
+
+/// The Connections panel's Scan / Cancel scan button, and the progress shown under it.
 @Suite("Scan row")
 struct ScanRowStateTests {
-    @Test func idleShowsScanAndNoCaption() {
-        let row = ScanRowState(isScanning: false, ranges: [])
+    @Test func idleShowsScanAndNoProgress() {
+        let row = ScanRowState(progress: nil)
+        #expect(!row.isScanning)
         #expect(row.buttonTitle == "Scan")
         #expect(row.isButtonEnabled)
-        #expect(row.caption == nil)
-        // Ranges left over from anywhere never show while idle.
-        #expect(ScanRowState(isScanning: false, ranges: ["192.168.0.0/24"]).caption == nil)
+        #expect(row.fraction == nil)
+        #expect(row.networkLine == nil)
+        #expect(row.stageLine == nil)
+        #expect(row.found.isEmpty)
     }
 
-    @Test func theCaptionLineKeepsItsPlaceWhileIdle() {
-        // Idle: the line is still laid out, with the placeholder, but hidden and not read out.
-        let idle = ScanRowState(isScanning: false, ranges: ["192.168.0.0/24"])
-        #expect(!idle.isCaptionShown)
-        #expect(idle.captionLine == ScanRowState.captionPlaceholder)
-        #expect(!idle.captionLine.isEmpty)
-        // Scanning: the same line shows and reads the caption.
-        let scanning = ScanRowState(isScanning: true, ranges: ["192.168.0.0/24"])
-        #expect(scanning.isCaptionShown)
-        #expect(scanning.captionLine == "Scanning 192.168.0.0/24…")
-        #expect(ScanRowState(isScanning: true, ranges: []).captionLine == "Scanning Bonjour services only…")
-    }
-
-    @Test func scanningShowsCancelScanAndTheSweptRange() {
-        let row = ScanRowState(isScanning: true, ranges: ["192.168.0.0/24"])
+    @Test func scanningShowsCancelScanAndHowFarTheSweepIs() {
+        var progress = ScanProgressTests.progress()
+        ScanProgressTests.sweep(&progress, 118)
+        let row = ScanRowState(progress: progress)
+        #expect(row.isScanning)
         #expect(row.buttonTitle == "Cancel scan")
         #expect(row.isButtonEnabled)
-        #expect(row.caption == "Scanning 192.168.0.0/24…")
+        #expect(row.fraction == progress.fraction)
+        #expect(row.networkLine == "Checking 192.168.0.0/24: 118 of 253")
+        #expect(row.stageLine == "Connecting to each address · found 0 so far")
     }
 
-    @Test func everySweptRangeIsNamed() {
-        let row = ScanRowState(isScanning: true, ranges: ["192.168.0.0/24", "10.0.5.0/24"])
-        #expect(row.caption == "Scanning 192.168.0.0/24, 10.0.5.0/24…")
+    @Test func theStageLineSaysWhatIsLeftAndHowManyWereFound() {
+        var progress = ScanProgressTests.progress()
+        ScanProgressTests.sweep(&progress, 253)
+        progress.checkQueued()
+        progress.checkQueued()
+        progress.checkQueued()
+        #expect(ScanRowState(progress: progress).networkLine == "Checked 192.168.0.0/24: 253 of 253")
+        #expect(ScanRowState(progress: progress).stageLine == "Checking 3 open ports for a KVM · found 0 so far")
+
+        progress.checkDone()
+        progress.checkDone()
+        progress.noteFound(Fixtures.device(id: "scanned-192.168.0.114-443", nickname: nil, host: "192.168.0.114"), listedAs: nil)
+        #expect(ScanRowState(progress: progress).stageLine == "Checking 1 open port for a KVM · found 1 so far")
+        #expect(ScanRowState(progress: progress).found.map(\.isSaved) == [false])
+
+        progress.checkDone()
+        #expect(ScanRowState(progress: progress).stageLine == "Waiting for Bonjour · found 1 so far")
     }
 
-    @Test func withNoNetworkToSweepTheCaptionSaysBonjourOnly() {
-        #expect(ScanRowState(isScanning: true, ranges: []).caption == "Scanning Bonjour services only…")
+    @Test func withNoNetworkToSweepItSaysBonjourOnly() {
+        var progress = ScanProgressTests.progress([])
+        let row = ScanRowState(progress: progress)
+        #expect(row.networkLine == "Scanning Bonjour services only…")
+        #expect(row.stageLine == "Waiting for Bonjour · found 0 so far")
+        #expect(row.fraction == 0)
+        progress.bonjourBrowseEnded()
+        #expect(ScanRowState(progress: progress).fraction == 0.5)
     }
 
     @Test func theButtonIsSizedForTheWiderLabel() {
@@ -1277,11 +1499,11 @@ struct ScanCancelTests {
 
         #expect(catalog.isScanning)
         #expect(catalog.scanRanges == ["192.168.0.0/24"])
-        let row = ScanRowState(isScanning: catalog.isScanning, ranges: catalog.scanRanges)
+        let row = ScanRowState(progress: catalog.scanProgress)
         #expect(row.buttonTitle == "Cancel scan")
-        #expect(row.caption == "Scanning 192.168.0.0/24…")
+        #expect(row.networkLine == "Checking 192.168.0.0/24: 0 of 253")
         #expect(log.messages.contains { $0.hasPrefix("Scan started: sweeping 192.168.0.0/24 (en0)") })
-        // The caption names what the sweep is given: the /24 around en0, less the Mac's own address.
+        // The panel counts what the sweep is given: the /24 around en0, less the Mac's own address.
         #expect(await waitUntil { discovery.sweptHosts.count == 1 })
         #expect(discovery.sweptHosts.first?.count == 253)
         #expect(discovery.sweptHosts.first?.contains("192.168.0.42") == false)
@@ -1301,7 +1523,8 @@ struct ScanCancelTests {
 
         #expect(catalog.isScanning == false)
         #expect(catalog.scanRanges.isEmpty)
-        #expect(ScanRowState(isScanning: catalog.isScanning, ranges: catalog.scanRanges) == ScanRowState(isScanning: false, ranges: []))
+        #expect(catalog.scanProgress == nil)
+        #expect(ScanRowState(progress: catalog.scanProgress) == ScanRowState(progress: nil))
         #expect(listedHosts == ["192.168.0.131"])
         #expect(log.messages.filter { $0 == "Scan cancelled" }.count == 1)
         // The Bonjour browse still running and the sweep both see the cancellation.
@@ -1346,6 +1569,39 @@ struct ScanCancelTests {
         catalog.scanForDevices()
         catalog.cancelScan()
         #expect(catalog.availableDevices.map(\.id) == [saved.id])
+    }
+
+    @Test func theSweepsReportsAndBonjourResultsReachTheProgress() async {
+        let saved = catalog.persistDevice(Fixtures.device(id: "manual-x", nickname: "Linux KVM", host: "192.168.0.131"))
+        discovery.answer("_comet._tcp") { [Self.linux] }
+        discovery.answer("_kvm._tcp") { [] }
+        discovery.hang("sweep")
+        catalog.scanForDevices()
+        #expect(await waitUntil { discovery.sweptHosts.count == 1 })
+
+        discovery.sendReport(.addressDone("192.168.0.1"))
+        discovery.sendReport(.addressDone("192.168.0.2"))
+        discovery.sendReport(.checkQueued)
+        discovery.sendReport(.checkDone(Self.surface))
+
+        #expect(await waitUntil {
+            catalog.scanProgress?.currentNetwork?.done == 2
+                && catalog.scanProgress?.checksDone == 1
+                && catalog.scanProgress?.bonjourDone == 2
+        })
+        let found = catalog.scanProgress?.found ?? []
+        // Bonjour's find is the saved device; the sweep's is new.
+        #expect(Set(found.map(\.name)) == [saved.displayName, Self.surface.displayName])
+        #expect(found.first { $0.name == saved.displayName }?.isSaved == true)
+        #expect(found.first { $0.name == Self.surface.displayName }?.isSaved == false)
+        #expect(ScanRowState(progress: catalog.scanProgress).networkLine == "Checking 192.168.0.0/24: 2 of 253")
+
+        catalog.cancelScan()
+        #expect(catalog.scanProgress == nil)
+        // A report after the cancel changes nothing.
+        discovery.sendReport(.addressDone("192.168.0.3"))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(catalog.scanProgress == nil)
     }
 
     @Test func cancelWithNoScanRunningLogsNothing() {

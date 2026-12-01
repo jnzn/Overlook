@@ -349,7 +349,7 @@ struct ContentView: View {
                         selection: $selectedAddress,
                         selectedDevice: selectedDevice,
                         isConnected: isConnected,
-                        scanRow: ScanRowState(isScanning: kvmDeviceManager.isScanning, ranges: kvmDeviceManager.scanRanges),
+                        scanRow: ScanRowState(progress: kvmDeviceManager.scanProgress),
                         devices: kvmDeviceManager.availableDevices,
                         connectedDeviceName: connection.connectedDevice?.displayName,
                         connectedVia: connection.connectedDevice?.address,
@@ -1304,15 +1304,17 @@ private struct WindowTitleSetter: NSViewRepresentable {
     }
 }
 
-/// The Connections panel's scan row, worked out from the catalog's scan state: the button's label
-/// and whether it can be pressed, and the caption under the row.
+/// The Connections panel's scan row, worked out from the catalog's scan progress: the button's
+/// label and whether it can be pressed, and while a scan runs, the bar, the network being swept,
+/// what the scan is waiting on, and the KVMs found so far.
 struct ScanRowState: Equatable {
     static let scanTitle = "Scan"
     static let cancelTitle = "Cancel scan"
 
-    let isScanning: Bool
-    /// The networks the scan sweeps, as its start is logged (`KVMDeviceManager.scanRanges`).
-    let ranges: [String]
+    /// The running scan's progress (`KVMDeviceManager.scanProgress`); nil while idle.
+    let progress: ScanProgress?
+
+    var isScanning: Bool { progress != nil }
 
     /// Scan while idle; Cancel scan while scanning, which stops the scan.
     var buttonTitle: String { isScanning ? Self.cancelTitle : Self.scanTitle }
@@ -1320,22 +1322,36 @@ struct ScanRowState: Equatable {
     /// Pressable in both states: Scan starts a scan, Cancel scan stops it.
     var isButtonEnabled: Bool { true }
 
-    /// What is being scanned, while a scan runs; nil when idle.
-    var caption: String? {
-        guard isScanning else { return nil }
-        guard !ranges.isEmpty else { return "Scanning Bonjour services only…" }
-        return "Scanning \(ranges.joined(separator: ", "))…"
+    /// The bar's value, 0 to 1; nil while idle.
+    var fraction: Double? { progress?.fraction }
+
+    /// The network being swept and how far through it the sweep is: "Checking 192.168.0.0/24:
+    /// 118 of 253", or "Checked …" once every network is done. Nil while idle.
+    var networkLine: String? {
+        guard let progress else { return nil }
+        guard let network = progress.currentNetwork else { return "Scanning Bonjour services only…" }
+        let verb = network.isFinished ? "Checked" : "Checking"
+        return "\(verb) \(network.cidr): \(network.done) of \(network.total)"
     }
 
-    /// Laid out on the caption line while idle, never shown or read out: it gives the line the
-    /// caption font's height, so nothing below the row moves when a scan starts or ends.
-    static let captionPlaceholder = "Scanning…"
+    /// What the scan is waiting on, and how many KVMs it has found: "Connecting to each address ·
+    /// found 2 so far". Nil while idle.
+    var stageLine: String? {
+        guard let progress else { return nil }
+        let stage: String
+        switch progress.stage {
+        case .connecting:
+            stage = "Connecting to each address"
+        case .checking(let ports):
+            stage = ports == 1 ? "Checking 1 open port for a KVM" : "Checking \(ports) open ports for a KVM"
+        case .bonjour:
+            stage = "Waiting for Bonjour"
+        }
+        return "\(stage) · found \(progress.found.count) so far"
+    }
 
-    /// The text the caption line lays out: the caption while scanning, the placeholder when idle.
-    var captionLine: String { caption ?? Self.captionPlaceholder }
-
-    /// Whether the caption line is visible and read by VoiceOver: only while scanning.
-    var isCaptionShown: Bool { caption != nil }
+    /// The KVMs found so far, in the order found; empty while idle.
+    var found: [ScanProgress.Found] { progress?.found ?? [] }
 }
 
 struct ConnectionsPopoverView: View {
@@ -1452,24 +1468,38 @@ struct ConnectionsPopoverView: View {
                     Button("Manual Connect…") { onManualConnect() }
 
                     Spacer()
-
-                    if scanRow.isScanning {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
                 }
 
-                // Always laid out, so its line's height is kept while idle and nothing below the
-                // row moves when a scan starts or ends; hidden and not read out while idle. One
-                // line only, so a long caption (several ranges) truncates rather than wrapping
-                // past the kept height.
-                Text(scanRow.captionLine)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                if let fraction = scanRow.fraction {
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+
+                    // One line each, so a long line truncates rather than wrapping.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(scanRow.networkLine ?? "")
+                            .font(.caption.monospacedDigit())
+                        Text(scanRow.stageLine ?? "")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .opacity(scanRow.isCaptionShown ? 1 : 0)
-                    .accessibilityHidden(!scanRow.isCaptionShown)
+
+                    // Each KVM as it is found: a saved device by its name, a new one by its own
+                    // name or address.
+                    ForEach(scanRow.found, id: \.key) { kvm in
+                        HStack {
+                            Text(kvm.name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text(kvm.isSaved ? "Saved" : "New")
+                                .foregroundColor(.secondary)
+                        }
+                        .font(.caption)
+                    }
+                }
             }
 
             Divider()
