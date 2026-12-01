@@ -385,6 +385,20 @@ final class ConsoleSession: ObservableObject {
         case openElsewhere(ConsoleSession)
         /// The window closed while the connect was under way, and the connect was undone.
         case cancelled
+
+        /// For an outcome that asks for the password (or the password and code) again: the line
+        /// the prompt shows when the ones typed for this connect were turned down. Nil for the
+        /// first prompt, when nothing typed was tried, and for every other outcome.
+        func rejectionNote(typedPassword: Bool, typedCode: Bool) -> String? {
+            switch self {
+            case .needsPassword where typedPassword:
+                return "The password was not accepted."
+            case .needsTwoFactorCode where typedCode:
+                return "The password or the authenticator code was not accepted."
+            default:
+                return nil
+            }
+        }
     }
 
     /// The one connect path, used by the window and the menu-bar agent alike: sign in, start

@@ -389,16 +389,21 @@ class MenuBarAgent: NSObject, ObservableObject {
 
     /// The password, and with `asksForCode` the 6-digit code too. With a code to ask for and a
     /// saved password, the password may be left blank (returned empty) to use the saved one.
+    /// `note` goes above the instructions (what was wrong last time); `savePassword` is the
+    /// checkbox's starting state.
     private func promptForPassword(
         deviceName: String,
         asksForCode: Bool = false,
-        hasSavedPassword: Bool = false
+        hasSavedPassword: Bool = false,
+        note: String? = nil,
+        savePassword: Bool = false
     ) -> (password: String, save: Bool, code: String?)? {
         let alert = NSAlert()
         alert.messageText = asksForCode ? "Password and Code Required" : "Password Required"
-        alert.informativeText = asksForCode
+        let instructions = asksForCode
             ? "\(deviceName) has two-factor sign-in on. Enter the 6-digit code from your authenticator app."
             : "Enter password for \(deviceName)"
+        alert.informativeText = note.map { "\($0)\n\n\(instructions)" } ?? instructions
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
@@ -418,6 +423,7 @@ class MenuBarAgent: NSObject, ObservableObject {
 
         let saveCheckbox = NSButton(checkboxWithTitle: "Save password for this device", target: nil, action: nil)
         saveCheckbox.frame = NSRect(x: 0, y: 0, width: 260, height: 18)
+        saveCheckbox.state = savePassword ? .on : .off
         view.addSubview(saveCheckbox)
         alert.accessoryView = view
         alert.window.initialFirstResponder = passwordField
@@ -540,8 +546,9 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
 
     /// The steps are the session's (`ConsoleSession.connect`), shared with the window; what the
-    /// agent adds is modal alerts for the outcomes. A connect without a password that the device
-    /// refuses prompts once; one with a password reports the refusal instead.
+    /// agent adds is modal alerts for the outcomes. A connect the device refuses opens the password
+    /// prompt; after a typed password or code it says those were not accepted, and asks again
+    /// until they are taken or the prompt is cancelled.
     private func connectSession(
         _ session: ConsoleSession,
         to device: KVMDevice,
@@ -573,19 +580,19 @@ class MenuBarAgent: NSObject, ObservableObject {
                 session.answerLink(prompt, askToLink(prompt))
             }
         case .needsPassword:
-            guard password == nil else {
-                showError(title: "Failed to connect", message: String(describing: KVMError.authenticationFailed))
-                return
-            }
-            guard let entry = promptForPassword(deviceName: device.displayName) else { return }
+            let note = outcome.rejectionNote(typedPassword: password != nil, typedCode: twoFactorCode != nil)
+            guard let entry = promptForPassword(deviceName: device.displayName, note: note, savePassword: savePassword) else { return }
             await connectSession(session, to: device, password: entry.password, savePassword: entry.save)
         case .needsTwoFactorCode:
-            guard twoFactorCode == nil else {
-                showError(title: "Failed to connect", message: String(describing: KVMError.twoFactorRequired))
-                return
-            }
+            let note = outcome.rejectionNote(typedPassword: password != nil, typedCode: twoFactorCode != nil)
             let hasSaved = kvmDeviceManager.savedPassword(for: device) != nil
-            guard let entry = promptForPassword(deviceName: device.displayName, asksForCode: true, hasSavedPassword: hasSaved) else { return }
+            guard let entry = promptForPassword(
+                deviceName: device.displayName,
+                asksForCode: true,
+                hasSavedPassword: hasSaved,
+                note: note,
+                savePassword: savePassword
+            ) else { return }
             await connectSession(
                 session,
                 to: device,

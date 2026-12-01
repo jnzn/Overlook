@@ -92,6 +92,39 @@ struct SessionConnectTests {
         #expect(session.connection.connectedDevice == nil)
     }
 
+    @Test func aTypedPasswordTurnedDownSaysSoWhenThePromptReopens() async {
+        let link = RecordingSessionLink()
+        link.signInError = KVMError.authenticationFailed
+        let session = makeSession(link)
+
+        let outcome = await session.connect(to: Fixtures.device(), password: "wrong", savePassword: true)
+
+        guard case .needsPassword = outcome else {
+            Issue.record("Expected a password prompt, got \(outcome)")
+            return
+        }
+        #expect(outcome.rejectionNote(typedPassword: true, typedCode: false) == "The password was not accepted.")
+        // The first prompt, with nothing typed yet, has no note.
+        #expect(outcome.rejectionNote(typedPassword: false, typedCode: false) == nil)
+    }
+
+    @Test func aTypedCodeTurnedDownSaysSoWhenThePromptReopens() async {
+        let link = RecordingSessionLink()
+        link.signInError = KVMError.twoFactorRequired
+        let session = makeSession(link)
+
+        let outcome = await session.connect(to: Fixtures.device(), password: "hunter2", twoFactorCode: "654321")
+
+        guard case .needsTwoFactorCode = outcome else {
+            Issue.record("Expected a code prompt, got \(outcome)")
+            return
+        }
+        #expect(outcome.rejectionNote(typedPassword: true, typedCode: true) == "The password or the authenticator code was not accepted.")
+        // A password typed without a code (Quick Connect to a two-factor KVM) is the first ask for one.
+        #expect(outcome.rejectionNote(typedPassword: true, typedCode: false) == nil)
+        #expect(ConsoleSession.ConnectOutcome.cancelled.rejectionNote(typedPassword: true, typedCode: true) == nil)
+    }
+
     @Test func aChangedCertificateIsReportedWithItsFingerprint() async {
         let link = RecordingSessionLink()
         link.signInError = KVMError.certificateChanged(host: "192.0.2.52", port: 8443, fingerprint: "AB:CD")
