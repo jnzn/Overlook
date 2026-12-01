@@ -723,8 +723,8 @@ struct FirmwareUpdateProgress: View {
 
 // MARK: - Network
 
-/// The KVM's own network: its hostname, Ethernet (DHCP or a static address) and Wi-Fi status.
-/// Which addresses video and audio use is this Mac's, in Settings › Network.
+/// The KVM's own network: its hostname, Ethernet (DHCP or a static address), Wi-Fi and its
+/// hotspot's status. Which addresses video and audio use is this Mac's, in Settings › Network.
 struct NetworkSettingsSection: View {
     @ObservedObject var model: WebUISettingsPanelModel
     @Binding var isExpanded: Bool
@@ -738,25 +738,271 @@ struct NetworkSettingsSection: View {
                 HostnameRow(model: model, actions: actions, title: Self.section.rows[0])
                 EthernetRow(model: model, actions: actions, title: Self.section.rows[1])
                 if let wifi = model.wifi {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(Self.section.rows[2])
-                            Spacer()
-                            Text(wifi.summary)
-                                .foregroundStyle(.secondary)
-                        }
-                        if let detail = wifi.detail {
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
+                    WiFiRows(model: model, actions: actions, wifi: wifi, title: Self.section.rows[2])
+                    HStack {
+                        Text(Self.section.rows[3])
+                        Spacer()
+                        Text(wifi.hotspotSummary)
+                            .foregroundStyle(.secondary)
                     }
-                    .help("Change Wi-Fi in the KVM's web page")
+                    .help("Shown only: change the hotspot in the KVM's web page.")
                 }
             }
             .padding(.top, 6)
         }
+    }
+}
+
+/// The KVM's Wi-Fi as a client ("repeater" in GL.iNet's API): on or off, the network it joined,
+/// the others it can see, and the ones it saved. Joining asks first, as the KVM may move to
+/// another address; so do turning Wi-Fi off and forgetting the joined network while this window
+/// reaches the KVM over Wi-Fi.
+struct WiFiRows: View {
+    @ObservedObject var model: WebUISettingsPanelModel
+    let actions: WebUISettingsActions
+    let wifi: GLKVMWiFiStatus
+    let title: String
+
+    /// The network chosen in Other networks, showing its password field and Join….
+    @State private var chosen: GLKVMWiFiNetwork?
+    @State private var password = ""
+    @State private var confirmsJoin = false
+    @State private var confirmsTurnOff = false
+    @State private var confirmsForget: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Toggle(title, isOn: Binding(get: { wifi.clientEnabled }, set: { setEnabled($0) }))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .disabled(model.isChangingWiFi)
+            }
+            if wifi.clientEnabled {
+                joinedNetwork
+                otherNetworks
+            }
+            savedNetworks
+            status
+        }
+        .alert("Join \(chosen?.ssid ?? "this network")?", isPresented: $confirmsJoin) {
+            Button("Join") { join() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The KVM may move to another address. Overlook reconnects to it there, or offers Search for KVM if it can't tell.")
+        }
+        .alert("Turn off the KVM's Wi-Fi?", isPresented: $confirmsTurnOff) {
+            Button("Turn Off") { Task { await actions.setWiFiEnabled(false) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This window reaches the KVM over Wi-Fi, so it will lose the KVM until it can reach it another way, such as Ethernet.")
+        }
+        .alert("Forget \(confirmsForget ?? "this network")?", isPresented: Binding(
+            get: { confirmsForget != nil },
+            set: { if !$0 { confirmsForget = nil } }
+        )) {
+            Button("Forget") {
+                if let ssid = confirmsForget {
+                    Task { await actions.forgetWiFi(ssid: ssid) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This window reaches the KVM over this network, so it may lose the KVM.")
+        }
+    }
+
+    @ViewBuilder private var joinedNetwork: some View {
+        if wifi.connected, let ssid = wifi.ssid {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 14)
+                    Text(ssid)
+                    Spacer()
+                    WiFiSignalBars(signal: wifi.signal)
+                }
+                if let detail = wifi.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .padding(.leading, 20)
+                }
+            }
+        } else {
+            Text("Not connected to a network.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var otherNetworks: some View {
+        HStack {
+            Text("Other networks")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            if model.isScanningWiFi {
+                ProgressView().controlSize(.small)
+            } else {
+                Button {
+                    Task { await actions.scanWiFi() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help("Look for networks the KVM can see")
+                .disabled(model.isChangingWiFi)
+            }
+        }
+        let others = model.wifiNetworks.filter { !(wifi.connected && $0.ssid == wifi.ssid) }
+        if others.isEmpty {
+            Text(model.hasScannedWiFi ? "No other networks found." : "Click the refresh button to list the networks the KVM can see.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        ForEach(others) { network in
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    choose(network)
+                } label: {
+                    HStack(spacing: 6) {
+                        Color.clear.frame(width: 14, height: 1)
+                        Text(network.ssid)
+                        Spacer()
+                        if network.isSecured {
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        WiFiSignalBars(signal: network.signal)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isChangingWiFi)
+                if chosen?.ssid == network.ssid {
+                    HStack {
+                        if network.isSecured {
+                            SecureField(isSaved(network) ? "Saved password" : "Password", text: $password)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { if canJoin(network) { confirmsJoin = true } }
+                        } else {
+                            Spacer()
+                        }
+                        Button("Join…") { confirmsJoin = true }
+                            .controlSize(.small)
+                            .disabled(!canJoin(network) || model.isChangingWiFi)
+                    }
+                    .padding(.leading, 20)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var savedNetworks: some View {
+        if !model.savedWiFiNetworks.isEmpty {
+            Text("Saved networks")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(model.savedWiFiNetworks, id: \.self) { ssid in
+                HStack {
+                    Color.clear.frame(width: 14, height: 1)
+                    Text(ssid)
+                    Spacer()
+                    Button("Forget") { forget(ssid) }
+                        .controlSize(.small)
+                        .disabled(model.isChangingWiFi)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        if let progress = model.wifiProgress {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(progress)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if let error = model.wifiError {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let ssid = model.wifiLostOnJoin {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("This window lost the KVM after it joined \(ssid), and Overlook can't tell its new address. Search for KVM finds it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let onSearch = model.searchForKVM {
+                    KVMSearchButton(
+                        choices: model.searchChoices ?? { nil },
+                        isSearching: false,
+                        onSearch: onSearch,
+                        controlSize: .small
+                    )
+                }
+            }
+        }
+    }
+
+    private func isSaved(_ network: GLKVMWiFiNetwork) -> Bool {
+        model.savedWiFiNetworks.contains(network.ssid)
+    }
+
+    /// A secured network needs a password unless the KVM has it saved.
+    private func canJoin(_ network: GLKVMWiFiNetwork) -> Bool {
+        !network.isSecured || isSaved(network) || !password.isEmpty
+    }
+
+    private func choose(_ network: GLKVMWiFiNetwork) {
+        password = ""
+        chosen = chosen?.ssid == network.ssid ? nil : network
+    }
+
+    private func join() {
+        guard let network = chosen else { return }
+        let typed = password
+        chosen = nil
+        password = ""
+        Task { await actions.joinWiFi(ssid: network.ssid, password: typed) }
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        if !enabled && actions.wifiCarriesThisWindow() {
+            confirmsTurnOff = true
+        } else {
+            Task { await actions.setWiFiEnabled(enabled) }
+        }
+    }
+
+    private func forget(_ ssid: String) {
+        if wifi.connected, ssid == wifi.ssid, actions.wifiCarriesThisWindow() {
+            confirmsForget = ssid
+        } else {
+            Task { await actions.forgetWiFi(ssid: ssid) }
+        }
+    }
+}
+
+/// A network's signal as the Wi-Fi symbol's bars, with the dBm on hover.
+struct WiFiSignalBars: View {
+    let signal: Int?
+
+    var body: some View {
+        Image(systemName: "wifi", variableValue: signal.map { Double(GLKVMWiFiStatus.signalBars($0)) / 3 } ?? 0)
+            .foregroundStyle(.secondary)
+            .help(signal.map { "Signal \(GLKVMWiFiStatus.signalWord($0)) (\($0) dBm)" } ?? "Signal not reported")
     }
 }
 

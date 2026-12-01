@@ -572,7 +572,8 @@ The web UI's **Language** is kept by your browser, not by the KVM, so it has no 
 
 - **Hostname**: the KVM's name on the network. Type a new one and click **Save**.
 - **Ethernet**: **DHCP** or **Static IP**, with what the KVM uses now underneath. A KVM on Wi-Fi says **Not in use** here. Static IP opens fields for the address, netmask, gateway and two DNS servers (the second optional); **Apply…** asks first, as the KVM may move to another address. If the window was connected through the old address, the saved KVM takes the new one and the window reconnects there. After switching to DHCP the KVM may come back somewhere new: **Search for KVM…** finds it.
-- **Wi-Fi** (models that have it): the network it's connected to, with the address that network gave it, the band and the signal; or that its hotspot is on. Change Wi-Fi in the KVM's web page.
+- **Wi-Fi** (models that have it): a switch turns joining networks on or off. The network the KVM joined has a checkmark, with the address that network gave it, the band and the signal. **Other networks** lists what the KVM can see, with a lock on secured ones and signal bars; click the refresh button to scan. Click a network to show its password field and **Join…**, which asks first, as the KVM may move to another address. If the window reaches the KVM another way (Ethernet, say), the saved KVM takes the new Wi-Fi address too; if it was connected through the old Wi-Fi address, it reconnects at the new one, or offers **Search for KVM…** when it can't tell where the KVM went. **Saved networks** lists the networks the KVM remembers, each with **Forget**. Turning Wi-Fi off, or forgetting the joined network, asks first when the window reaches the KVM over Wi-Fi.
+- **Hotspot**: whether the KVM's own hotspot is on, and its name. Overlook shows it but doesn't change it, as turning a hotspot on opens another way into the KVM.
 
 #### Advanced
 

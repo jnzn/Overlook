@@ -24,6 +24,8 @@ struct WebUISettingsActions {
     let connection: SessionConnection
     /// The window's Fit this Mac sizes and mode; nil where there is no window (most tests).
     var fitThisMac: FitThisMacModel? = nil
+    /// How a Wi-Fi join waits for the KVM to report its new network. Tests shorten it.
+    var wifiJoinTiming = WiFiJoinTiming.standard
 
     /// Resolution presets offered by the streamer resolution picker. `static` so the binding's
     /// getter does not rebuild a `Set` on every evaluation.
@@ -57,6 +59,7 @@ extension WebUISettingsActions {
                 model.hostname = nil
                 model.networkConfig = nil
                 model.wifi = nil
+                model.resetWiFiSetup()
                 model.currentEdid = ""
                 model.selectedEdidOption = EDIDCatalog.customOptionID
                 model.customEdidDraft = ""
@@ -130,12 +133,16 @@ extension WebUISettingsActions {
         case .failure(let error):
             model.networkConfig = nil
             if case GLKVMClient.ClientError.httpError(_, let body?) = error, body.localizedCaseInsensitiveContains("not found") {
-                model.networkConfigUnavailable = "Not in use"
+                model.networkConfigUnavailable = WebUISettingsPanelModel.ethernetNotInUse
             } else {
                 model.networkConfigUnavailable = "Not reported"
             }
         }
         model.wifi = w
+        model.resetWiFiSetup()
+        if w != nil {
+            await loadSavedWiFi(client: client)
+        }
     }
 
     func setTimezone(_ name: String) async {
@@ -187,6 +194,178 @@ extension WebUISettingsActions {
         try? await Task.sleep(for: .seconds(2))
         if let read = try? await client.getNetworkConfig() {
             model.networkConfig = read
+        }
+    }
+
+    // MARK: - Wi-Fi
+
+    /// How long a join waits before it first reads the KVM's Wi-Fi, how often it reads it again,
+    /// and when it stops.
+    struct WiFiJoinTiming {
+        var settle: Duration
+        var poll: Duration
+        var limit: Duration
+
+        static let standard = WiFiJoinTiming(settle: .seconds(3), poll: .seconds(3), limit: .seconds(45))
+    }
+
+    /// Whether this window reaches the KVM over its Wi-Fi: turning Wi-Fi off, or forgetting the
+    /// joined network, asks first then.
+    func wifiCarriesThisWindow() -> Bool {
+        model.wifi?.carriesWindow(
+            host: connection.connectedDevice?.address.host,
+            ethernetInUse: !model.isEthernetUnused
+        ) ?? false
+    }
+
+    func scanWiFi() async {
+        guard let client = connection.glkvmClient, !model.isScanningWiFi else { return }
+        model.isScanningWiFi = true
+        defer { model.isScanningWiFi = false }
+        do {
+            model.wifiNetworks = try await client.scanWiFi()
+            model.hasScannedWiFi = true
+            model.wifiError = nil
+        } catch {
+            model.wifiError = "Couldn't scan for networks: \(Self.describeWiFiError(error))."
+        }
+    }
+
+    func setWiFiEnabled(_ enabled: Bool) async {
+        guard let client = connection.glkvmClient, !model.isChangingWiFi else { return }
+        model.isChangingWiFi = true
+        defer { model.isChangingWiFi = false }
+        model.wifiError = nil
+        webRTCManager.log.notice(.device, "Turning the KVM's Wi-Fi \(enabled ? "on" : "off")")
+        do {
+            try await client.setWiFiEnabled(enabled)
+        } catch let error where !Self.isNoReply(error) {
+            model.wifiError = "Couldn't turn Wi-Fi \(enabled ? "on" : "off"): \(Self.describeWiFiError(error))."
+            return
+        } catch {
+            webRTCManager.log.warning(.device, "No reply to the Wi-Fi change (\(error)); it may have taken effect")
+        }
+        if !enabled {
+            model.wifiNetworks = []
+            model.hasScannedWiFi = false
+        }
+        try? await Task.sleep(for: wifiJoinTiming.settle)
+        await reloadWiFi(client: client)
+    }
+
+    /// Joins `ssid`, then follows the KVM as an Ethernet change does: reads the address the new
+    /// network gave it, moves the saved KVM there (reconnecting when the window was on the old
+    /// one) or adds it, and offers Search for KVM when the window lost the KVM and can't tell.
+    func joinWiFi(ssid: String, password: String) async {
+        guard let client = connection.glkvmClient, !model.isChangingWiFi else { return }
+        let current = connection.connectedDevice?.address
+        let oldAddress = model.wifi?.connected == true ? model.wifi?.ipAddress : nil
+        model.isChangingWiFi = true
+        model.wifiProgress = "Joining \(ssid)…"
+        model.wifiError = nil
+        model.wifiLostOnJoin = nil
+        defer {
+            model.isChangingWiFi = false
+            model.wifiProgress = nil
+        }
+        webRTCManager.log.notice(.device, "Joining the KVM to the Wi-Fi network \(ssid)")
+        do {
+            try await client.joinWiFi(ssid: ssid, password: password)
+        } catch let error where !Self.isNoReply(error) {
+            model.wifiError = "Couldn't join \(ssid): \(Self.describeWiFiError(error))."
+            return
+        } catch {
+            // No reply: the KVM may have left the network this window reaches it on.
+            webRTCManager.log.warning(.device, "No reply to the Wi-Fi join (\(error)); it may have taken effect")
+        }
+        let newAddress = await waitForJoin(ssid: ssid, client: client)
+        switch WiFiJoinFollowUp.decide(windowHost: current?.host, oldAddress: oldAddress, newAddress: newAddress) {
+        case .none:
+            if newAddress == nil {
+                model.wifiError = "The KVM didn't report joining \(ssid). Check the password, then try again."
+            }
+        case .addAddress(let host):
+            if let current {
+                model.moveToAddress?(DeviceAddress(host: host, port: current.port), false)
+            }
+        case .moveAndReconnect(let host):
+            if let current {
+                model.moveToAddress?(DeviceAddress(host: host, port: current.port), true)
+            }
+        case .offerSearch:
+            webRTCManager.log.notice(.device, "Lost the KVM after it joined \(ssid); its new address is unknown")
+            model.wifiLostOnJoin = ssid
+        }
+        await loadSavedWiFi(client: client)
+    }
+
+    func forgetWiFi(ssid: String) async {
+        guard let client = connection.glkvmClient, !model.isChangingWiFi else { return }
+        model.isChangingWiFi = true
+        defer { model.isChangingWiFi = false }
+        model.wifiError = nil
+        webRTCManager.log.notice(.device, "Forgetting the KVM's Wi-Fi network \(ssid)")
+        do {
+            try await client.forgetWiFi(ssid: ssid)
+        } catch {
+            model.wifiError = "Couldn't forget \(ssid): \(Self.describeWiFiError(error))."
+            return
+        }
+        await reloadWiFi(client: client)
+    }
+
+    /// Reads the KVM's Wi-Fi until it reports `ssid` joined with an address, or the time is up.
+    private func waitForJoin(ssid: String, client: GLKVMClient) async -> String? {
+        let deadline = ContinuousClock.now + wifiJoinTiming.limit
+        try? await Task.sleep(for: wifiJoinTiming.settle)
+        while true {
+            if let status = await client.getWiFiStatus() {
+                model.wifi = status
+                if status.connected, status.ssid == ssid, let address = status.ipAddress {
+                    return address
+                }
+            }
+            guard ContinuousClock.now < deadline else { return nil }
+            try? await Task.sleep(for: wifiJoinTiming.poll)
+        }
+    }
+
+    /// The status and saved networks after a change. A status the KVM doesn't answer (the window
+    /// lost it) keeps the last one rather than hiding the Wi-Fi rows.
+    private func reloadWiFi(client: GLKVMClient) async {
+        if let status = await client.getWiFiStatus() {
+            model.wifi = status
+        }
+        await loadSavedWiFi(client: client)
+    }
+
+    private func loadSavedWiFi(client: GLKVMClient) async {
+        do {
+            model.savedWiFiNetworks = try await client.savedWiFiNetworks()
+        } catch {
+            model.savedWiFiNetworks = []
+            model.wifiError = "Couldn't read the saved networks: \(Self.describeWiFiError(error))."
+        }
+    }
+
+    /// A refusal or a reply that says it failed, as against no reply at all (the KVM may have
+    /// moved before it answered).
+    nonisolated static func isNoReply(_ error: Error) -> Bool {
+        !(error is GLKVMClient.ClientError) && !(error is GLKVMClient.WiFiReplyError)
+    }
+
+    nonisolated static func describeWiFiError(_ error: Error) -> String {
+        switch error {
+        case GLKVMClient.WiFiReplyError.unreadable, GLKVMClient.ClientError.decodingFailed:
+            return "the KVM's reply couldn't be read"
+        case GLKVMClient.WiFiReplyError.failed:
+            return "the KVM reported that it failed"
+        case GLKVMClient.ClientError.httpError(let status, let body):
+            return "the KVM refused (HTTP \(status)\(body.map { ": \($0)" } ?? ""))"
+        case let urlError as URLError:
+            return urlError.localizedDescription
+        default:
+            return String(describing: error)
         }
     }
 

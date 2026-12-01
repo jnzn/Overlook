@@ -202,7 +202,7 @@ struct GLKVMNetworkConfig: Equatable {
 }
 
 /// The KVM's Wi-Fi, on models that have it: `api/repeater/get_status` (joined to a network as a
-/// client) and `api/ap/status` (its own hotspot).
+/// client, "repeater" in GL.iNet's API) and `api/ap/status` (its own hotspot).
 struct GLKVMWiFiStatus: Equatable {
     var clientEnabled: Bool
     var connected: Bool
@@ -217,29 +217,240 @@ struct GLKVMWiFiStatus: Equatable {
     var hotspotSSID: String?
 
     /// The address, band and signal while connected: "192.168.0.131 · 5 GHz · signal excellent
-    /// (-41 dBm)". Signal words follow the web UI's bars (above -50, -75 and -99 dBm).
+    /// (-41 dBm)".
     var detail: String? {
-        guard connected, !hotspotEnabled else { return nil }
+        guard connected else { return nil }
         var parts: [String] = []
         if let ipAddress { parts.append(ipAddress) }
         if let frequency { parts.append(frequency >= 5000 ? (frequency >= 5925 ? "6 GHz" : "5 GHz") : "2.4 GHz") }
         if let signal {
-            let word = signal > -50 ? "excellent" : signal > -75 ? "good" : signal > -99 ? "fair" : "weak"
-            parts.append("signal \(word) (\(signal) dBm)")
+            parts.append("signal \(Self.signalWord(signal)) (\(signal) dBm)")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// One line for the panel.
-    var summary: String {
-        if hotspotEnabled {
-            return hotspotSSID.map { "Hotspot on: \($0)" } ?? "Hotspot on"
+    /// The hotspot's row: shown, not changed, as turning one on opens another way into the KVM.
+    var hotspotSummary: String {
+        guard hotspotEnabled else { return "Off" }
+        return hotspotSSID.flatMap { $0.isEmpty ? nil : "On · \($0)" } ?? "On"
+    }
+
+    /// Bars out of three for a signal in dBm, as the web UI draws them: above -50, -75 and -99.
+    static func signalBars(_ dBm: Int) -> Int {
+        dBm > -50 ? 3 : dBm > -75 ? 2 : dBm > -99 ? 1 : 0
+    }
+
+    static func signalWord(_ dBm: Int) -> String {
+        ["weak", "fair", "good", "excellent"][signalBars(dBm)]
+    }
+
+    /// Whether this window reaches the KVM over its Wi-Fi, so turning Wi-Fi off (or forgetting
+    /// the joined network) cuts it off: it is connected through the address the network gave the
+    /// KVM, or the KVM has no Ethernet in use and Wi-Fi is its only way in.
+    func carriesWindow(host: String?, ethernetInUse: Bool) -> Bool {
+        guard connected, let host, !host.isEmpty else { return false }
+        if !ethernetInUse { return true }
+        return ipAddress.map { $0.caseInsensitiveCompare(host) == .orderedSame } ?? false
+    }
+}
+
+// MARK: - Wi-Fi setup
+
+/// A network the KVM's Wi-Fi scan found (`api/repeater/scan`): one row per name, at its
+/// strongest, as a network seen on two bands or from two access points is listed once.
+struct GLKVMWiFiNetwork: Equatable, Identifiable {
+    var ssid: String
+    /// dBm, such as -58; nil when the scan didn't say.
+    var signal: Int?
+    /// Needs a password. A scan that doesn't say counts as secured, so a password field is offered.
+    var isSecured: Bool
+
+    var id: String { ssid }
+
+    /// One scanned entry, or nil for one without a name (a hidden network).
+    init?(_ item: JSONValue) {
+        guard let name = (item["ssid"]?.stringValue ?? item.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        ssid = name
+        signal = Self.number(item["signal"]) ?? Self.number(item["rssi"])
+        isSecured = Self.securedFlag(in: item)
+    }
+
+    init(ssid: String, signal: Int?, isSecured: Bool) {
+        self.ssid = ssid
+        self.signal = signal
+        self.isSecured = isSecured
+    }
+
+    /// The scan's result: a list, bare or under `res` (as GL.iNet's routers answer) or `ap_list`.
+    /// Strongest first. Nil when the reply holds no list at all.
+    static func scanList(_ result: JSONValue) -> [GLKVMWiFiNetwork]? {
+        guard let items = listItems(in: result, keys: ["res", "ap_list", "list", "aps"]) else { return nil }
+        var strongest: [String: GLKVMWiFiNetwork] = [:]
+        for network in items.compactMap({ GLKVMWiFiNetwork($0) }) {
+            guard let known = strongest[network.ssid] else {
+                strongest[network.ssid] = network
+                continue
+            }
+            if (network.signal ?? Int.min) > (known.signal ?? Int.min) {
+                strongest[network.ssid] = GLKVMWiFiNetwork(ssid: network.ssid, signal: network.signal, isSecured: known.isSecured || network.isSecured)
+            }
         }
-        guard clientEnabled else { return "Off" }
-        if connected {
-            return ssid.map { "Connected to \($0)" } ?? "Connected"
+        return strongest.values.sorted {
+            ($0.signal ?? Int.min, $1.ssid) > ($1.signal ?? Int.min, $0.ssid)
         }
-        return "Not connected"
+    }
+
+    /// The saved networks' names, from `api/repeater/get_saved_ap_list`'s `{ap_list: [...]}`:
+    /// each a name or an object with an `ssid`. A null list is none saved. Nil when the reply
+    /// holds no list.
+    static func savedNames(_ result: JSONValue) -> [String]? {
+        guard let items = listItems(in: result, keys: ["ap_list", "res", "list"]) else { return nil }
+        var names: [String] = []
+        for item in items {
+            guard let name = (item["ssid"]?.stringValue ?? item.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty, !names.contains(name) else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    private static func listItems(in result: JSONValue, keys: [String]) -> [JSONValue]? {
+        if case .array(let items) = result { return items }
+        for key in keys {
+            switch result[key] {
+            case .array(let items)?: return items
+            case .null?: return []
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private static func number(_ value: JSONValue?) -> Int? {
+        guard let value else { return nil }
+        return value.intValue ?? value.stringValue.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
+    /// `encryption` as a word ("none", "psk2"), a switch, or an object with `enabled`, as
+    /// GL.iNet's routers answer; a scan that says nothing counts as secured.
+    private static func securedFlag(in item: JSONValue) -> Bool {
+        let openWords: Set<String> = ["", "none", "open", "off"]
+        for key in ["encryption", "encrypt", "security"] {
+            switch item[key] {
+            case .bool(let on)?:
+                return on
+            case .string(let word)?:
+                return !openWords.contains(word.trimmingCharacters(in: .whitespaces).lowercased())
+            case .object?:
+                if let enabled = item[key]?["enabled"]?.boolValue { return enabled }
+                if let word = item[key]?["description"]?.stringValue {
+                    return !openWords.contains(word.trimmingCharacters(in: .whitespaces).lowercased())
+                }
+            default:
+                continue
+            }
+        }
+        return true
+    }
+}
+
+/// What the KVM panel does once the KVM has been asked to join a network, so the window follows
+/// the KVM as it does after a new Ethernet address.
+enum WiFiJoinFollowUp: Equatable {
+    /// Nothing moves: the window doesn't use the KVM's Wi-Fi address, or the KVM kept it.
+    case none
+    /// The KVM has a new Wi-Fi address the window isn't using: the saved KVM gains it.
+    case addAddress(String)
+    /// The window was connected through the old Wi-Fi address: the saved KVM moves to the new
+    /// one and the window reconnects there.
+    case moveAndReconnect(String)
+    /// The window was connected through the old Wi-Fi address and the new one couldn't be read:
+    /// Search for KVM is offered.
+    case offerSearch
+
+    /// `windowHost` is the address the window is connected through; `oldAddress` the KVM's Wi-Fi
+    /// address before the join (nil when it wasn't joined); `newAddress` the one it reported on
+    /// the new network, nil when it didn't.
+    static func decide(windowHost: String?, oldAddress: String?, newAddress: String?) -> WiFiJoinFollowUp {
+        func same(_ a: String?, _ b: String?) -> Bool {
+            guard let a, let b else { return false }
+            return a.caseInsensitiveCompare(b) == .orderedSame
+        }
+        let windowWasOnWiFi = same(windowHost, oldAddress)
+        guard let newAddress else { return windowWasOnWiFi ? .offerSearch : .none }
+        if same(newAddress, windowHost) || same(newAddress, oldAddress) && !windowWasOnWiFi { return .none }
+        return windowWasOnWiFi ? .moveAndReconnect(newAddress) : .addAddress(newAddress)
+    }
+}
+
+/// Wi-Fi setup, from kvmd's `api/repeater.py` (github.com/gl-inet/glkvm at 3e8dd23), which hands
+/// each call to the KVM's `repeater` ubus service. Every reply is kvmd's `{ok, result}`.
+///
+/// | Call | Method, path | Sends | Reply `result` |
+/// |---|---|---|---|
+/// | Status | GET `api/repeater/get_status` | — | `enable`, `connected`, `ssid`, `ip`, `signal`, `freq`, … (read from an RM10) |
+/// | Scan | GET `api/repeater/scan` | — | ubus's reply as is; its shape isn't in the source (read leniently: `GLKVMWiFiNetwork.scanList`) |
+/// | Saved | GET `api/repeater/get_saved_ap_list` | — | `{ap_list: [...]}`; the entries' shape isn't in the source |
+/// | Join | POST `api/repeater/connect` | JSON `{ssid, key}` | `{result: "success" \| "failed"}` |
+/// | Forget | POST `api/repeater/remove_saved_ap` | JSON `{ssid}` | `{result: "success" \| "failed"}` |
+/// | On/off | POST `api/repeater/enable?enable=true\|false` | — | `{result: "success" \| "failed"}` |
+/// | Hotspot | GET `api/ap/status` | — | `enable`, `ssid` (status only) |
+///
+/// The source answers 200 with `result: "failed"` when ubus reports an error; that throws
+/// `WiFiReplyError.failed` here. A scan or saved list without a list throws `.unreadable`.
+extension GLKVMClient {
+    enum WiFiReplyError: Error, Equatable {
+        case unreadable
+        case failed
+    }
+
+    /// The networks the KVM can see. On the long timeouts: a scan of both bands takes seconds.
+    func scanWiFi() async throws -> [GLKVMWiFiNetwork] {
+        let result = try await request(
+            method: "GET",
+            path: "api/repeater/scan",
+            responseType: GLKVMResponse<JSONValue>.self,
+            on: printURLSession.session
+        ).result
+        guard let networks = GLKVMWiFiNetwork.scanList(result) else { throw WiFiReplyError.unreadable }
+        return networks
+    }
+
+    func savedWiFiNetworks() async throws -> [String] {
+        guard let names = GLKVMWiFiNetwork.savedNames(try await loggedGET("api/repeater/get_saved_ap_list")) else {
+            throw WiFiReplyError.unreadable
+        }
+        return names
+    }
+
+    /// Turns joining networks on (the KVM rejoins a saved one) or off.
+    func setWiFiEnabled(_ enabled: Bool) async throws {
+        try await wifiCommand("api/repeater/enable", query: [URLQueryItem(name: "enable", value: enabled ? "true" : "false")])
+    }
+
+    /// Joins `ssid`, saving it. The KVM may move to another address, and may stop answering here
+    /// before it replies.
+    func joinWiFi(ssid: String, password: String) async throws {
+        try await wifiCommand("api/repeater/connect", json: ["ssid": ssid, "key": password])
+    }
+
+    func forgetWiFi(ssid: String) async throws {
+        try await wifiCommand("api/repeater/remove_saved_ap", json: ["ssid": ssid])
+    }
+
+    private func wifiCommand(_ path: String, query: [URLQueryItem] = [], json: [String: String]? = nil) async throws {
+        let result = try await request(
+            method: "POST",
+            path: path,
+            query: query,
+            body: try json.map { try JSONEncoder().encode($0) },
+            contentType: json == nil ? nil : "application/json",
+            responseType: GLKVMResponse<JSONValue>.self
+        ).result
+        if result["result"]?.stringValue == "failed" {
+            throw WiFiReplyError.failed
+        }
     }
 }
 

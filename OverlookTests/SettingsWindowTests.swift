@@ -30,7 +30,7 @@ struct SettingsWindowTests {
             #expect(!rows.contains(moved), "\(moved) is still in the panel")
         }
         #expect(WebUISettingsPanel.PanelSection.system.rows == ["Color mode", "Firmware", "Timezone"])
-        #expect(WebUISettingsPanel.PanelSection.network.rows == ["Hostname", "Ethernet", "Wi-Fi"])
+        #expect(WebUISettingsPanel.PanelSection.network.rows == ["Hostname", "Ethernet", "Wi-Fi", "Hotspot"])
     }
 
     // MARK: - The window's tabs

@@ -50,6 +50,20 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var networkConfigUnavailable: String?
     /// Nil on a model without Wi-Fi.
     @Published var wifi: GLKVMWiFiStatus?
+    /// The networks the last scan found; empty until the operator scans.
+    @Published var wifiNetworks: [GLKVMWiFiNetwork] = []
+    @Published var hasScannedWiFi = false
+    @Published var savedWiFiNetworks: [String] = []
+    @Published var isScanningWiFi = false
+    /// A join, forget or on/off is under way.
+    @Published var isChangingWiFi = false
+    /// What a join is doing, while it runs.
+    @Published var wifiProgress: String?
+    /// The last Wi-Fi scan, change or reply that failed, in words.
+    @Published var wifiError: String?
+    /// The network a join went to when the window lost the KVM and couldn't read its new
+    /// address: Search for KVM is offered.
+    @Published var wifiLostOnJoin: String?
     @Published var isApplyingNetwork = false
     @Published var isResettingKVM = false
     /// The window moves its saved device to `address` after a static-address change: held to
@@ -58,6 +72,24 @@ final class WebUISettingsPanelModel: ObservableObject {
     var moveToAddress: ((DeviceAddress, _ connect: Bool) -> Void)?
     /// The window after a factory reset: disconnect, and forget the device's sign-in and pin.
     var kvmWasReset: (() -> Void)?
+
+    /// `networkConfigUnavailable` for a KVM that refused its Ethernet settings because it isn't
+    /// using Ethernet.
+    nonisolated static let ethernetNotInUse = "Not in use"
+
+    /// The KVM said it isn't using Ethernet, so Wi-Fi is its only way in.
+    var isEthernetUnused: Bool {
+        networkConfig == nil && networkConfigUnavailable == Self.ethernetNotInUse
+    }
+
+    /// Clears what the Wi-Fi rows found and said, for a fresh load.
+    func resetWiFiSetup() {
+        wifiNetworks = []
+        hasScannedWiFi = false
+        savedWiFiNetworks = []
+        wifiError = nil
+        wifiLostOnJoin = nil
+    }
 
     /// Where a firmware update started from this panel has got to.
     @Published var firmwareUpdate: FirmwareUpdatePhase = .idle

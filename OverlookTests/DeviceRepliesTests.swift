@@ -459,8 +459,9 @@ struct DeviceReplyClientTests {
             }
         }
         let wifi = try #require(await stub.makeClient().getWiFiStatus())
-        #expect(wifi.summary == "Connected to HomeNet")
-        #expect(GLKVMWiFiStatus(clientEnabled: false, connected: false, ssid: nil, hotspotEnabled: true, hotspotSSID: "GL-RM10").summary == "Hotspot on: GL-RM10")
+        #expect(wifi.clientEnabled && wifi.connected && wifi.ssid == "HomeNet")
+        #expect(wifi.hotspotSummary == "Off")
+        #expect(GLKVMWiFiStatus(clientEnabled: false, connected: false, ssid: nil, hotspotEnabled: true, hotspotSSID: "GL-RM10").hotspotSummary == "On · GL-RM10")
         // A model without Wi-Fi answers neither.
         let none = device(#"{"ok": false, "result": {"error": "NotFound"}}"#, status: 404)
         #expect(await (try none.makeClient()).getWiFiStatus() == nil)
@@ -477,8 +478,127 @@ struct DeviceReplyClientTests {
             }
         }
         let wifi = try #require(await (try stub.makeClient()).getWiFiStatus())
-        #expect(wifi.summary == "Connected to ZOOKEEPER")
+        #expect(wifi.ssid == "ZOOKEEPER")
         #expect(wifi.detail == "192.168.0.131 · 5 GHz · signal excellent (-41 dBm)")
+    }
+
+    // The scan and saved-list replies are ubus's, passed through by kvmd's `api/repeater.py`;
+    // their shapes aren't in the source, so these cover the shapes read leniently.
+
+    @Test func aWiFiScanReadsAsAListOfNetworksStrongestFirst() throws {
+        let reply = JSONValue.object(["res": .array([
+            .object(["ssid": .string("Neighbor"), "signal": .int(-80), "encryption": .string("psk2")]),
+            .object(["ssid": .string("Cafe"), "signal": .string("-60"), "encryption": .string("none")]),
+            .object(["ssid": .string("Office"), "signal": .int(-70), "encryption": .object(["enabled": .bool(true)])]),
+            // The same network on its other band: listed once, at its strongest.
+            .object(["ssid": .string("Neighbor"), "signal": .int(-55), "encryption": .string("psk2")]),
+            // A hidden network has no name to list.
+            .object(["ssid": .string(""), "signal": .int(-40)]),
+            // One that doesn't say whether it is secured is offered a password field.
+            .object(["ssid": .string("Unknown"), "rssi": .int(-90)]),
+        ])])
+        let networks = try #require(GLKVMWiFiNetwork.scanList(reply))
+        #expect(networks == [
+            GLKVMWiFiNetwork(ssid: "Neighbor", signal: -55, isSecured: true),
+            GLKVMWiFiNetwork(ssid: "Cafe", signal: -60, isSecured: false),
+            GLKVMWiFiNetwork(ssid: "Office", signal: -70, isSecured: true),
+            GLKVMWiFiNetwork(ssid: "Unknown", signal: -90, isSecured: true),
+        ])
+        // A bare list reads the same; an open network can also say so with a switch.
+        let bare = JSONValue.array([.object(["ssid": .string("Open"), "encryption": .object(["enabled": .bool(false)])])])
+        #expect(GLKVMWiFiNetwork.scanList(bare) == [GLKVMWiFiNetwork(ssid: "Open", signal: nil, isSecured: false)])
+        // A reply with no list can't be read.
+        #expect(GLKVMWiFiNetwork.scanList(.object(["err_code": .int(-1)])) == nil)
+    }
+
+    @Test func theSavedNetworksRead() {
+        let reply = JSONValue.object(["ap_list": .array([
+            .object(["ssid": .string("ZOOKEEPER"), "key": .string("secret")]),
+            .string("Office"),
+            .object(["ssid": .string("ZOOKEEPER")]),
+        ])])
+        #expect(GLKVMWiFiNetwork.savedNames(reply) == ["ZOOKEEPER", "Office"])
+        #expect(GLKVMWiFiNetwork.savedNames(.object(["ap_list": .null])) == [])
+        #expect(GLKVMWiFiNetwork.savedNames(.object([:])) == nil)
+    }
+
+    @Test func signalBarsFollowTheWebUIsSteps() {
+        #expect(GLKVMWiFiStatus.signalBars(-41) == 3)
+        #expect(GLKVMWiFiStatus.signalBars(-50) == 2)
+        #expect(GLKVMWiFiStatus.signalBars(-74) == 2)
+        #expect(GLKVMWiFiStatus.signalBars(-75) == 1)
+        #expect(GLKVMWiFiStatus.signalBars(-98) == 1)
+        #expect(GLKVMWiFiStatus.signalBars(-99) == 0)
+        #expect(GLKVMWiFiStatus.signalWord(-60) == "good")
+        #expect(GLKVMWiFiStatus.signalWord(-100) == "weak")
+    }
+
+    @Test func wifiCallsAreSentAsKvmdReadsThem() async throws {
+        let stub = StubDevice { request in
+            switch request.path {
+            case "/api/repeater/scan":
+                return .ok(.object(["res": .array([.object(["ssid": .string("Cafe"), "signal": .int(-60)])])]))
+            case "/api/repeater/get_saved_ap_list":
+                return .ok(.object(["ap_list": .array([.object(["ssid": .string("Cafe")])])]))
+            default:
+                return .ok(.object(["result": .string("success")]))
+            }
+        }
+        let client = try stub.makeClient()
+        #expect(try await client.scanWiFi().map(\.ssid) == ["Cafe"])
+        #expect(try await client.savedWiFiNetworks() == ["Cafe"])
+        try await client.joinWiFi(ssid: "Cafe", password: "pass word")
+        try await client.forgetWiFi(ssid: "Cafe")
+        try await client.setWiFiEnabled(false)
+
+        #expect(stub.requests(to: "/api/repeater/scan").first?.method == "GET")
+        #expect(stub.requests(to: "/api/repeater/get_saved_ap_list").first?.method == "GET")
+        let join = try #require(stub.requests(to: "/api/repeater/connect").first)
+        #expect(join.method == "POST")
+        #expect(join.bodyJSON == .object(["ssid": .string("Cafe"), "key": .string("pass word")]))
+        let forget = try #require(stub.requests(to: "/api/repeater/remove_saved_ap").first)
+        #expect(forget.method == "POST")
+        #expect(forget.bodyJSON == .object(["ssid": .string("Cafe")]))
+        let enable = try #require(stub.requests(to: "/api/repeater/enable").first)
+        #expect(enable.method == "POST")
+        #expect(enable.query == ["enable": "false"])
+    }
+
+    @Test func aWiFiCallTheKVMSaysFailedThrows() async throws {
+        // kvmd answers 200 with `result: "failed"` when ubus reports an error.
+        let failed = device(#"{"ok": true, "result": {"result": "failed"}}"#)
+        await #expect(throws: GLKVMClient.WiFiReplyError.failed) {
+            try await failed.makeClient().joinWiFi(ssid: "Cafe", password: "wrong")
+        }
+        let unreadable = device(#"{"ok": true, "result": {"something": "else"}}"#)
+        await #expect(throws: GLKVMClient.WiFiReplyError.unreadable) {
+            _ = try await unreadable.makeClient().scanWiFi()
+        }
+    }
+
+    @Test func aJoinFollowsTheKVMToItsNewAddress() {
+        typealias F = WiFiJoinFollowUp
+        // On Ethernet: the window stays, and the saved KVM gains the new Wi-Fi address.
+        #expect(F.decide(windowHost: "192.168.0.131", oldAddress: "192.168.0.50", newAddress: "10.0.0.7") == .addAddress("10.0.0.7"))
+        #expect(F.decide(windowHost: "192.168.0.131", oldAddress: nil, newAddress: "10.0.0.7") == .addAddress("10.0.0.7"))
+        #expect(F.decide(windowHost: "192.168.0.131", oldAddress: "192.168.0.50", newAddress: "192.168.0.50") == .none)
+        #expect(F.decide(windowHost: "192.168.0.131", oldAddress: "192.168.0.50", newAddress: nil) == .none)
+        // On the old Wi-Fi address: move there and reconnect, or search when it can't tell.
+        #expect(F.decide(windowHost: "192.168.0.50", oldAddress: "192.168.0.50", newAddress: "10.0.0.7") == .moveAndReconnect("10.0.0.7"))
+        #expect(F.decide(windowHost: "192.168.0.50", oldAddress: "192.168.0.50", newAddress: nil) == .offerSearch)
+        #expect(F.decide(windowHost: "192.168.0.50", oldAddress: "192.168.0.50", newAddress: "192.168.0.50") == .none)
+    }
+
+    @Test func turningWiFiOffAsksFirstOnlyWhenTheWindowRidesOnIt() {
+        let wifi = GLKVMWiFiStatus(clientEnabled: true, connected: true, ssid: "ZOOKEEPER", ipAddress: "192.168.0.50", hotspotEnabled: false, hotspotSSID: nil)
+        #expect(wifi.carriesWindow(host: "192.168.0.50", ethernetInUse: true))
+        #expect(!wifi.carriesWindow(host: "192.168.0.131", ethernetInUse: true))
+        // With no Ethernet in use, Wi-Fi carries every way in, Tailscale's too.
+        #expect(wifi.carriesWindow(host: "mdesktopkvm", ethernetInUse: false))
+        #expect(!wifi.carriesWindow(host: nil, ethernetInUse: false))
+        var notJoined = wifi
+        notJoined.connected = false
+        #expect(!notJoined.carriesWindow(host: "192.168.0.50", ethernetInUse: false))
     }
 
     @Test func aKVMOnWiFiRefusesItsEthernetSettings() async throws {
@@ -722,5 +842,118 @@ struct DeviceReplyClientTests {
         let written = try await stub.makeClient().msdWrite(image: "debian.iso", data: Data(count: 4_096))
         #expect(written.image.written == 4_096)
         #expect(stub.requests(to: "/api/msd/write").first?.query == ["image": "debian.iso"])
+    }
+}
+
+// MARK: - Wi-Fi setup
+
+/// A KVM's Wi-Fi for the join flow: joined to `Old` until a join, then to the network joined,
+/// at `addressAfterJoin`; or gone after the join when that is nil.
+final class FakeWiFiKVM: @unchecked Sendable {
+    private let lock = NSLock()
+    private var joined: String?
+    let addressAfterJoin: String?
+    let joinReply: String
+
+    init(addressAfterJoin: String?, joinReply: String = "success") {
+        self.addressAfterJoin = addressAfterJoin
+        self.joinReply = joinReply
+    }
+
+    func handle(_ request: StubDevice.Request) -> StubDevice.Response {
+        let joined = lock.withLock { self.joined }
+        switch request.path {
+        case "/api/repeater/connect":
+            if joinReply == "success" {
+                lock.withLock { self.joined = request.bodyJSON?["ssid"]?.stringValue }
+            }
+            return .ok(.object(["result": .string(joinReply)]))
+        case "/api/repeater/get_status":
+            if let joined {
+                guard let address = addressAfterJoin else {
+                    return StubDevice.Response(status: 503, body: Data())
+                }
+                return .ok(.object(["enable": .bool(true), "connected": .bool(true), "ssid": .string(joined), "ip": .string(address)]))
+            }
+            return .ok(.object(["enable": .bool(true), "connected": .bool(true), "ssid": .string("Old"), "ip": .string("192.168.0.50")]))
+        case "/api/repeater/get_saved_ap_list":
+            return .ok(.object(["ap_list": .array([.object(["ssid": .string("Old")])])]))
+        case "/api/repeater/scan":
+            return .ok(.object([:]))
+        default:
+            return StubDevice.Response(status: 404, body: Data())
+        }
+    }
+}
+
+@MainActor
+@Suite("Wi-Fi setup")
+struct WiFiSetupTests {
+    /// A panel connected through `windowHost`, with the KVM's Wi-Fi read, and quick join timing.
+    private func makeFixture(_ kvm: FakeWiFiKVM, windowHost: String) async throws -> (SettingsPanelFixture, WebUISettingsActions) {
+        let fixture = try SettingsPanelFixture(device: StubDevice { kvm.handle($0) }, config: [:])
+        fixture.connection.connectedDevice = Fixtures.device(host: windowHost)
+        var actions = fixture.actions
+        actions.wifiJoinTiming = .init(settle: .zero, poll: .milliseconds(20), limit: .seconds(1))
+        fixture.model.wifi = await fixture.connection.glkvmClient?.getWiFiStatus()
+        return (fixture, actions)
+    }
+
+    @Test func aJoinOverEthernetAddsTheNewWiFiAddress() async throws {
+        let (fixture, actions) = try await makeFixture(FakeWiFiKVM(addressAfterJoin: "10.0.0.7"), windowHost: "192.168.0.131")
+        var moved: [(DeviceAddress, Bool)] = []
+        fixture.model.moveToAddress = { moved.append(($0, $1)) }
+        #expect(!actions.wifiCarriesThisWindow())
+
+        await actions.joinWiFi(ssid: "New", password: "secret")
+
+        #expect(moved.count == 1)
+        #expect(moved.first?.0 == DeviceAddress(host: "10.0.0.7", port: 443))
+        #expect(moved.first?.1 == false)
+        #expect(fixture.model.wifi?.ssid == "New")
+        #expect(fixture.model.wifiError == nil)
+        #expect(fixture.model.wifiLostOnJoin == nil)
+        #expect(!fixture.model.isChangingWiFi)
+    }
+
+    @Test func aJoinThatTakesTheWindowsWiFiAddressAwayOffersSearch() async throws {
+        let (fixture, actions) = try await makeFixture(FakeWiFiKVM(addressAfterJoin: nil), windowHost: "192.168.0.50")
+        var moved = 0
+        fixture.model.moveToAddress = { _, _ in moved += 1 }
+        #expect(actions.wifiCarriesThisWindow())
+
+        await actions.joinWiFi(ssid: "New", password: "secret")
+
+        #expect(moved == 0)
+        #expect(fixture.model.wifiLostOnJoin == "New")
+        #expect(fixture.model.wifiProgress == nil)
+    }
+
+    @Test func aRefusedJoinSaysSoAndDoesNotWait() async throws {
+        let (fixture, actions) = try await makeFixture(FakeWiFiKVM(addressAfterJoin: "10.0.0.7", joinReply: "failed"), windowHost: "192.168.0.50")
+        let statusReads = fixture.device.requests(to: "/api/repeater/get_status").count
+
+        await actions.joinWiFi(ssid: "New", password: "wrong")
+
+        #expect(fixture.model.wifiError == "Couldn't join New: the KVM reported that it failed.")
+        #expect(fixture.device.requests(to: "/api/repeater/get_status").count == statusReads)
+        #expect(fixture.model.wifiLostOnJoin == nil)
+    }
+
+    @Test func aScanReplyThatCantBeReadIsAnErrorLine() async throws {
+        let (fixture, actions) = try await makeFixture(FakeWiFiKVM(addressAfterJoin: nil), windowHost: "192.168.0.131")
+
+        await actions.scanWiFi()
+
+        #expect(fixture.model.wifiError == "Couldn't scan for networks: the KVM's reply couldn't be read.")
+        #expect(fixture.model.wifiNetworks.isEmpty)
+        #expect(!fixture.model.isScanningWiFi)
+    }
+
+    @Test func withNoEthernetInUseTurningWiFiOffAsksFirst() async throws {
+        let (fixture, actions) = try await makeFixture(FakeWiFiKVM(addressAfterJoin: nil), windowHost: "mdesktopkvm")
+        #expect(!actions.wifiCarriesThisWindow())
+        fixture.model.networkConfigUnavailable = WebUISettingsPanelModel.ethernetNotInUse
+        #expect(actions.wifiCarriesThisWindow())
     }
 }

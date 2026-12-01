@@ -66,7 +66,7 @@ struct WebUISettingsPanel: View {
             case .system:
                 return ["Color mode", "Firmware", "Timezone"]
             case .network:
-                return ["Hostname", "Ethernet", "Wi-Fi"]
+                return ["Hostname", "Ethernet", "Wi-Fi", "Hotspot"]
             case .advanced:
                 return ["Reset KVM"]
             }
