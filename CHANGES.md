@@ -90,6 +90,11 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Audio unit setup**: a playout or recording unit that failed setup stayed stored, so the next call reported success and audio never played or captured. A failed unit is now discarded and the next call sets it up again.
 - **Recorded audio**: while recording, each audio buffer was copied and handed off from the real-time audio thread, where an allocation can cause a dropout. Buffers now go through a ring allocated up front.
 
+## Power
+
+- **Wake-on-LAN**: the KVM's wake list could be used only from its web UI. The new **Power** menu lists it under **Wake Target** and has the KVM wake the machine chosen, with "Wake sent to <name>" in the window. **Edit Wake List…** adds (by hand or from the KVM's scan of its network) and removes machines on the KVM's own list, and marks one as the KVM's default, which **Power › Wake <name>** wakes in one click. Shortcuts has **Wake Target** too.
+- **ATX power**: the client had the ATX calls, but nothing used them, so the target's power buttons could be pressed only from the KVM's web UI. With an ATX board, the Power menu has **Power On**, **Shut Down**, **Force Off…** and **Reset…**, each enabled only in the power state it fits and not while the KVM is busy, the last two after a question. Wake and the power items are greyed out in view only. The Connections panel shows "Target power: ● on", and "● disk active" while the disk light is lit, read every 3 seconds while connected.
+
 ## Device settings
 
 - **Settings writes**: the device replaces its whole settings file on each write, and Overlook sent only the keys it knows, so every change erased the keys the device's web UI keeps for itself. A change now reads the device's settings first and writes them back with only its own keys changed.

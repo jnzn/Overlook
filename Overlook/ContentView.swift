@@ -557,6 +557,8 @@ struct ContentView: View {
                 }
             )
         }
+        // Power › Wake Target › Edit Wake List….
+        .modifier(PowerPresentations(power: session.power, kvmName: connection.connectedDevice?.displayName ?? "The KVM"))
         .alert(
             "Paste \((inputManager.pendingLargePaste?.characterCount ?? 0).formatted()) characters?",
             isPresented: Binding(
@@ -1452,6 +1454,8 @@ struct ConnectionsPopoverView: View {
                     HIDRoundTripLabel()
                         .foregroundColor(.secondary)
                 }
+
+                TargetPowerLabel()
 
                 SessionHistoryLabel()
             }

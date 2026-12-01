@@ -507,6 +507,12 @@ final class CaptureManager: ObservableObject {
         return (title, "“\(first)”")
     }
 
+    /// A brief notice for something done on the KVM that saved nothing here: "Wake sent to
+    /// linux-box" with the power symbol, or what went wrong.
+    func showActionNotice(title: String, detail: String?, isError: Bool) {
+        showNotice(title: title, detail: detail, fileURL: nil, isError: isError, systemImage: isError ? nil : "power", tintsSymbol: !isError)
+    }
+
     func dismissNotice() {
         noticeDismissTask?.cancel()
         noticeDismissTask = nil

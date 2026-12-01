@@ -35,6 +35,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 - **Full screen and window modes**: [Fit this Mac](#fit-this-mac) EDIDs, [full-screen controls](#full-screen-controls), [Window Size](#window-size), [clean view](#clean-view) for meetings, and [view only](#view-only).
 - **Keyboard**: `⌘C` and `⌘V` go to the target, [macOS shortcuts](#macos-shortcuts-on-the-target) such as `⌘Tab` can too, and [Send Ctrl+Alt+Delete](#send-ctrlaltdelete).
 - **Target reboots**: the session stays up while the target has no picture, and Tap Boot Key gets you into the BIOS. See [When the target reboots](#when-the-target-reboots).
+- **Power**: wake machines on the KVM's network with Wake-on-LAN, and turn the target on, off or reset it through the KVM's ATX board, from the **Power** menu. See [Power](#power).
 - **Files on the KVM**: upload files to the KVM's storage, download them, mount a disk image on the target, or share the storage with the target as a USB drive. See [Files on the KVM](#files-on-the-kvm).
 - **Per-KVM settings** aligned with GLKVM's web UI, and this Mac's settings in one window. See [Settings](#settings).
 
@@ -264,13 +265,14 @@ overlook://connect?device=<nickname>&via=<address>
 
 **Edit…** in the Connections panel shows a saved KVM's link under its addresses; **Copy Link** puts it on the clipboard.
 
-The Shortcuts app has three Overlook actions, each with a KVM to choose from your saved ones:
+The Shortcuts app has four Overlook actions, each with a KVM to choose from your saved ones:
 
 - **Connect to KVM**: opens Overlook and connects, as a link does. Its optional **Address** picks one of the KVM's saved addresses.
 - **Disconnect KVM**: disconnects the KVM's window.
 - **Take Screenshot of KVM**: saves a screenshot of the KVM's window, as **Capture › Save Screenshot** does.
+- **Wake Target**: has the KVM send Wake-on-LAN to a machine on its wake list, as **Power › Wake Target** does. Its optional **Machine** is a name on the list; without it, the KVM's default machine is woken (see [Power](#power)).
 
-Disconnect and Take Screenshot stop with a message when the KVM isn't connected. Siri knows them too: "Connect to Linux KVM in Overlook", "Disconnect Linux KVM in Overlook", "Take a screenshot of Linux KVM in Overlook".
+Disconnect, Take Screenshot and Wake Target stop with a message when the KVM isn't connected. Siri knows them too: "Connect to Linux KVM in Overlook", "Disconnect Linux KVM in Overlook", "Take a screenshot of Linux KVM in Overlook".
 
 ### Full-screen controls
 
@@ -295,7 +297,7 @@ Sizes are worked out for the window's screen, as multiples of 16, with a thin bl
 
 To watch a target without touching it, turn on **view only**: press `⇧⌘M`, choose **View › View Only**, or click the eye in the toolbar (between Connections and full screen). It is per window, and lit or checked while on, and the window title says **View only**.
 
-- No key, click, scroll, paste, boot-key tap or Ctrl+Alt+Delete reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
+- No key, click, scroll, paste, snippet, boot-key tap, Ctrl+Alt+Delete, wake packet or power button reaches the target. Turning it on releases anything held there and lets go of a captured pointer.
 - Dragging on the video moves the window.
 - Screenshots, recording, OCR selection and Copy Text from Area work as usual.
 - Press `⇧⌘M` again, choose the menu item, or click the eye to send input again.
@@ -360,6 +362,36 @@ With **Interpret escape sequences** on, a snippet can also press keys and pause:
 - Modifiers can be written the Windows way or the Mac way, in any case: Ctrl, Control or ⌃; Alt, Option, Opt or ⌥; Shift or ⇧; Win, Cmd, Command, Meta, Super or ⌘. Win and ⌘ are the same key on the target.
 - Any other backslash sequence, a key name Overlook doesn't know, or a `\{` without its `}` is an error. Settings says what is wrong and where, and the snippet keeps its last version that worked until it's fixed.
 - Text goes through the KVM's text-entry API, as a paste does; keys and combinations go over the same connection as the keys you type. Each step finishes before the next one starts.
+
+### Power
+
+The **Power** menu acts on the key window's KVM and is greyed out while that window is disconnected. In [view only](#view-only) the wake and power items are greyed out too, since they reach the target; **Edit Wake List…** stays, as it changes only the KVM's list.
+
+- **Wake <name>**: wakes the KVM's default machine in one click. Shown only when the KVM has one.
+- **Wake Target**: the KVM's wake list by name, with each machine's MAC address after it. Choosing one has the KVM send it a Wake-on-LAN packet, and the window shows "Wake sent to <name>" for a few seconds. **Edit Wake List…** is at the bottom.
+- **Power On**, **Shut Down**, **Force Off…** and **Reset…**: the target's power buttons, through the KVM's ATX board. Shown only when the KVM reports one (see [ATX power](#atx-power)).
+
+#### Wake-on-LAN
+
+The KVM sends the wake packet from its own network, so the machine only has to be on the KVM's LAN, not the Mac's. The wake list is kept on the KVM, the same list GL.iNet's web UI shows, and Overlook reads it when the window connects.
+
+**Edit Wake List…** lists each machine's name, MAC address and IP address:
+
+- **Remove** takes a machine off the KVM's list.
+- **Default** marks the machine **Wake <name>** wakes. The default is kept on this Mac, one per saved KVM; clicking it again leaves the KVM with none.
+- **Add** puts a machine on the list from a name, a MAC address (six pairs of hex digits, split by colons or dashes or not at all) and an optional IP address. A MAC already on the list renames that machine. Without a name the KVM names it `device-` and the MAC's last four digits.
+- **Scan…** has the KVM look for machines on its network and lists what answers, with **Add** for each one not yet on the list.
+
+#### ATX power
+
+With GL.iNet's ATX board wired to the target's power and reset headers, the Power menu also has:
+
+- **Power On**: presses the power button. Enabled only while the target is off.
+- **Shut Down**: presses the power button, so the target's operating system shuts down as it would for that button. Enabled only while the target is on.
+- **Force Off…**: holds the power button for 5 seconds. Enabled only while the target is on, and asks first: "Force off <KVM>'s target?"
+- **Reset…**: presses the reset button. Enabled only while the target is on, and asks first: "Reset <KVM>'s target?" Both questions' buttons are marked destructive.
+
+All four are greyed out while the KVM is pressing a button. Overlook reads the target's power from the KVM when the window connects and every 3 seconds while it stays connected, and the Connections panel shows it under the connection status: "Target power: ● on", with a green dot (gray and "off" while the target is off), and "· ● disk active" with an amber dot while the target's disk light is lit (GL.iNet's firmware, as published, always reports the disk light off). Without an ATX board the items and the line aren't shown.
 
 ### Stream stats and the connection log
 
@@ -658,6 +690,8 @@ A build signed without a Team changes identity every time it's built, so the key
   - Splits a paste into parts the device's `hid/print` types one request at a time, and runs pastes one after another.
 - `Overlook/Snippets.swift`, `Overlook/SnippetViews.swift`
   - Snippets: the escape-sequence parser, the runner that sends a snippet's steps in order, the keychain store for secret text, Settings › Snippets and the window's notice while one is typed. The list itself is `SnippetPreferences`, in `MacPreferences.swift`.
+- `Overlook/TargetPower.swift`, `Overlook/PowerViews.swift`
+  - The Power menu: the KVM's wake list, MAC addresses, the default machine kept per KVM, the target's ATX power state and actions, the menu, the Edit Wake List and Scan sheets, the Force Off and Reset questions, and the Connections panel's Target power line.
 - `Overlook/OCRManager.swift` + `Overlook/OCRViews.swift`
   - Apple Vision OCR pipeline.
   - Text region overlay + "Recognized Text" sheet.

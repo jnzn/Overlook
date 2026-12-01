@@ -39,6 +39,8 @@ struct OverlookApp: App {
 
             KeyboardCommands()
 
+            PowerCommands()
+
             RemoteClipboardCommands()
 
             WindowSizeCommands()

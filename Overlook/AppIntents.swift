@@ -3,9 +3,10 @@ import AppKit
 import Combine
 
 // Connecting from outside Overlook: an `overlook://connect?device=<nickname>&via=<address>` link,
-// and the Shortcuts actions Connect to KVM, Disconnect KVM and Take Screenshot of KVM. Both reach
-// saved KVMs only, and a connect goes the menu-bar agent's way (`MenuBarAgent.connectFromOutside`):
-// no question first, a window of its own, or the KVM's window brought forward if it is open.
+// and the Shortcuts actions Connect to KVM, Disconnect KVM, Take Screenshot of KVM and Wake Target.
+// Both reach saved KVMs only, and a connect goes the menu-bar agent's way
+// (`MenuBarAgent.connectFromOutside`): no question first, a window of its own, or the KVM's window
+// brought forward if it is open.
 
 // MARK: - The link
 
@@ -154,6 +155,12 @@ enum OverlookIntentError: Error, Equatable, CustomLocalizedStringResourceConvert
     case notConnected(String)
     case noVideo(String)
     case notReady
+    /// Nothing on the KVM's wake list has this name.
+    case noWakeMachine(machine: String, kvm: String)
+    /// No machine was named and the KVM has no default one.
+    case noDefaultWakeMachine(String)
+    /// The KVM did not send the wake, or could not read its list.
+    case wakeFailed(kvm: String, reason: String)
 
     var message: String {
         switch self {
@@ -167,6 +174,12 @@ enum OverlookIntentError: Error, Equatable, CustomLocalizedStringResourceConvert
             return "\(name) has no video to capture yet. Try again once its picture shows."
         case .notReady:
             return "Overlook is still starting. Try again in a moment."
+        case .noWakeMachine(let machine, let kvm):
+            return "“\(machine)” isn't on \(kvm)'s wake list."
+        case .noDefaultWakeMachine(let kvm):
+            return "\(kvm) has no default machine to wake. Name one, or choose a default in Power › Wake Target › Edit Wake List…."
+        case .wakeFailed(let kvm, let reason):
+            return "\(kvm) couldn't send the wake. \(reason)"
         }
     }
 
@@ -311,6 +324,51 @@ struct TakeScreenshotIntent: AppIntent {
     }
 }
 
+struct WakeTargetIntent: AppIntent {
+    static let title: LocalizedStringResource = "Wake Target"
+    static let description = IntentDescription("Has a connected KVM send Wake-on-LAN to a machine on its wake list, as Power › Wake Target does in its window. Without a machine, the KVM's default machine is woken.")
+
+    @Parameter(title: "KVM")
+    var kvm: KVMEntity
+
+    @Parameter(title: "Machine", description: "A name on the KVM's wake list. Leave empty to wake the KVM's default machine.")
+    var machine: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Wake a machine through \(\.$kvm)") {
+            \.$machine
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        let device = try OverlookIntentHost.device(for: kvm)
+        let session = try OverlookIntentHost.connectedSession(for: device)
+        do {
+            _ = try await session.power.wake(named: machine.flatMap { DeviceNaming.cleanNickname($0) })
+        } catch let failure as WakeChoice.Failure {
+            throw OverlookIntentError(failure, kvm: device.displayName)
+        } catch {
+            throw OverlookIntentError.wakeFailed(kvm: device.displayName, reason: TargetPowerModel.describe(error))
+        }
+        return .result()
+    }
+}
+
+extension OverlookIntentError {
+    /// What Wake Target says when it cannot choose a machine.
+    init(_ failure: WakeChoice.Failure, kvm: String) {
+        switch failure {
+        case .noMachine(let name):
+            self = .noWakeMachine(machine: name, kvm: kvm)
+        case .noDefault:
+            self = .noDefaultWakeMachine(kvm)
+        case .notConnected:
+            self = .notConnected(kvm)
+        }
+    }
+}
+
 struct OverlookShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -337,6 +395,14 @@ struct OverlookShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Take Screenshot of KVM",
             systemImageName: "camera"
+        )
+        AppShortcut(
+            intent: WakeTargetIntent(),
+            phrases: [
+                "Wake the target of \(\.$kvm) in \(.applicationName)",
+            ],
+            shortTitle: "Wake Target",
+            systemImageName: "power"
         )
     }
 

@@ -2028,6 +2028,78 @@ extension GLKVMClient {
     }
 }
 
+/// Wake-on-LAN (kvmd's `api/wol.py`): the KVM sends the magic packet on its own network, to a
+/// machine on a list it keeps for itself and for GL.iNet's web UI.
+extension GLKVMClient {
+    /// `GET api/wol/list`: the KVM's wake list; empty when it has never had one.
+    func getWakeList() async throws -> [WakeMachine] {
+        let reply = try await request(
+            method: "GET",
+            path: "api/wol/list",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+        return WakeMachine.list(from: reply.result)
+    }
+
+    /// `GET api/wol/scan`: the machines answering an ARP scan of the KVM's networks, named by the
+    /// KVM (`device-` and the MAC's last four digits). On the long-timeout session: the KVM
+    /// answers once every network has been swept.
+    func scanForWakeMachines() async throws -> [WakeMachine] {
+        let reply = try await request(
+            method: "GET",
+            path: "api/wol/scan",
+            responseType: GLKVMResponse<JSONValue>.self,
+            on: printURLSession.session
+        )
+        return WakeMachine.list(from: reply.result)
+    }
+
+    /// `POST api/wol/wake?mac=`: sends the magic packet from every network the KVM is on.
+    func wake(mac: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/wol/wake",
+            query: [URLQueryItem(name: "mac", value: mac)],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+    }
+
+    /// `POST api/wol/add?mac=&ip=&name=`: adds a machine, or replaces the one listed with exactly
+    /// this MAC. An empty name has the KVM make one up.
+    func addWakeMachine(mac: String, ip: String, name: String) async throws {
+        var query = [URLQueryItem(name: "mac", value: mac)]
+        if !ip.isEmpty {
+            query.append(URLQueryItem(name: "ip", value: ip))
+        }
+        if !name.isEmpty {
+            query.append(URLQueryItem(name: "name", value: name))
+        }
+        _ = try await request(
+            method: "POST",
+            path: "api/wol/add",
+            query: query,
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+    }
+
+    /// `POST api/wol/remove?mac=`: removes the machine listed with exactly this MAC. The KVM
+    /// answers 404 when there is none.
+    func removeWakeMachine(mac: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/wol/remove",
+            query: [URLQueryItem(name: "mac", value: mac)],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+    }
+}
+
 extension GLKVMClient {
     func resetStreamer() async throws {
         _ = try await request(

@@ -23,6 +23,8 @@ final class ConsoleSession: ObservableObject {
     /// The Files panel's storage, transfers and operations; the session's, so a transfer carries
     /// on while the panel is closed.
     let files: KVMFilesModel
+    /// The Power menu's wake list and the KVM's default machine for this window's connection.
+    let power: TargetPowerModel
 
     /// This session's handle on the connection log, which tags every line with the session and
     /// its device. Each of its objects that logs is handed this one.
@@ -133,6 +135,8 @@ final class ConsoleSession: ObservableObject {
         panels = PanelPresentation(defaults: defaults)
         files = KVMFilesModel { [weak connection] in connection?.glkvmClient }
         files.follow(connection.$glkvmClient.eraseToAnyPublisher())
+        power = TargetPowerModel(defaults: defaults) { [weak connection] in connection?.glkvmClient }
+        power.follow(connection.$glkvmClient.eraseToAnyPublisher())
         // The newest decoded frame at full resolution, as a screenshot saves it — not the scaled,
         // throttled frames OCR mode keeps, which are only there while OCR mode is on.
         ocrSnippet = OCRSnippet(ocrManager: self.ocrManager, captureManager: captureManager) { [weak webRTCManager] in
@@ -190,6 +194,19 @@ final class ConsoleSession: ObservableObject {
                 bootKeys?.setDevice(id: device?.id, isSaved: device?.isSaved ?? false)
             }
             .store(in: &cancellables)
+
+        // The Power menu's default machine is the one remembered for the connected device, and
+        // its notices are the window's brief ones.
+        let targetPower = power
+        connection.$connectedDevice
+            .sink { [weak targetPower] device in
+                targetPower?.setDevice(id: device?.id, isSaved: device?.isSaved ?? false)
+            }
+            .store(in: &cancellables)
+        let powerNotices = captureManager
+        power.notify = { [weak powerNotices] title, detail, isError in
+            powerNotices?.showActionNotice(title: title, detail: detail, isError: isError)
+        }
 
         // The chords keyboard capture keeps for the app act on this session. They used to be
         // posted app-wide, which every window would have answered.
@@ -781,6 +798,9 @@ struct LiveSessionLink: ConsoleSessionLink {
         guard let client = session.connection.glkvmClient else { return }
         session.inputManager.setGLKVMClient(client)
         session.inputManager.startFullInputCapture()
+        // Here rather than as the client changes, so only the app's own connects read the KVM's
+        // power features (tests sign in with links of their own).
+        session.power.start()
         try? await client.setHidConnected(true)
     }
 
@@ -850,6 +870,7 @@ extension View {
             .environmentObject(session.ocrSnippet)
             .environmentObject(session.panels)
             .environmentObject(session.files)
+            .environmentObject(session.power)
             .environmentObject(session.refitOffer)
             .environmentObject(session.connectionHealth)
             .environmentObject(session.windowState)
@@ -866,6 +887,7 @@ extension View {
             .focusedSceneObject(session.connection)
             .focusedSceneObject(session.inputManager)
             .focusedSceneObject(session.inputManager.bootKeys)
+            .focusedSceneObject(session.power)
             .focusedSceneObject(session.windowState)
             .focusedSceneObject(session.windowState.fullScreenControls)
             .focusedSceneObject(session.windowState.windowSize)
