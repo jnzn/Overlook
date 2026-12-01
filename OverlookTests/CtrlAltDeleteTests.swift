@@ -32,7 +32,7 @@ struct CtrlAltDeleteTests {
     @Test func itGoesOutThroughTheKeyPath() async throws {
         let input = makeInput()
         let device = StubDevice()
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.setGLKVMClient(try device.makeClient())
         var sent: [InputManager.SentInput] = []
         input.sentInputObserver = { sent.append($0) }
@@ -56,7 +56,7 @@ struct CtrlAltDeleteTests {
     @Test func nothingIsSentWhileViewOnly() throws {
         let input = makeInput()
         let device = StubDevice()
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.setGLKVMClient(try device.makeClient())
         var sent: [InputManager.SentInput] = []
         input.sentInputObserver = { sent.append($0) }
@@ -71,7 +71,7 @@ struct CtrlAltDeleteTests {
     @Test func itStopsBootKeyTapping() async throws {
         let input = makeInput()
         let device = StubDevice()
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.setGLKVMClient(try device.makeClient())
         input.bootKeys.now = { 0 }
         input.bootKeys.sleep = { _ in await Task.yield() }

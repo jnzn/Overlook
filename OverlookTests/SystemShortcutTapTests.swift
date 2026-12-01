@@ -105,7 +105,7 @@ struct SystemShortcutTapInputTests {
     init() {
         input = InputManager(defaults: scratch.defaults, log: log)
         input.shortcutLayouts = FakeShortcutLayouts.us
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         let state = self.state
         input.isAccessibilityTrusted = { state.trusted }
         input.isAppActive = { state.active }

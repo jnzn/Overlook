@@ -62,7 +62,7 @@ struct RemotePasteTests {
     init() throws {
         input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
         // No HID socket: these tests are about the HTTP print path only.
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.setGLKVMClient(try device.makeClient())
     }
 

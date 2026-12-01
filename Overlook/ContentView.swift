@@ -193,18 +193,16 @@ struct ContentView: View {
         Self.windowTitleSuffix(
             isConnected: isConnected,
             isViewOnly: inputManager.isViewOnly,
-            isGLKVMTransport: inputManager.transportMode == .glkvmWebSocket,
             isAbsoluteMouse: inputManager.isGLKVMAbsoluteMouseMode,
             isPointerLocked: inputManager.isPointerLocked
         )
     }
 
     /// " / View only" while the window is view only: the mouse mode means nothing then, as the
-    /// mouse sends nothing. Otherwise the mouse mode on the GLKVM transport.
+    /// mouse sends nothing. Otherwise the mouse mode.
     static func windowTitleSuffix(
         isConnected: Bool,
         isViewOnly: Bool,
-        isGLKVMTransport: Bool,
         isAbsoluteMouse: Bool,
         isPointerLocked: Bool
     ) -> String {
@@ -212,7 +210,6 @@ struct ContentView: View {
         if isViewOnly {
             return " / View only"
         }
-        guard isGLKVMTransport else { return "" }
         if isAbsoluteMouse {
             return " / Mouse: Absolute"
         }

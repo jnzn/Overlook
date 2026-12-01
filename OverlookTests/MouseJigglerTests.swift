@@ -217,7 +217,7 @@ struct MouseJigglerToggleTests {
     }
 
     @Test func anotherDeviceStartsUnknown() {
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.handleDeviceEvent(hidEvent(jigglerActive: true))
         input.setGLKVMClient(nil)
         #expect(input.deviceJiggler == nil)

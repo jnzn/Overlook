@@ -304,7 +304,7 @@ struct BootKeyInputTests {
 
     init() {
         input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         let recorder = Recorder()
         self.recorder = recorder
         input.sentInputObserver = { sent in

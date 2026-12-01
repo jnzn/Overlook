@@ -17,33 +17,6 @@ import Combine
 import AppKit
 #endif
 
-struct InputEvent: Codable {
-    let type: String
-    let data: [String: JSONValue]
-    
-    enum CodingKeys: String, CodingKey {
-        case type
-        case data
-    }
-    
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(type, forKey: .type)
-        try container.encode(data, forKey: .data)
-    }
-    
-    init(type: String, data: [String: JSONValue]) {
-        self.type = type
-        self.data = data
-    }
-    
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        type = try container.decode(String.self, forKey: .type)
-        data = try container.decode([String: JSONValue].self, forKey: .data)
-    }
-}
-
 /// System-object properties that can make the audio units bind to the wrong device: the device
 /// list (a chosen device unplugged) and the two defaults (followed when no UID is set). File scope
 /// so `deinit`, which is not main-actor isolated, can use them.
@@ -414,7 +387,6 @@ class WebRTCManager: NSObject, ObservableObject {
     /// What the current connect will actually send: the mic only when macOS granted it, so a
     /// refused microphone is not negotiated as a silent sendrecv track.
     private var negotiatedMicEnabled = false
-    private var dataChannel: RTCDataChannel?
     private var factory: RTCPeerConnectionFactory?
     private var customAudioDevice: WebRTCAudioDevice?
     private var connectionTimer: Timer?
@@ -1115,9 +1087,6 @@ class WebRTCManager: NSObject, ObservableObject {
             }
             negotiatedMicEnabled = micGranted
             
-            // Setup data channel for input events
-            setupDataChannel()
-            
             // Connect to signaling server
             do {
                 try await connectToSignalingServer(device: device)
@@ -1343,21 +1312,6 @@ class WebRTCManager: NSObject, ObservableObject {
         captureHub.latestFrame.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
     }
     
-    private func setupDataChannel() {
-        guard let peerConnection = peerConnection else { return }
-        
-        let dataChannelConfig = RTCDataChannelConfiguration()
-        dataChannelConfig.isOrdered = true
-        dataChannelConfig.isNegotiated = false
-        dataChannelConfig.channelId = 0
-        
-        dataChannel = peerConnection.dataChannel(
-            forLabel: "input-events",
-            configuration: dataChannelConfig
-        )
-        dataChannel?.delegate = self
-    }
-
     func setPreferLowLatencyPlayout(_ enabled: Bool) {
         preferLowLatencyPlayout = enabled
         applyPlayoutDelayHintIfPossible()
@@ -2722,17 +2676,6 @@ class WebRTCManager: NSObject, ObservableObject {
         )
     }
     
-    func sendInputEvent(_ event: InputEvent) {
-        guard let data = try? JSONEncoder().encode(event),
-              let dataChannel = dataChannel,
-              dataChannel.readyState == .open else {
-            return
-        }
-        
-        let buffer = RTCDataBuffer(data: data, isBinary: true)
-        dataChannel.sendData(buffer)
-    }
-    
     func disconnect() {
         // Nothing may auto-reconnect after an operator disconnect. The session logs the
         // disconnect itself: this runs again when a window closes over a session that quitting
@@ -2794,9 +2737,6 @@ class WebRTCManager: NSObject, ObservableObject {
         // A URLSession retains itself and its delegate until invalidated; one was leaked per connect.
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
-        
-        dataChannel?.close()
-        dataChannel = nil
         
         // Their closing ICE callbacks are handled after the references below are cleared, and
         // still have to be told apart.
@@ -3107,38 +3047,6 @@ extension WebRTCManager: @preconcurrency RTCPeerConnectionDelegate {
     }
 }
 
-// MARK: - RTCDataChannelDelegate
-extension WebRTCManager: @preconcurrency RTCDataChannelDelegate {
-    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        Task { @MainActor in
-            self.log.debug(.signaling, "Data channel state: \(dataChannel.readyState.rawValue)")
-        }
-    }
-    
-    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard buffer.isBinary,
-              let message = try? JSONDecoder().decode(InputMessage.self, from: buffer.data) else {
-            return
-        }
-        
-        Task { @MainActor in
-            await handleDataChannelMessage(message)
-        }
-    }
-    
-    private func handleDataChannelMessage(_ message: InputMessage) async {
-        // The data channel used to carry a ping/pong latency probe; nothing on the device answers
-        // it. Input round trips are measured on the HID WebSocket instead (InputManager).
-        switch message.type {
-        case "video-frame":
-            // Handle video frame metadata if needed
-            break
-        default:
-            break
-        }
-    }
- }
-
 // MARK: - Supporting Types
 enum WebRTCError: Error {
     case factoryNotInitialized
@@ -3148,11 +3056,6 @@ enum WebRTCError: Error {
     case peerConnectionFailed
     /// A newer connect or teardown replaced this attempt while it was in flight.
     case superseded
-}
-
-struct InputMessage: Codable {
-    let type: String
-    let timestamp: TimeInterval?
 }
 
 #else
@@ -3213,9 +3116,6 @@ final class WebRTCManager: NSObject, ObservableObject {
         disconnect()
     }
     
-    func sendInputEvent(_ event: InputEvent) {
-    }
-
     func latestPixelBuffer() -> CVPixelBuffer? { nil }
 
     func setVideoVisible(_ visible: Bool) {}

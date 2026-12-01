@@ -73,6 +73,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Trackpad scrolling**: a trackpad's point deltas went out as wheel steps, so trackpad scrolling ran far too fast on the target. They are now gathered at 10 points per wheel step.
 - **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
 - **macOS shortcuts**: `⌘Tab`, `⌘Space`, Mission Control and the screenshot keys were always acted on by macOS. They can now go to the target instead, with **Keyboard › macOS Shortcuts Go to Target** or **Settings › Input**.
+- **Unused input path**: keys, clicks, moves and scrolls had a second way out, over a WebRTC data channel the device never opens, which nothing ever selected. It is gone, with the data channel; all input goes over the HID socket.
 
 ## Audio
 

@@ -276,12 +276,11 @@ class InputManager: ObservableObject {
     @Published var isKeyboardCaptureEnabled = false
     @Published var isMouseCaptureEnabled = false
 
-    enum TransportMode: String, CaseIterable {
-        case webRTC
-        case glkvmWebSocket
-    }
+    /// Whether a client handed over opens the HID socket. Only the tests turn it off, to drive
+    /// the HTTP paths (paste over `hid/print`) and watch `sentInputObserver` with no socket to the
+    /// stub device. Without a socket, keys, clicks and scrolls go nowhere.
+    var opensHIDSocket = true
 
-    @Published var transportMode: TransportMode = .glkvmWebSocket
     @Published private(set) var isGLKVMAbsoluteMouseMode = true
     /// The device's mouse jiggler as the device last reported it: in a `hid` event on the HID
     /// socket, or read by the settings panel. Nil until the device has said.
@@ -345,7 +344,7 @@ class InputManager: ObservableObject {
     }
 
     var isRelativeMouseMode: Bool {
-        transportMode == .glkvmWebSocket && !isGLKVMAbsoluteMouseMode
+        !isGLKVMAbsoluteMouseMode
     }
 
     /// The session's handle on the connection log; every line from here names its device.
@@ -547,11 +546,7 @@ class InputManager: ObservableObject {
         }
         let normalized = normalizePointInViewToVideo(pointInView: pointInView, viewSize: viewSize, videoSize: videoSize)
         let moveEvent = MouseMoveEvent(position: normalized, delta: deltaInView, timestamp: CACurrentMediaTime())
-        if transportMode == .glkvmWebSocket {
-            enqueueAbsoluteMouseMoveEvent(moveEvent)
-        } else {
-            sendMouseMoveEvent(moveEvent)
-        }
+        enqueueAbsoluteMouseMoveEvent(moveEvent)
     }
 
     private func enqueueAbsoluteMouseMoveEvent(_ event: MouseMoveEvent) {
@@ -601,7 +596,6 @@ class InputManager: ObservableObject {
                     absoluteMove: PendingAbsoluteMouseMove?,
                     relativeMove: PendingRelativeMouseMove?,
                     isAbsoluteMouseMode: Bool,
-                    mode: TransportMode,
                     ws: GLKVMClient.WebSocketClient?
                 ) = await MainActor.run {
                     let absoluteMove = self.pendingAbsoluteMouseMove
@@ -612,7 +606,6 @@ class InputManager: ObservableObject {
                         absoluteMove,
                         relativeMove,
                         self.isGLKVMAbsoluteMouseMode,
-                        self.transportMode,
                         self.glkvmWebSocketClient
                     )
                 }
@@ -625,7 +618,7 @@ class InputManager: ObservableObject {
                     return
                 }
 
-                if snapshot.mode == .glkvmWebSocket, let ws = snapshot.ws {
+                if let ws = snapshot.ws {
                     // Wait for the move to go out before taking the next snapshot: on a slow link
                     // the moves coalesce in `pending…` instead of piling up in the queue.
                     let sent: Task<Void, Never>?
@@ -717,8 +710,7 @@ class InputManager: ObservableObject {
         guard let steps = scrollAccumulator.add(input.physicalDirection) else { return }
         // From here on the steps are in the target's direction, not the Mac's.
         let target = Self.targetScrollSteps(macDeltaX: steps.deltaX, macDeltaY: steps.deltaY)
-        let scrollEvent = MouseScrollEvent(deltaX: target.deltaX, deltaY: target.deltaY, timestamp: CACurrentMediaTime())
-        sendMouseScrollEvent(scrollEvent)
+        sendMouseScroll(deltaX: target.deltaX, deltaY: target.deltaY)
     }
 
     /// Turns wheel steps in the Mac's direction into the target's, the one place this happens.
@@ -735,22 +727,6 @@ class InputManager: ObservableObject {
     /// once to every path: notched wheel and trackpad, absolute mode and locked relative mode.
     nonisolated static func targetScrollSteps(macDeltaX: CGFloat, macDeltaY: CGFloat) -> (deltaX: CGFloat, deltaY: CGFloat) {
         (-macDeltaX, macDeltaY)
-    }
-
-    func setTransportMode(_ mode: TransportMode) {
-        // A lock can only exist on the GLKVM transport; release it (and any held buttons) while
-        // that transport is still selected so the releases reach the device.
-        unlockPointer()
-        transportMode = mode
-        switch mode {
-        case .webRTC:
-            stopMouseMoveSender()
-            disconnectGLKVMWebSocket()
-        case .glkvmWebSocket:
-            Task { [weak self] in
-                await self?.reconnectGLKVMWebSocketIfNeeded()
-            }
-        }
     }
 
     func disconnectGLKVMWebSocket() {
@@ -1103,7 +1079,6 @@ class InputManager: ObservableObject {
 
                 if let pending = pendingCommandKeyCode,
                    commandKeySentToRemote == false,
-                   transportMode == .glkvmWebSocket,
                    let ws = glkvmWebSocketClient,
                    let metaKey = glkvmKeyForMacKeyCode(pending),
                    let keyName = glkvmKeyForMacKeyCode(keyCode) {
@@ -1243,7 +1218,7 @@ class InputManager: ObservableObject {
         remoteHeldKeys.removeAll()
         clearPendingCommandKey()
         suppressedKeyUps.removeAll()
-        guard !held.isEmpty, transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient else { return }
+        guard !held.isEmpty, let ws = glkvmWebSocketClient else { return }
         self.log.info(.hid, "Releasing keys held on the target: \(held.sorted().joined(separator: ", "))")
         enqueueHIDCommand(label: "release held keys") {
             for key in held {
@@ -1270,7 +1245,7 @@ class InputManager: ObservableObject {
     /// Only while this window is key: the keyboard is another window's otherwise.
     private func syncRemoteCapsLock() {
         guard isKeyboardCaptureEnabled, NSApp.isActive, focusGate.isWindowKey, remoteCapsLockLEDIsLive, capsLockVerifyTask == nil,
-              transportMode == .glkvmWebSocket, glkvmWebSocketClient != nil,
+              glkvmWebSocketClient != nil,
               let remote = remoteCapsLockLED else { return }
         let local = NSEvent.modifierFlags.contains(.capsLock)
         guard local != remote else { return }
@@ -1346,7 +1321,6 @@ class InputManager: ObservableObject {
 
     private func prepareForLocalCommandShortcut() {
         if commandKeySentToRemote,
-           transportMode == .glkvmWebSocket,
            let ws = glkvmWebSocketClient,
            let code = activeCommandKeyCode,
            let metaKey = glkvmKeyForMacKeyCode(code) {
@@ -1441,7 +1415,7 @@ class InputManager: ObservableObject {
     /// later; a second key-up for a key already up changes nothing on the target.
     private func releaseRemoteShift() -> Task<Void, Never>? {
         let held = remoteHeldKeys.intersection(["ShiftLeft", "ShiftRight"])
-        guard !held.isEmpty, transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient else { return nil }
+        guard !held.isEmpty, let ws = glkvmWebSocketClient else { return nil }
         remoteHeldKeys.subtract(held)
         let keys = held.sorted()
         return enqueueHIDCommand(label: "shift release") {
@@ -1546,31 +1520,16 @@ class InputManager: ObservableObject {
         // View only sends no presses, whatever asks; a release can still go out.
         if isViewOnly, event.isKeyDown { return }
         sentInputObserver?(.key(event.keyCode, isDown: event.isKeyDown))
-        if transportMode == .glkvmWebSocket,
-           let key = glkvmKeyForMacKeyCode(event.keyCode),
-           let ws = glkvmWebSocketClient {
-            if event.isKeyDown {
-                remoteHeldKeys.insert(key)
-            } else {
-                remoteHeldKeys.remove(key)
-            }
-            enqueueHIDCommand(label: event.isKeyDown ? "key down" : "key up") {
-                try await ws.sendHidKey(key: key, state: event.isKeyDown)
-            }
-            return
+        guard let key = glkvmKeyForMacKeyCode(event.keyCode),
+              let ws = glkvmWebSocketClient else { return }
+        if event.isKeyDown {
+            remoteHeldKeys.insert(key)
+        } else {
+            remoteHeldKeys.remove(key)
         }
-
-        let inputEvent = InputEvent(
-            type: "keyboard",
-            data: [
-                "keyCode": .int(Int(event.keyCode)),
-                "isKeyDown": .bool(event.isKeyDown),
-                "modifiers": .int(Int(event.modifiers.rawValue)),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
+        enqueueHIDCommand(label: event.isKeyDown ? "key down" : "key up") {
+            try await ws.sendHidKey(key: key, state: event.isKeyDown)
+        }
     }
     
     private func sendMouseButtonEvent(_ event: MouseButtonEvent) {
@@ -1581,49 +1540,18 @@ class InputManager: ObservableObject {
         } else {
             remoteHeldButtons.remove(event.button)
         }
-        if transportMode == .glkvmWebSocket,
-           let button = glkvmMouseButtonName(event.button),
-           let ws = glkvmWebSocketClient {
-            let shouldMove = isGLKVMAbsoluteMouseMode && isNormalized(event.position)
-            let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
-            enqueueHIDCommand(label: event.isDown ? "mouse down" : "mouse up") {
-                if let absolutePoint {
-                    try await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
-                }
-                try await ws.sendHidMouseButton(button: button, state: event.isDown)
+        guard let button = glkvmMouseButtonName(event.button),
+              let ws = glkvmWebSocketClient else { return }
+        let shouldMove = isGLKVMAbsoluteMouseMode && isNormalized(event.position)
+        let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
+        enqueueHIDCommand(label: event.isDown ? "mouse down" : "mouse up") {
+            if let absolutePoint {
+                try await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
             }
-            return
+            try await ws.sendHidMouseButton(button: button, state: event.isDown)
         }
+    }
 
-        let inputEvent = InputEvent(
-            type: "mouse-button",
-            data: [
-                "button": .int(event.button.rawValue),
-                "isDown": .bool(event.isDown),
-                "x": .double(event.position.x),
-                "y": .double(event.position.y),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
-    }
-    
-    /// WebRTC data-channel transport only; GLKVM movement goes through the pending-move sender.
-    private func sendMouseMoveEvent(_ event: MouseMoveEvent) {
-        guard !isViewOnly else { return }
-        let inputEvent = InputEvent(
-            type: "mouse-move",
-            data: [
-                "x": .double(event.position.x),
-                "y": .double(event.position.y),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
-    }
-    
     /// The wheel report the HID socket sends for a scroll event: each axis rounded to a whole
     /// step and clamped to the report's signed byte. The deltas are already in the target's
     /// direction (`targetScrollSteps`): positive X pans right, positive Y scrolls up.
@@ -1634,31 +1562,18 @@ class InputManager: ObservableObject {
         return (wheel(deltaX), wheel(deltaY))
     }
 
-    private func sendMouseScrollEvent(_ event: MouseScrollEvent) {
+    /// Sends whole wheel steps in the target's direction (`targetScrollSteps`): positive X pans
+    /// right and positive Y scrolls up, as in a USB HID mouse report.
+    private func sendMouseScroll(deltaX: CGFloat, deltaY: CGFloat) {
         guard !isViewOnly else { return }
-        sentInputObserver?(.scroll(deltaX: event.deltaX, deltaY: event.deltaY))
-        if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
-            let (dx, dy) = Self.glkvmWheelDeltas(deltaX: event.deltaX, deltaY: event.deltaY)
-            // A report that moves neither axis scrolls nothing; do not queue it.
-            guard dx != 0 || dy != 0 else { return }
-            enqueueHIDCommand(label: "mouse wheel") {
-                try await ws.sendHidMouseWheel(deltaX: dx, deltaY: dy)
-            }
-            return
+        sentInputObserver?(.scroll(deltaX: deltaX, deltaY: deltaY))
+        guard let ws = glkvmWebSocketClient else { return }
+        let (dx, dy) = Self.glkvmWheelDeltas(deltaX: deltaX, deltaY: deltaY)
+        // A report that moves neither axis scrolls nothing; do not queue it.
+        guard dx != 0 || dy != 0 else { return }
+        enqueueHIDCommand(label: "mouse wheel") {
+            try await ws.sendHidMouseWheel(deltaX: dx, deltaY: dy)
         }
-
-        // The data-channel event carries the same values as the HID report, in the target's
-        // direction: positive deltaX pans right, positive deltaY scrolls up.
-        let inputEvent = InputEvent(
-            type: "mouse-scroll",
-            data: [
-                "deltaX": .double(event.deltaX),
-                "deltaY": .double(event.deltaY),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
     }
     
     func sendKeyCombination(_ keys: [UInt16], modifiers: NSEvent.ModifierFlags) {
@@ -1787,7 +1702,7 @@ class InputManager: ObservableObject {
     }
 
     private func reconnectGLKVMWebSocketIfNeeded() async {
-        guard transportMode == .glkvmWebSocket, let client = glkvmClient else { return }
+        guard opensHIDSocket, let client = glkvmClient else { return }
 
         let existing = glkvmWebSocketClient
         let connected = await existing?.isConnected ?? false
@@ -1872,8 +1787,7 @@ class InputManager: ObservableObject {
                 }
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
-                guard let self, self.acceptsHIDCommands,
-                      self.transportMode == .glkvmWebSocket, self.glkvmClient != nil else {
+                guard let self, self.acceptsHIDCommands, self.glkvmClient != nil else {
                     // Nobody cancelled these tries, so they are still the current ones.
                     self?.hidReconnectTask = nil
                     return
@@ -1905,7 +1819,7 @@ class InputManager: ObservableObject {
     /// through `WebRTCManager.prepareReconnect`.
     @discardableResult
     func ensureHIDSocket(timeout: Duration) async -> Bool {
-        guard acceptsHIDCommands, transportMode == .glkvmWebSocket, let client = glkvmClient else { return false }
+        guard acceptsHIDCommands, opensHIDSocket, let client = glkvmClient else { return false }
         if let existing = glkvmWebSocketClient {
             let connected = await existing.isConnected
             let connecting = await existing.isConnecting
@@ -2171,7 +2085,6 @@ class InputManager: ObservableObject {
     private func wakeTargetDisplayIfWanted(through ws: GLKVMClient.WebSocketClient) {
         // View only sends the target nothing, Shift included.
         guard connectionPreferences.wakeDisplayOnConnect, !isViewOnly,
-              transportMode == .glkvmWebSocket,
               let client = glkvmClient else { return }
         displayWakeTask?.cancel()
         displayWakeTask = Task { @MainActor [weak self] in
@@ -2572,14 +2485,6 @@ struct MouseButtonEvent {
 struct MouseMoveEvent {
     let position: CGPoint
     let delta: CGSize
-    let timestamp: CFTimeInterval
-}
-
-/// Whole wheel steps in the target's direction (see `InputManager.targetScrollSteps`):
-/// positive X pans right and positive Y scrolls up, as in a USB HID mouse report.
-struct MouseScrollEvent {
-    let deltaX: CGFloat
-    let deltaY: CGFloat
     let timestamp: CFTimeInterval
 }
 

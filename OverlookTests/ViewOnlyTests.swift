@@ -15,7 +15,7 @@ struct ViewOnlyTests {
     private func makeInput() -> InputManager {
         let input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
         input.shortcutLayouts = FakeShortcutLayouts.us
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         return input
     }
 
@@ -279,10 +279,10 @@ struct ViewOnlyTests {
     // MARK: - Title and menu
 
     @Test func theTitleEndsInViewOnly() {
-        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: true, isGLKVMTransport: true, isAbsoluteMouse: false, isPointerLocked: false) == " / View only")
-        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: false, isGLKVMTransport: true, isAbsoluteMouse: true, isPointerLocked: false) == " / Mouse: Absolute")
-        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: false, isGLKVMTransport: true, isAbsoluteMouse: false, isPointerLocked: true) == " / Mouse: Relative (captured)")
-        #expect(ContentView.windowTitleSuffix(isConnected: false, isViewOnly: true, isGLKVMTransport: true, isAbsoluteMouse: true, isPointerLocked: false) == "")
+        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: true, isAbsoluteMouse: false, isPointerLocked: false) == " / View only")
+        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: false, isAbsoluteMouse: true, isPointerLocked: false) == " / Mouse: Absolute")
+        #expect(ContentView.windowTitleSuffix(isConnected: true, isViewOnly: false, isAbsoluteMouse: false, isPointerLocked: true) == " / Mouse: Relative (captured)")
+        #expect(ContentView.windowTitleSuffix(isConnected: false, isViewOnly: true, isAbsoluteMouse: true, isPointerLocked: false) == "")
     }
 
     @Test func theMenuItemNeedsAConnectionToTurnItOn() {

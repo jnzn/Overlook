@@ -170,7 +170,7 @@ struct InterceptedChordTests {
     @Test func commandVGoesToTheTargetWithoutPasting() async throws {
         let capture = Capture()
         let device = StubDevice()
-        capture.input.transportMode = .webRTC
+        capture.input.opensHIDSocket = false
         capture.input.setGLKVMClient(try device.makeClient())
         var reads = 0
         capture.input.readClipboardText = {
@@ -375,7 +375,7 @@ struct InterceptedChordTests {
         let scratch = ScratchDefaults()
         let input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
         let device = StubDevice()
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.setGLKVMClient(try device.makeClient())
         var reads = 0
         input.readClipboardText = {
@@ -453,7 +453,7 @@ struct InterceptedChordTests {
     @Test func aHeldShiftCommandVPastesOnce() async throws {
         let capture = Capture()
         let device = StubDevice()
-        capture.input.transportMode = .webRTC
+        capture.input.opensHIDSocket = false
         capture.input.setGLKVMClient(try device.makeClient())
         var reads = 0
         capture.input.readClipboardText = {
