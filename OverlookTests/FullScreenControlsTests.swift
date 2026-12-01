@@ -517,7 +517,7 @@ struct FullScreenControlsSizeTests {
         let logWithDot = size(of: ConnectionLogToolbarButton(action: {}), session: session)
         #expect(logWithDot == plain)
 
-        // The record-mode pop-up is wider, with its label, and as tall.
+        // The record-mode menu is wider, with its arrow, and as tall.
         let picker = size(of: RecordingModePicker(), session: session)
         #expect(picker.height == plain.height, "the pop-up is \(picker.height) tall, the buttons \(plain.height)")
         #expect(picker.width > plain.width)

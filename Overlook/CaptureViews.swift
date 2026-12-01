@@ -55,21 +55,32 @@ struct RecordingButton: View {
     }
 }
 
-/// Pop-up next to the record button: video and audio, video only, or audio only. A native pop-up
-/// rather than items inside the record button's menu — a SwiftUI `Menu` in the toolbar showed the
-/// choices but neither applied nor refreshed a selection made inside it.
+/// Menu next to the record button: video and audio, video only, or audio only. Its own control
+/// rather than items inside the record button's menu — a SwiftUI `Menu` attached to the record
+/// button showed the choices but neither applied nor refreshed a selection made inside it.
+///
+/// A menu-style Picker sizes its box for the widest title, but a toolbar draws only its icon, which
+/// left a wide box with an icon in it. A Menu whose label is the current mode's icon is sized to
+/// the icon and its arrow; the Picker inside it, inline, gives the open menu its checkmarked choices.
 struct RecordingModePicker: View {
     @EnvironmentObject var captureManager: CaptureManager
 
     var body: some View {
-        Picker("Record", selection: $captureManager.recordingMode) {
-            ForEach(RecordingMode.allCases) { mode in
-                Label(mode.shortTitle, systemImage: mode.systemImage).tag(mode)
+        Menu {
+            Picker("Record", selection: $captureManager.recordingMode) {
+                ForEach(RecordingMode.allCases) { mode in
+                    Label(mode.shortTitle, systemImage: mode.systemImage).tag(mode)
+                }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: captureManager.recordingMode.systemImage)
+                .consoleControlIcon()
         }
-        .pickerStyle(.menu)
-        .labelsHidden()
+        .menuIndicator(.visible)
         .fixedSize()
+        .accessibilityLabel("Recording keeps \(captureManager.recordingMode.title)")
         .help(captureManager.isRecording
               ? "What the next recording keeps — this one is \(captureManager.activeRecordingMode?.title ?? "in progress")"
               : "What a recording keeps")
