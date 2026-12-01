@@ -551,6 +551,71 @@ class MenuBarAgent: NSObject, ObservableObject {
         Task { await connectSession(target, to: device, password: password, savePassword: savePassword) }
     }
 
+    // MARK: Links and Shortcuts
+
+    /// An `overlook://connect` link: connects to the saved KVM it names (`OverlookLink`), or says
+    /// there is no such KVM and connects nowhere.
+    func openLink(_ url: URL) {
+        guard let link = OverlookLink.parse(url) else {
+            NSApp.activate()
+            showError(title: OverlookLink.unreadableTitle, message: OverlookLink.unreadableMessage)
+            return
+        }
+        switch OverlookLink.resolve(link, in: kvmDeviceManager.availableDevices) {
+        case .success(let device):
+            connectFromOutside(to: device)
+        case .failure(let failure):
+            NSApp.activate()
+            showError(title: failure.message, message: OverlookLink.failureHelp)
+        }
+    }
+
+    /// A connect asked for by a link or a Shortcuts action, which connects without asking: a KVM
+    /// open in a window brings that window forward, and any other connects in a new window. When
+    /// Overlook was launched to connect and its first window has not appeared yet, there is
+    /// nothing to open a new window with; that first window takes the connect instead.
+    func connectFromOutside(to device: KVMDevice) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        if let open = registry.session(showing: device) {
+            open.bringWindowForward()
+            return
+        }
+        if let opened = registry.openWindow() {
+            // The window opens to show this connect, not to choose a KVM.
+            opened.isOpenedToConnect = true
+            Task { await connectSession(opened, to: device) }
+            return
+        }
+        Task {
+            guard let first = await firstWindowSession() else {
+                showError(title: "Failed to connect", message: "Overlook could not open a window for \(device.displayName).")
+                return
+            }
+            if let open = registry.session(showing: device) {
+                open.bringWindowForward()
+            } else if first.isIdle {
+                await connectSession(first, to: device)
+            } else if let opened = registry.openWindow() {
+                opened.isOpenedToConnect = true
+                await connectSession(opened, to: device)
+            }
+        }
+    }
+
+    /// The first console window's session once it has appeared, or nil if none has after
+    /// `timeout` seconds.
+    private func firstWindowSession(timeout: TimeInterval = 10) async -> ConsoleSession? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let first = registry.sessions.first {
+                return first
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return nil
+    }
+
     /// The steps are the session's (`ConsoleSession.connect`), shared with the window; what the
     /// agent adds is modal alerts for the outcomes. A connect the device refuses opens the password
     /// prompt; after a typed password or code it says those were not accepted, and asks again

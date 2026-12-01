@@ -101,6 +101,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Self.launched = self
     }
 
+    /// `overlook://` links that arrived before the menu-bar agent existed: Overlook was launched
+    /// by one. They are opened once it is set up.
+    private var pendingLinks: [URL] = []
+    /// Keeps Shortcuts' list of saved KVMs current (`OverlookShortcuts.follow`).
+    private var shortcutsSubscription: AnyCancellable?
+
     private var isTerminating = false
     private var hasRepliedToTermination = false
     /// Longest the app waits for the HID release and socket close before quitting anyway.
@@ -119,10 +125,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarAgent?.setup()
         // The connected KVMs' pictures for the menu-bar popover.
         sessionRegistry.thumbnails.startSamplingLiveVideo()
+        shortcutsSubscription = OverlookShortcuts.follow(kvmDeviceManager)
         
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+
+        let links = pendingLinks
+        pendingLinks = []
+        for url in links {
+            menuBarAgent?.openLink(url)
+        }
+    }
+
+    /// `overlook://connect?device=<nickname>&via=<address>` (`OverlookLink`). Handled here rather
+    /// than with `onOpenURL`, which would have SwiftUI open a window of its own for each link.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !AppEnvironment.isHostingTests else { return }
+        guard let menuBarAgent else {
+            pendingLinks.append(contentsOf: urls)
+            return
+        }
+        for url in urls {
+            menuBarAgent.openLink(url)
+        }
     }
 
     /// Brings the active session's window forward, or opens a console window when none is open.

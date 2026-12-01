@@ -30,6 +30,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 - **Low-latency video** over WebRTC, with live stream stats and a connection log. See [Stream stats and the connection log](#stream-stats-and-the-connection-log).
 - **Screenshots and recordings** of the whole screen or a region you choose. See [Screenshots and recordings](#screenshots-and-recordings).
 - **Several KVMs at once**: one window per KVM, nicknames, and a LAN address and a Tailscale name for the same KVM, with video kept on the network you chose. See [Several KVMs at once](#several-kvms-at-once).
+- **Shortcuts and links**: connect to a saved KVM from the Shortcuts app, Siri or an `overlook://` link, disconnect it, or take a screenshot. See [Connect from Shortcuts or a link](#connect-from-shortcuts-or-a-link).
 - **Full screen and window modes**: [Fit this Mac](#fit-this-mac) EDIDs, [full-screen controls](#full-screen-controls), [Window Size](#window-size), [clean view](#clean-view) for meetings, and [view only](#view-only).
 - **Keyboard**: `⌘C` and `⌘V` go to the target, [macOS shortcuts](#macos-shortcuts-on-the-target) such as `⌘Tab` can too, and [Send Ctrl+Alt+Delete](#send-ctrlaltdelete).
 - **Target reboots**: the session stays up while the target has no picture, and Tap Boot Key gets you into the BIOS. See [When the target reboots](#when-the-target-reboots).
@@ -246,6 +247,29 @@ Closing a window disconnects it. If it is recording, Overlook asks first; stoppi
 Audio plays from the active window only (the one in front, or the one you used last) unless **Settings › Audio › Play audio from** is set to **All windows**. The setting is the same for every window and takes effect at once; the other windows stay connected, muted, and still record their audio. The microphone always goes to the active window only.
 
 A window you can't see (minimized, on another desktop, or covered by other windows) doesn't draw its video, which saves CPU and GPU. Everything else carries on: audio, recording, screenshots and stream stats, and the picture is current the moment the window comes back.
+
+### Connect from Shortcuts or a link
+
+A link opens Overlook and connects to a saved KVM, from a browser, a script (`open "overlook://connect?device=Linux%20KVM"`), a note or anything else that opens links:
+
+```
+overlook://connect?device=<nickname>&via=<address>
+```
+
+- `device` is the KVM's nickname, in any case, or one of its saved addresses.
+- `via` is optional: one of that KVM's saved addresses. Without it, the link connects through the address used last, as **Connect** does.
+- It connects without asking, in a new window, or brings the KVM's window forward if it is already open. If Overlook wasn't running, its first window takes the connect.
+- Links reach saved KVMs only. A name or address that isn't saved shows "No saved KVM named …" and connects nowhere.
+
+**Edit…** in the Connections panel shows a saved KVM's link under its addresses; **Copy Link** puts it on the clipboard.
+
+The Shortcuts app has three Overlook actions, each with a KVM to choose from your saved ones:
+
+- **Connect to KVM**: opens Overlook and connects, as a link does. Its optional **Address** picks one of the KVM's saved addresses.
+- **Disconnect KVM**: disconnects the KVM's window.
+- **Take Screenshot of KVM**: saves a screenshot of the KVM's window, as **Capture › Save Screenshot** does.
+
+Disconnect and Take Screenshot stop with a message when the KVM isn't connected. Siri knows them too: "Connect to Linux KVM in Overlook", "Disconnect Linux KVM in Overlook", "Take a screenshot of Linux KVM in Overlook".
 
 ### Full-screen controls
 

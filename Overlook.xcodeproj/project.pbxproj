@@ -101,6 +101,7 @@
 		0100010F /* ConnectionLogTaggingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200010F /* ConnectionLogTaggingTests.swift */; };
 		01000038 /* StatusMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003C /* StatusMenuModel.swift */; };
 		082988558CF354091F4CC150 /* ScreenThumbnails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */; };
+		7BC4B2B7E608372D461AF91B /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6777FE1E52F5F00776D6141D /* AppIntents.swift */; };
 		01000039 /* RemotePaste.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003D /* RemotePaste.swift */; };
 		0100003B /* DeviceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003F /* DeviceViews.swift */; };
 		0100003A /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003E /* DeviceIdentity.swift */; };
@@ -266,6 +267,7 @@
 		0200010F /* ConnectionLogTaggingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogTaggingTests.swift; sourceTree = "<group>"; };
 		0200003C /* StatusMenuModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModel.swift; sourceTree = "<group>"; };
 		8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenThumbnails.swift; sourceTree = "<group>"; };
+		6777FE1E52F5F00776D6141D /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
 		0200003D /* RemotePaste.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePaste.swift; sourceTree = "<group>"; };
 		0200003F /* DeviceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceViews.swift; sourceTree = "<group>"; };
 		0200003E /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
@@ -410,6 +412,7 @@
 				0200003B /* WindowDelegateInterposer.swift */,
 				0200003C /* StatusMenuModel.swift */,
 				8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */,
+				6777FE1E52F5F00776D6141D /* AppIntents.swift */,
 				0200003D /* RemotePaste.swift */,
 				0200003F /* DeviceViews.swift */,
 				0200003E /* DeviceIdentity.swift */,
@@ -691,6 +694,7 @@
 				01000037 /* WindowDelegateInterposer.swift in Sources */,
 				01000038 /* StatusMenuModel.swift in Sources */,
 				082988558CF354091F4CC150 /* ScreenThumbnails.swift in Sources */,
+				7BC4B2B7E608372D461AF91B /* AppIntents.swift in Sources */,
 				01000039 /* RemotePaste.swift in Sources */,
 				0100003B /* DeviceViews.swift in Sources */,
 				0100003A /* DeviceIdentity.swift in Sources */,

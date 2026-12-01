@@ -11,6 +11,21 @@
 		<string>_comet._tcp</string>
 		<string>_kvm._tcp</string>
 	</array>
+	<!-- overlook://connect?device=<nickname>&via=<address> connects to a saved KVM
+	     (OverlookLink, AppDelegate.application(_:open:)). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>overlook</string>
+			</array>
+		</dict>
+	</array>
 	<!-- App Transport Security. A GLKVM serves a self-signed CN=localhost certificate dated
 	     1970–1979. ATS refuses it (-1200, -9802) before our trust delegate is asked, except for
 	     hosts ATS leaves alone. NSAllowsLocalNetworking leaves alone unqualified names (a bare

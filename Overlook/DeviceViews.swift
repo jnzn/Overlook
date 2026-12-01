@@ -291,6 +291,19 @@ final class DeviceEditModel: ObservableObject {
         (DeviceNaming.cleanNickname(name), addresses)
     }
 
+    /// The `overlook://` link that connects to this KVM, by the name as typed (its address while
+    /// the name is empty); nil for a device that is not saved, which a link cannot reach.
+    var link: String? {
+        guard device.isSaved else { return nil }
+        return OverlookLink.connectLink(name: OverlookLink.linkName(nickname: name, device: device))
+    }
+
+    func copyLink(to pasteboard: NSPasteboard = .general) {
+        guard let link else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(link, forType: .string)
+    }
+
     func beginAddingAddress() {
         isAddingAddress = true
         newHost = ""
@@ -444,6 +457,35 @@ struct DeviceEditSheet: View {
                     Text(problem)
                         .font(.caption)
                         .foregroundStyle(.red)
+                }
+            }
+
+            // Opens Overlook and connects to this KVM, from Shortcuts, a script or a browser.
+            if let link = model.link {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Link")
+                        .font(.subheadline)
+
+                    HStack {
+                        Text(link)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color(nsColor: .textBackgroundColor))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color(nsColor: .separatorColor))
+                            )
+
+                        Button("Copy Link") { model.copyLink() }
+                    }
                 }
             }
 
