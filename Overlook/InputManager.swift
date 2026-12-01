@@ -707,7 +707,9 @@ class InputManager: ObservableObject {
         if isRelativeMouseMode, !isPointerLocked { return }
         // Physical direction out: the Mac's Natural Scrolling is taken off before anything else,
         // and the target applies its own preference, as it would for a mouse plugged into it.
-        guard let steps = scrollAccumulator.add(input.physicalDirection) else { return }
+        // Trackpad scroll speed is read on every event, so a change in Settings applies at once.
+        let pointsPerStep = ScrollAccumulator.stepSize(speed: inputPreferences.trackpadScrollSpeed)
+        guard let steps = scrollAccumulator.add(input.physicalDirection, pointsPerStep: pointsPerStep) else { return }
         // From here on the steps are in the target's direction, not the Mac's.
         let target = Self.targetScrollSteps(macDeltaX: steps.deltaX, macDeltaY: steps.deltaY)
         sendMouseScroll(deltaX: target.deltaX, deltaY: target.deltaY)

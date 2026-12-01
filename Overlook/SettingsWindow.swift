@@ -65,6 +65,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             return [
                 InputPreferences.Keys.relativeSensitivity,
                 InputPreferences.Keys.unacceleratedInput,
+                InputPreferences.Keys.trackpadScrollSpeed,
                 InputPreferences.Keys.sendsSystemShortcuts,
             ]
         case .network:
@@ -520,6 +521,20 @@ extension InputManager.InterceptedChord {
     }
 }
 
+/// The text of the "Scrolling" section in Settings › Input.
+enum ScrollingSettingsText {
+    static let header = "Scrolling"
+    static let slider = "Trackpad scroll speed"
+    static let slower = "Slower"
+    static let faster = "Faster"
+    static let footer = "For trackpads and Magic Mouse. A mouse with a clicky wheel sends one step per click. Applies at once in every window."
+
+    /// The speed as the slider shows it: "1.00×".
+    static func value(_ speed: Double) -> String {
+        String(format: "%.2f×", speed)
+    }
+}
+
 /// The text of the "macOS shortcuts" section in Settings › Input.
 enum SystemShortcutsSettingsText {
     static let header = "macOS shortcuts"
@@ -536,7 +551,7 @@ private struct InputSettingsPane: View {
     @StateObject private var access = AccessibilityAccessModel()
 
     var body: some View {
-        SettingsPane(tab: .input, fallbackHeight: 680) {
+        SettingsPane(tab: .input, fallbackHeight: 770) {
             Section {
                 LabeledContent("Local sensitivity") {
                     HStack {
@@ -561,6 +576,34 @@ private struct InputSettingsPane: View {
                 Text("Relative mode on this Mac")
             } footer: {
                 SettingsCaption("Applies at once in every window. Click the video to capture the pointer; press and let go of ⌃⌥ to release it.")
+            }
+
+            Section {
+                LabeledContent(ScrollingSettingsText.slider) {
+                    HStack {
+                        Text(ScrollingSettingsText.slower)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(
+                            value: $preferences.trackpadScrollSpeed,
+                            in: InputPreferences.trackpadScrollSpeedRange,
+                            step: InputPreferences.trackpadScrollSpeedStep
+                        )
+                        .labelsHidden()
+                        .frame(width: 140)
+                        Text(ScrollingSettingsText.faster)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(ScrollingSettingsText.value(preferences.trackpadScrollSpeed))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                }
+            } header: {
+                Text(ScrollingSettingsText.header)
+            } footer: {
+                SettingsCaption(ScrollingSettingsText.footer)
             }
 
             Section {

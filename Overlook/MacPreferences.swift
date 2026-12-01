@@ -12,19 +12,24 @@ import Combine
 
 // MARK: - Input
 
-/// Relative mouse mode on this Mac (the local sensitivity and whether raw counts are sent), and
-/// whether macOS's own shortcuts go to the target.
+/// Relative mouse mode on this Mac (the local sensitivity and whether raw counts are sent), the
+/// trackpad scroll speed, and whether macOS's own shortcuts go to the target.
 @MainActor
 final class InputPreferences: ObservableObject {
     enum Keys {
         static let relativeSensitivity = "overlook.relativeMouseSensitivity"
         static let unacceleratedInput = "overlook.relativeMouseUnacceleratedInput"
+        static let trackpadScrollSpeed = "overlook.input.trackpadScrollSpeed"
         static let sendsSystemShortcuts = "overlook.input.sendSystemShortcuts"
     }
 
     /// The range and step the Settings slider offers.
     static let sensitivityRange: ClosedRange<Double> = 0.25...4.0
     static let sensitivityStep: Double = 0.05
+
+    /// The range and step of the Trackpad scroll speed slider.
+    static let trackpadScrollSpeedRange: ClosedRange<Double> = 0.25...4.0
+    static let trackpadScrollSpeedStep: Double = 0.25
 
     /// Multiplier applied to relative mouse movement. With accelerated input it sits on top of the
     /// view-to-remote scale; with unaccelerated input it is the only factor. Read on every captured
@@ -37,6 +42,14 @@ final class InputPreferences: ObservableObject {
     /// macOS-accelerated deltas, so the target applies its own pointer settings once.
     @Published var useUnacceleratedRelativeInput: Bool {
         didSet { defaults.set(useUnacceleratedRelativeInput, forKey: Keys.unacceleratedInput) }
+    }
+
+    /// How fast a trackpad or Magic Mouse scrolls the target: at 1× a wheel step goes out for
+    /// every 10 points scrolled, at 2× for every 5 (`ScrollAccumulator.stepSize(speed:)`). A
+    /// notched wheel is not affected. Read on every scroll event, so a change applies at once in
+    /// every window.
+    @Published var trackpadScrollSpeed: Double {
+        didSet { defaults.set(trackpadScrollSpeed, forKey: Keys.trackpadScrollSpeed) }
     }
 
     /// While keys are going to the target, ⌘Tab, ⌘Space, Mission Control, ⇧⌘3/4/5 and macOS's
@@ -60,6 +73,8 @@ final class InputPreferences: ObservableObject {
         self.defaults = defaults
         relativeSensitivity = (defaults.object(forKey: Keys.relativeSensitivity) as? Double) ?? 1.0
         useUnacceleratedRelativeInput = defaults.bool(forKey: Keys.unacceleratedInput)
+        let speed = (defaults.object(forKey: Keys.trackpadScrollSpeed) as? Double) ?? 1.0
+        trackpadScrollSpeed = min(max(speed, Self.trackpadScrollSpeedRange.lowerBound), Self.trackpadScrollSpeedRange.upperBound)
         sendsSystemShortcuts = defaults.bool(forKey: Keys.sendsSystemShortcuts)
     }
 }

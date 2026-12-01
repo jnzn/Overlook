@@ -402,6 +402,7 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 - **Relative mode on this Mac** (see [Mouse](#mouse)):
   - **Local sensitivity** scales movement before it is sent. At 1.00× the target's cursor travels the same on-screen distance your local cursor would have, regardless of window size.
   - **Unaccelerated input (experimental)** sends raw pointer counts instead of macOS-accelerated movement, which avoids double acceleration when the target OS also accelerates the mouse. Turn off "Enhance pointer precision" (Windows) on the target for the most predictable result.
+- **Scrolling**: **Trackpad scroll speed**, from 0.25× to 4× (1.00× by default), sets how far you scroll on a trackpad or Magic Mouse for each wheel step the target gets: at 1.00× one step per 10 points, at 2.00× one per 5. A mouse with a clicky wheel always sends one step per click. Applies at once in every window.
 - **macOS shortcuts**: send `⌘Tab`, `⌘Space` and Mission Control to the target; needs Accessibility (see "macOS shortcuts on the target").
 - The list of Overlook's shortcuts.
 

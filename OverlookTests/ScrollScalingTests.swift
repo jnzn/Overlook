@@ -147,6 +147,38 @@ struct ScrollScalingTests {
         #expect(c.sent == [.scroll(deltaX: cap, deltaY: cap)])
     }
 
+    @Test func theTrackpadScrollSpeedSetsHowManyStepsAGestureSends() {
+        let c = Capture()
+        // 2×: a step every 5 points, so the same 50 points as above send ten steps.
+        c.input.inputPreferences.trackpadScrollSpeed = 2
+        c.input.handleVideoMouseScroll(precise(0, 2.5, at: 0, phase: .began))
+        for i in 1..<20 {
+            c.input.handleVideoMouseScroll(precise(0, 2.5, at: Double(i) * 0.01, phase: .changed))
+        }
+        #expect(c.sent == Array(repeating: .scroll(deltaX: 0, deltaY: 1), count: 10))
+
+        // A change applies from the next gesture on: 0.5× is a step every 20 points.
+        c.sent.removeAll()
+        c.input.inputPreferences.trackpadScrollSpeed = 0.5
+        c.input.handleVideoMouseScroll(precise(0, 2.5, at: 1, phase: .began))
+        for i in 1..<20 {
+            c.input.handleVideoMouseScroll(precise(0, 2.5, at: 1 + Double(i) * 0.01, phase: .changed))
+        }
+        #expect(c.sent == Array(repeating: .scroll(deltaX: 0, deltaY: 1), count: 2))
+    }
+
+    @Test func theTrackpadScrollSpeedLeavesANotchedWheelAlone() {
+        let c = Capture()
+        for speed in [0.25, 1, 4] {
+            c.input.inputPreferences.trackpadScrollSpeed = speed
+            c.input.handleVideoMouseScroll(ScrollWheelInput(deltaX: 0, deltaY: 0.1, lineDeltaX: 0, lineDeltaY: 1))
+            c.input.handleVideoMouseScroll(ScrollWheelInput(deltaX: 0, deltaY: -3, lineDeltaX: 0, lineDeltaY: -3))
+        }
+        // One step per click, whatever the speed.
+        let clicks: [InputManager.SentInput] = [.scroll(deltaX: 0, deltaY: 1), .scroll(deltaX: 0, deltaY: -3)]
+        #expect(c.sent == clicks + clicks + clicks)
+    }
+
     // MARK: - ScrollAccumulator
 
     private func precise(
@@ -191,6 +223,42 @@ struct ScrollScalingTests {
         #expect(total == 150 / ScrollAccumulator.pointsPerStep)
         #expect(out.allSatisfy { $0[1] == 0 || $0[1] == 1 })
         #expect(out.allSatisfy { $0[0] == 0 })
+    }
+
+    @Test func theStepSizeIsTenPointsOverTheSpeed() {
+        #expect(ScrollAccumulator.stepSize(speed: 1) == 10)
+        #expect(ScrollAccumulator.stepSize(speed: 0.25) == 40)
+        #expect(ScrollAccumulator.stepSize(speed: 0.5) == 20)
+        #expect(ScrollAccumulator.stepSize(speed: 2) == 5)
+        #expect(ScrollAccumulator.stepSize(speed: 4) == 2.5)
+        // Not a usable speed: 1×.
+        #expect(ScrollAccumulator.stepSize(speed: 0) == 10)
+        #expect(ScrollAccumulator.stepSize(speed: -1) == 10)
+        #expect(ScrollAccumulator.stepSize(speed: .nan) == 10)
+    }
+
+    @Test func aPreciseEventStepsAtTheGivenStepSize() {
+        // 10 points: one step at 1×, four at 4×, none yet at 0.25× (a quarter step kept).
+        var normal = ScrollAccumulator()
+        #expect(normal.add(precise(0, 10, at: 0, phase: .began))?.deltaY == 1)
+        var fast = ScrollAccumulator()
+        #expect(fast.add(precise(0, 10, at: 0, phase: .began), pointsPerStep: ScrollAccumulator.stepSize(speed: 4))?.deltaY == 4)
+        var slow = ScrollAccumulator()
+        #expect(slow.add(precise(0, 10, at: 0, phase: .began), pointsPerStep: ScrollAccumulator.stepSize(speed: 0.25)) == nil)
+        #expect(slow.pendingY == 0.25)
+    }
+
+    @Test func aNotchedEventIgnoresTheStepSize() {
+        let notch = ScrollWheelInput(deltaX: 0, deltaY: 0.3, lineDeltaX: 0, lineDeltaY: 1)
+        let spin = ScrollWheelInput(deltaX: -2.2, deltaY: 6.5, lineDeltaX: -2, lineDeltaY: 7)
+        for speed in [0.25, 1, 2, 4] {
+            var accumulator = ScrollAccumulator()
+            let size = ScrollAccumulator.stepSize(speed: speed)
+            let slow = accumulator.add(notch, pointsPerStep: size)
+            #expect(slow?.deltaX == 0 && slow?.deltaY == 1)
+            let fast = accumulator.add(spin, pointsPerStep: size)
+            #expect(fast?.deltaX == -2 && fast?.deltaY == 7)
+        }
     }
 
     @Test func theDefaultScaleIsTenPointsPerStep() {

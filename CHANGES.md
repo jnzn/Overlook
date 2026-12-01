@@ -71,6 +71,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Horizontal scrolling**: went to the target backwards; the Mac and USB disagree on which way is positive.
 - **Natural Scrolling**: this Mac's Natural Scrolling was passed on, so a target with its own setting applied a second one. Overlook now sends the physical direction and the target applies its own preference.
 - **Trackpad scrolling**: a trackpad's point deltas went out as wheel steps, so trackpad scrolling ran far too fast on the target. They are now gathered at 10 points per wheel step.
+- **Trackpad scroll speed**: the 10 points per wheel step could not be changed, and suited some targets better than others. **Settings › Input › Trackpad scroll speed** sets it, from 0.25× to 4× in 0.25 steps (1× is 10 points per step, 2× is 5). A notched wheel still sends one step per click.
 - **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
 - **macOS shortcuts**: `⌘Tab`, `⌘Space`, Mission Control and the screenshot keys were always acted on by macOS. They can now go to the target instead, with **Keyboard › macOS Shortcuts Go to Target** or **Settings › Input**.
 - **Unused input path**: keys, clicks, moves and scrolls had a second way out, over a WebRTC data channel the device never opens, which nothing ever selected. It is gone, with the data channel; all input goes over the HID socket.

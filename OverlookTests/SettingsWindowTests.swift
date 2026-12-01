@@ -54,7 +54,8 @@ struct SettingsWindowTests {
             "overlook.capture.showsRegionOutline",
         ])
         #expect(SettingsTab.input.storedKeys == [
-            "overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput", "overlook.input.sendSystemShortcuts",
+            "overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput",
+            "overlook.input.trackpadScrollSpeed", "overlook.input.sendSystemShortcuts",
         ])
         #expect(SettingsTab.network.storedKeys == ["overlook.network.mediaAddresses"])
     }
@@ -80,6 +81,7 @@ struct SettingsWindowTests {
         let input = InputPreferences(defaults: defaults)
         input.relativeSensitivity = 1.75
         input.useUnacceleratedRelativeInput = true
+        input.trackpadScrollSpeed = 2.5
         input.sendsSystemShortcuts = true
 
         let network = NetworkPreferences(defaults: defaults)
@@ -93,6 +95,17 @@ struct SettingsWindowTests {
         #expect(defaults.string(forKey: "overlook.audio.playbackScope") == "allWindows")
         #expect(defaults.string(forKey: "overlook.network.mediaAddresses") == "all")
         #expect(defaults.double(forKey: "overlook.relativeMouseSensitivity") == 1.75)
+        #expect(defaults.double(forKey: "overlook.input.trackpadScrollSpeed") == 2.5)
+    }
+
+    @Test func theScrollingSectionsText() {
+        #expect(ScrollingSettingsText.header == "Scrolling")
+        #expect(ScrollingSettingsText.slider == "Trackpad scroll speed")
+        #expect([ScrollingSettingsText.slower, ScrollingSettingsText.faster] == ["Slower", "Faster"])
+        #expect(ScrollingSettingsText.value(1) == "1.00×")
+        #expect(ScrollingSettingsText.value(0.25) == "0.25×")
+        #expect(ScrollingSettingsText.value(4) == "4.00×")
+        #expect(ScrollingSettingsText.footer == "For trackpads and Magic Mouse. A mouse with a clicky wheel sends one step per click. Applies at once in every window.")
     }
 
     @Test func theWindowUsesTheAppsSharedSettingsObjects() {
