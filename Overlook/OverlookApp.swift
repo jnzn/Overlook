@@ -117,6 +117,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         menuBarAgent?.setup()
+        // The connected KVMs' pictures for the menu-bar popover.
+        sessionRegistry.thumbnails.startSamplingLiveVideo()
         
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)

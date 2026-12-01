@@ -484,6 +484,8 @@ class MenuBarAgent: NSObject, ObservableObject {
         }
         
         popover?.show(relativeTo: statusItem.button!.bounds, of: statusItem.button!, preferredEdge: .minY)
+        // Fresh pictures of the connected KVMs' screens as the popover opens.
+        registry.thumbnails.sampleLiveVideo()
     }
 
     /// The popover's device list, showing `connection` — the active session's — as connected.
@@ -493,6 +495,7 @@ class MenuBarAgent: NSObject, ObservableObject {
                 kvmDeviceManager: kvmDeviceManager,
                 registry: registry,
                 menuState: menuState,
+                thumbnails: registry.thumbnails,
                 onShowSession: { [weak self] session in
                     session.bringWindowForward()
                     self?.closePopover()
@@ -862,6 +865,8 @@ struct MenuBarView: View {
     let registry: SessionRegistry
     /// Changes whenever a session connects or disconnects, which redraws the list.
     @ObservedObject var menuState: StatusMenuState
+    /// The connected KVMs' pictures, which redraw their rows as they change.
+    @ObservedObject var thumbnails: ScreenThumbnailStore
 
     /// Brings forward the window showing a device.
     let onShowSession: (ConsoleSession) -> Void
@@ -901,6 +906,7 @@ struct MenuBarView: View {
                                 isConnected: connectedSession != nil,
                                 hasWindow: windowSession != nil,
                                 firmwareUpdate: connectedSession?.connection.firmware.flatMap { $0.isUpdateAvailable ? $0.latest : nil },
+                                thumbnail: connectedSession == nil ? nil : thumbnails.display(for: device),
                                 onShow: {
                                     if let windowSession { onShowSession(windowSession) }
                                 },
@@ -940,8 +946,9 @@ struct MenuBarView: View {
 }
 
 /// One KVM in the menu-bar popover: its name and address, a firmware update when one is on
-/// offer, Show (only while a window shows it) and Connect or Disconnect. Forgetting or removing a
-/// device is in the window's Connections panel.
+/// offer, Show (only while a window shows it) and Connect or Disconnect. A connected KVM has a
+/// picture of its screen on the left, with its name, address, the picture's age and the buttons
+/// beside it. Forgetting or removing a device is in the window's Connections panel.
 struct MenuBarDeviceRow: View {
     let device: KVMDevice
 
@@ -950,29 +957,41 @@ struct MenuBarDeviceRow: View {
     let hasWindow: Bool
     /// The version on offer while the connected KVM has a firmware update; nil otherwise.
     let firmwareUpdate: String?
+    /// The connected KVM's picture; nil for a KVM that is not connected.
+    let thumbnail: ScreenThumbnailDisplay?
     let onShow: () -> Void
     let onConnect: () -> Void
     let onDisconnect: () -> Void
 
+    static let thumbnailSize = CGSize(width: 96, height: 60)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(device.displayName)
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
+            if let thumbnail {
+                // The picture on the left; the buttons go under the name so the row stays as
+                // wide as the popover.
+                HStack(alignment: .top, spacing: 10) {
+                    ScreenThumbnailView(display: thumbnail, size: Self.thumbnailSize)
 
-                    Text(device.address.labelWithTag)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        names
+
+                        HStack {
+                            buttons
+                        }
+                        .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .layoutPriority(1)
+            } else {
+                HStack {
+                    names
+                        .layoutPriority(1)
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-                buttons
+                    buttons
+                }
             }
 
             // Under the row, across its width, so it reads on one line.
@@ -989,6 +1008,20 @@ struct MenuBarDeviceRow: View {
         .padding(.vertical, 6)
         .background(Color(NSColor.controlBackgroundColor))
         .cornerRadius(6)
+    }
+
+    private var names: some View {
+        VStack(alignment: .leading) {
+            Text(device.displayName)
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .lineLimit(1)
+
+            Text(device.address.labelWithTag)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
     }
 
     @ViewBuilder

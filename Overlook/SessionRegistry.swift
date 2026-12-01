@@ -18,6 +18,8 @@ final class SessionRegistry: ObservableObject {
 
     /// The device catalog every session shares.
     let catalog: KVMDeviceManager
+    /// The latest picture of each connected KVM's screen, for the menu-bar popover.
+    let thumbnails: ScreenThumbnailStore
 
     /// Opens one more console window. The app delegate has no way to open a SwiftUI window
     /// itself, so a window hands over its `openWindow` action when it appears.
@@ -37,6 +39,8 @@ final class SessionRegistry: ObservableObject {
     ) {
         self.catalog = catalog
         self.sessionFactory = makeSession
+        thumbnails = ScreenThumbnailStore(catalog: catalog)
+        thumbnails.attach(to: self)
     }
 
     /// Every session quitting has to shut down: the open windows' and any still waiting for theirs.
