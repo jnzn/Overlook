@@ -391,8 +391,11 @@ struct SessionRecorderFileTests {
         #expect(description.mFormatID == kAudioFormatMPEG4AAC)
         #expect(description.mSampleRate == 48_000)
         #expect(description.mChannelsPerFrame == 2)
+        // The file holds the second of samples. The recording's duration also counts the lead-in
+        // before the first buffer (50 ms plus the recorder's setup, which runs longer when the
+        // whole suite is busy), and the file may leave that lead-in out.
         let fileDuration = try await asset.load(.duration).seconds
-        #expect(abs(fileDuration - result.duration) < 0.1, "\(fileDuration)")
+        #expect(fileDuration >= 1.0 - 0.02 && fileDuration <= result.duration + 0.02, "\(fileDuration) vs \(result.duration)")
         #expect(try majorBrand(result.url) == "M4A ")
     }
 
