@@ -364,8 +364,21 @@ final class OverlookNotifier {
     ) -> Task<Void, Never>? {
         guard Self.shouldSend(isEnabled: preferences.isEnabled, isEventEnabled: preferences.isOn(event.kind), context: context),
               let body = event.body() else { return nil }
-        let notification = OverlookNotification(identifier: UUID().uuidString, title: title, body: body, target: target)
+        let notification = OverlookNotification(identifier: Self.identifier(for: event, target: target), title: title, body: body, target: target)
         return Task { await self.deliver(notification) }
+    }
+
+    /// A connection's state (dropped, given up, picture back) replaces the window's last one of
+    /// its kind, so a link that keeps dropping leaves one notification, not a stack. A job's end
+    /// is news of its own each time.
+    nonisolated static func identifier(for event: OverlookNotificationEvent, target: NotificationTarget) -> String {
+        switch event.kind {
+        case .pictureBack, .disconnect:
+            let owner = target.sessionID?.uuidString ?? target.deviceID ?? "overlook"
+            return "\(owner).\(event.kind.rawValue)"
+        case .typing, .transfer, .timeLapse:
+            return UUID().uuidString
+        }
     }
 
     /// Hands `notification` to macOS. The first one asks for permission, not the app's launch;

@@ -110,6 +110,19 @@ struct NotificationTextTests {
 struct NotificationDecisionTests {
     private static let looking = NotificationContext(isAppActive: true, isWindowKey: true, isWindowVisible: true)
 
+    @Test func aConnectionsStateReplacesItsLastNotificationAndAJobsDoesNot() {
+        let session = UUID()
+        let target = NotificationTarget(sessionID: session, deviceID: "saved-a")
+        let lost = OverlookNotifier.identifier(for: .connectionLost(reason: "timed out"), target: target)
+        #expect(lost == OverlookNotifier.identifier(for: .reconnectGaveUp(reason: nil), target: target))
+        #expect(lost == OverlookNotifier.identifier(for: .connectionLost(reason: "reset"), target: target))
+        #expect(lost != OverlookNotifier.identifier(for: .pictureBack(noSignalFor: 60), target: target))
+        #expect(lost != OverlookNotifier.identifier(for: .connectionLost(reason: nil), target: NotificationTarget(sessionID: UUID(), deviceID: "saved-a")))
+
+        let upload = OverlookNotificationEvent.transfer(.upload, name: "a.iso", outcome: .finished)
+        #expect(OverlookNotifier.identifier(for: upload, target: target) != OverlookNotifier.identifier(for: upload, target: target))
+    }
+
     @Test func notWhileTheOperatorIsLookingAtTheWindow() {
         #expect(!OverlookNotifier.shouldSend(isEnabled: true, isEventEnabled: true, context: Self.looking))
     }
