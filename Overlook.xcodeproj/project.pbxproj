@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0100016F /* DeviceRepliesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016F /* DeviceRepliesTests.swift */; };
 		0100016E /* CaptureOutputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016E /* CaptureOutputTests.swift */; };
+		1B677FC3605D0847E3A8D523 /* TimeLapseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8022F474CCAE38334225D71F /* TimeLapseTests.swift */; };
 		0100016D /* SessionRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016D /* SessionRecorderTests.swift */; };
 		0100016C /* DeviceTrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016C /* DeviceTrustStoreTests.swift */; };
 		0100016B /* SystemShortcutTapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016B /* SystemShortcutTapTests.swift */; };
@@ -74,6 +75,7 @@
 		0100002A /* SessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002C /* SessionRecorder.swift */; };
 		0100002B /* CaptureManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002D /* CaptureManager.swift */; };
 		0100002C /* CaptureViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002E /* CaptureViews.swift */; };
+		5EE3E317AABF45324A6C446E /* TimeLapse.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07BD5F79DE59A1A650D6D56 /* TimeLapse.swift */; };
 		0100002D /* ConnectionLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002F /* ConnectionLog.swift */; };
 		0100002E /* ConnectionLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000030 /* ConnectionLogView.swift */; };
 		0100002F /* ConnectionLogPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000031 /* ConnectionLogPanel.swift */; };
@@ -178,6 +180,7 @@
 /* Begin PBXFileReference section */
 		0200016F /* DeviceRepliesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceRepliesTests.swift; sourceTree = "<group>"; };
 		0200016E /* CaptureOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureOutputTests.swift; sourceTree = "<group>"; };
+		8022F474CCAE38334225D71F /* TimeLapseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeLapseTests.swift; sourceTree = "<group>"; };
 		0200016D /* SessionRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorderTests.swift; sourceTree = "<group>"; };
 		0200016C /* DeviceTrustStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceTrustStoreTests.swift; sourceTree = "<group>"; };
 		02000163 /* ViewModes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModes.swift; sourceTree = "<group>"; };
@@ -246,6 +249,7 @@
 		0200002C /* SessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorder.swift; sourceTree = "<group>"; };
 		0200002D /* CaptureManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureManager.swift; sourceTree = "<group>"; };
 		0200002E /* CaptureViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureViews.swift; sourceTree = "<group>"; };
+		B07BD5F79DE59A1A650D6D56 /* TimeLapse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeLapse.swift; sourceTree = "<group>"; };
 		0200002F /* ConnectionLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLog.swift; sourceTree = "<group>"; };
 		02000030 /* ConnectionLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogView.swift; sourceTree = "<group>"; };
 		02000031 /* ConnectionLogPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogPanel.swift; sourceTree = "<group>"; };
@@ -413,6 +417,7 @@
 				0200002C /* SessionRecorder.swift */,
 				0200002D /* CaptureManager.swift */,
 				0200002E /* CaptureViews.swift */,
+				B07BD5F79DE59A1A650D6D56 /* TimeLapse.swift */,
 				02000032 /* PanelPresentation.swift */,
 				02000031 /* ConnectionLogPanel.swift */,
 				02000030 /* ConnectionLogView.swift */,
@@ -530,6 +535,7 @@
 				0200016C /* DeviceTrustStoreTests.swift */,
 				0200016D /* SessionRecorderTests.swift */,
 				0200016E /* CaptureOutputTests.swift */,
+				8022F474CCAE38334225D71F /* TimeLapseTests.swift */,
 				0200016F /* DeviceRepliesTests.swift */,
 				02000169 /* CtrlAltDeleteTests.swift */,
 				02000168 /* WindowSizeMenuTests.swift */,
@@ -708,6 +714,7 @@
 				0100002A /* SessionRecorder.swift in Sources */,
 				0100002B /* CaptureManager.swift in Sources */,
 				0100002C /* CaptureViews.swift in Sources */,
+				5EE3E317AABF45324A6C446E /* TimeLapse.swift in Sources */,
 				01000030 /* PanelPresentation.swift in Sources */,
 				0100002F /* ConnectionLogPanel.swift in Sources */,
 				0100002E /* ConnectionLogView.swift in Sources */,
@@ -819,6 +826,7 @@
 				0100016C /* DeviceTrustStoreTests.swift in Sources */,
 				0100016D /* SessionRecorderTests.swift in Sources */,
 				0100016E /* CaptureOutputTests.swift in Sources */,
+				1B677FC3605D0847E3A8D523 /* TimeLapseTests.swift in Sources */,
 				0100016F /* DeviceRepliesTests.swift in Sources */,
 				01000169 /* CtrlAltDeleteTests.swift in Sources */,
 				01000168 /* WindowSizeMenuTests.swift in Sources */,

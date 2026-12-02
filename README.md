@@ -226,6 +226,21 @@ To type slowly to one KVM every time, click **Edit…** next to it in the Connec
 - Files land in `~/Pictures/Overlook` and `~/Movies/Overlook` under timestamped names (folders and codec are in Settings › Capture); a toast with **Show** appears after each save.
 - **Capture region** (dashed-rectangle button): Drag a rectangle on the screen to only capture a portion of the window in screenshots and recordings. The region lasts until you turn it off or quit Overlook.
 
+#### Time-lapse
+
+A time-lapse takes one picture of the target's screen every few seconds, so you can watch a long install or a reboot without sitting in front of it. Start one with **Time-lapse…** at the bottom of the record button's menu, or **Capture › Time-lapse…**, while the window shows video. The sheet asks:
+
+- **One picture every** 1 to 3600 seconds (10 by default).
+- **Save as**: **Video** (the default) or **Images**. A video plays **Video speed** pictures per second (10 by default); the line beside it says how long an hour of pictures plays for, "(1 h → 36 s)" with the defaults.
+- **Stop**: **When I stop it** (the default), **After 15 minutes**, **After 1 hour**, **After 4 hours**, or **When the picture comes back after No Signal**, which takes one more picture 2 seconds after the target's picture is back and then stops.
+- **Skip pictures when nothing changed** (off): a picture that looks the same as the last one kept is left out.
+
+The sheet also says whether the pictures are of the whole screen or the capture region, and where they're saved. Overlook remembers your choices on this Mac.
+
+A video goes in the Recordings folder as "Rack 3 time-lapse 2026-12-02 14.05.mp4", H.264 or HEVC as Settings › Capture says, with no sound. Images go in a new folder of that name in the Screenshots folder, as 00001.png, 00002.png and so on. Each picture is the frame a screenshot would save at that moment, capture region included, whether or not the window can be seen.
+
+While it runs, a clock with "42 · 7:00" (pictures kept · time since it started) sits next to the record button, in the toolbar and in the full-screen controls bar; click it to stop. **Capture › Stop Time-lapse** does the same. A time-lapse can run alongside a recording. Disconnecting, closing the window (which asks first, as it does while recording) or quitting stops it and saves what was taken. Once it's saved, a toast with **Show** appears, and, if turned on in **Settings › General › Notifications**, a notification: "Time-lapse of Rack 3 saved: Rack 3 time-lapse 2026-12-02 14.05.mp4." A time-lapse that took no pictures saves nothing.
+
 ### Files on the KVM
 
 The KVM has storage of its own. The toolbar's drive button (also in the full-screen controls bar, and View › Show Files Panel) opens the **Files** panel, which shows what's on it, how much space is used, and the files themselves with their sizes and dates.

@@ -63,8 +63,8 @@ enum OverlookNotificationEvent: Equatable {
     case typing(Typing, JobOutcome)
     /// A file transfer ended. `name` is the file's name on the KVM.
     case transfer(Transfer, name: String, outcome: JobOutcome)
-    /// A time-lapse ended. `name` is what it was saved as.
-    case timeLapse(name: String, outcome: JobOutcome)
+    /// A time-lapse ended. `kvm` is the KVM's name and `name` the file or folder it was saved as.
+    case timeLapse(kvm: String, name: String, outcome: JobOutcome)
 
     enum Typing: Equatable {
         case paste(characters: Int)
@@ -132,14 +132,14 @@ enum OverlookNotificationEvent: Equatable {
             case (.kvmDownload, .failed(let reason)):
                 return Self.sentence("The KVM's download of \(name) failed: \(reason)")
             }
-        case .timeLapse(let name, let outcome):
+        case .timeLapse(let kvm, let name, let outcome):
             switch outcome {
             case .stopped:
                 return nil
             case .finished:
-                return "Time-lapse “\(name)” finished."
+                return Self.sentence("Time-lapse of \(kvm) saved: \(name)")
             case .failed(let reason):
-                return Self.sentence("Time-lapse “\(name)” failed: \(reason)")
+                return Self.sentence("Time-lapse of \(kvm) not saved: \(reason)")
             }
         }
     }
@@ -471,7 +471,7 @@ extension ConsoleSession {
     /// Sends `event` from this window, if anything is to be sent (`OverlookNotifier.post`). Every
     /// producer goes through here; a later change posts its own events the same way:
     /// `session.notify(.transfer(.kvmDownload, name: "debian-13.iso", outcome: .finished))` or
-    /// `session.notify(.timeLapse(name: name, outcome: .finished))`.
+    /// `session.notify(.timeLapse(kvm: "Rack 3", name: name, outcome: .finished))`.
     func notify(_ event: OverlookNotificationEvent) {
         if case .reconnectGaveUp = event {
             // A picture that comes back after the operator's Reconnect is theirs, not news.

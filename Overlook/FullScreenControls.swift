@@ -49,6 +49,7 @@ enum FullScreenControlsLayout {
 /// `FullScreenControlsVisibility`'s; `FullScreenControlsModel` feeds it.
 struct FullScreenControls: View {
     @ObservedObject var model: FullScreenControlsModel
+    @EnvironmentObject private var captureManager: CaptureManager
     let isConnected: Bool
     let onConnections: () -> Void
     let onLog: () -> Void
@@ -93,11 +94,15 @@ struct FullScreenControls: View {
             Divider()
                 .frame(height: 18)
 
-            // Capture: region, screenshot, record and what a recording keeps.
+            // Capture: region, screenshot, record and what a recording keeps, and a running
+            // time-lapse.
             CaptureRegionToggle(isConnected: isConnected)
             ScreenshotButton()
             RecordingButton()
             RecordingModePicker()
+            if let timeLapse = captureManager.timeLapse {
+                TimeLapseStatusButton(timeLapse: timeLapse, onStop: { captureManager.stopTimeLapse() })
+            }
 
             Divider()
                 .frame(height: 18)

@@ -86,9 +86,12 @@ struct NotificationTextTests {
     }
 
     @Test func timeLapses() {
-        #expect(body(.timeLapse(name: "Build 2026-12-01", outcome: .finished)) == "Time-lapse “Build 2026-12-01” finished.")
-        #expect(body(.timeLapse(name: "Build", outcome: .failed("the disk is full"))) == "Time-lapse “Build” failed: the disk is full.")
-        #expect(body(.timeLapse(name: "Build", outcome: .stopped)) == nil)
+        #expect(body(.timeLapse(kvm: "Rack 3", name: "Rack 3 time-lapse 2026-12-01 14.05.mp4", outcome: .finished))
+            == "Time-lapse of Rack 3 saved: Rack 3 time-lapse 2026-12-01 14.05.mp4.")
+        #expect(body(.timeLapse(kvm: "Rack 3", name: "Rack 3 time-lapse 2026-12-01 14.05", outcome: .finished))
+            == "Time-lapse of Rack 3 saved: Rack 3 time-lapse 2026-12-01 14.05.")
+        #expect(body(.timeLapse(kvm: "Rack 3", name: "Build", outcome: .failed("the disk is full"))) == "Time-lapse of Rack 3 not saved: the disk is full.")
+        #expect(body(.timeLapse(kvm: "Rack 3", name: "Build", outcome: .stopped)) == nil)
     }
 
     @Test func eachEventHasItsSettingsSwitch() {
@@ -97,7 +100,7 @@ struct NotificationTextTests {
         #expect(OverlookNotificationEvent.reconnectGaveUp(reason: nil).kind == .disconnect)
         #expect(OverlookNotificationEvent.typing(.snippet(name: "x"), .finished).kind == .typing)
         #expect(OverlookNotificationEvent.transfer(.kvmDownload, name: "x", outcome: .finished).kind == .transfer)
-        #expect(OverlookNotificationEvent.timeLapse(name: "x", outcome: .finished).kind == .timeLapse)
+        #expect(OverlookNotificationEvent.timeLapse(kvm: "Rack 3", name: "x", outcome: .finished).kind == .timeLapse)
     }
 }
 
@@ -285,11 +288,11 @@ struct NotifierTests {
     }
 
     @Test func theTimeLapseIsOffUntilTurnedOn() async {
-        let event = OverlookNotificationEvent.timeLapse(name: "Build", outcome: .finished)
+        let event = OverlookNotificationEvent.timeLapse(kvm: "Rack 3", name: "Build", outcome: .finished)
         #expect(notifier.post(event, title: "x", target: Self.target, context: Self.away) == nil)
         preferences.set(.timeLapse, isOn: true)
         await notifier.post(event, title: "x", target: Self.target, context: Self.away)?.value
-        #expect(center.added.map(\.body) == ["Time-lapse “Build” finished."])
+        #expect(center.added.map(\.body) == ["Time-lapse of Rack 3 saved: Build."])
     }
 
     @Test func theClickedNotificationsTargetComesBackFromItsUserInfo() {

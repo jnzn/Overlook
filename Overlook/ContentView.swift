@@ -508,6 +508,17 @@ struct ContentView: View {
         .sheet(isPresented: $isShowingOCRResult) {
             OCRResultView(selectedText: $selectedText)
         }
+        .sheet(isPresented: $captureManager.isTimeLapseSheetShown) {
+            TimeLapseSheet(
+                deviceName: captureManager.timeLapseDeviceName,
+                settings: captureManager.timeLapseSettings,
+                hasCaptureRegion: captureManager.captureRegion != nil,
+                recordingsFolder: captureManager.recordingsFolder,
+                screenshotsFolder: captureManager.screenshotsFolder,
+                onCancel: { captureManager.isTimeLapseSheetShown = false },
+                onStart: { settings in _ = captureManager.startTimeLapse(settings) }
+            )
+        }
         .sheet(isPresented: $showingManualConnect) {
             ManualConnectSheet(
                 isPresented: $showingManualConnect,
@@ -694,6 +705,10 @@ struct ContentView: View {
 
                 if captureManager.isRecording {
                     RecordingElapsedLabel(clock: captureManager.clock)
+                }
+
+                if let timeLapse = captureManager.timeLapse {
+                    TimeLapseStatusButton(timeLapse: timeLapse, onStop: { captureManager.stopTimeLapse() })
                 }
             }
 

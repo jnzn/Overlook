@@ -239,6 +239,7 @@ final class ConsoleSession: ObservableObject {
         webRTCManager.notify = notify
         inputManager.notify = notify
         files.notify = notify
+        captureManager.notify = notify
         // The picture is back once frames flow again after a No Signal.
         Publishers.CombineLatest3(
             webRTCManager.$isTargetSignalLost,
@@ -739,13 +740,30 @@ final class ConsoleSession: ObservableObject {
         case close
         /// Connected, or connecting: the session disconnects as the window closes.
         case disconnectAndClose
-        /// A recording is running. Closing would end it, so the operator is asked first.
-        case confirmStopRecording(deviceName: String)
+        /// A recording or a time-lapse is running (`running` says which). Closing would end it, so
+        /// the operator is asked first.
+        case confirmStopRecording(deviceName: String, running: RunningCapture = .recording)
     }
 
-    static func closeDecision(device: KVMDevice?, isConnecting: Bool, isRecording: Bool) -> CloseDecision {
-        if isRecording {
-            return .confirmStopRecording(deviceName: device?.displayName ?? "Overlook")
+    /// What closing a window would stop.
+    enum RunningCapture: Equatable {
+        case recording
+        case timeLapse
+        case both
+
+        init?(isRecording: Bool, isTimeLapseRunning: Bool) {
+            switch (isRecording, isTimeLapseRunning) {
+            case (true, true): self = .both
+            case (true, false): self = .recording
+            case (false, true): self = .timeLapse
+            case (false, false): return nil
+            }
+        }
+    }
+
+    static func closeDecision(device: KVMDevice?, isConnecting: Bool, isRecording: Bool, isTimeLapseRunning: Bool = false) -> CloseDecision {
+        if let running = RunningCapture(isRecording: isRecording, isTimeLapseRunning: isTimeLapseRunning) {
+            return .confirmStopRecording(deviceName: device?.displayName ?? "Overlook", running: running)
         }
         if device != nil || isConnecting {
             return .disconnectAndClose
@@ -757,15 +775,17 @@ final class ConsoleSession: ObservableObject {
         Self.closeDecision(
             device: connection.connectedDevice,
             isConnecting: connectingAddress != nil,
-            isRecording: captureManager.isRecording
+            isRecording: captureManager.isRecording,
+            isTimeLapseRunning: captureManager.timeLapse != nil
         )
     }
 
-    /// The operator confirmed closing a window that is recording. The recording is finished first
-    /// — an MP4 that is never finalized has no index and will not play — and then the session
-    /// disconnects; the window closes after that.
+    /// The operator confirmed closing a window that is recording or making a time-lapse. Both are
+    /// finished first — an MP4 that is never finalized has no index and will not play — and then
+    /// the session disconnects; the window closes after that.
     func stopRecordingAndDisconnect() async {
         await captureManager.finishRecordingForTermination()
+        await captureManager.finishTimeLapseForTermination()
         disconnect()
     }
 
@@ -781,11 +801,12 @@ final class ConsoleSession: ObservableObject {
         attach(to: nil)
     }
 
-    /// The quit path for this session. A running recording is finalized first — an unfinished MP4
-    /// has no index and will not play — then held keys and buttons are released on the remote,
-    /// and the video session is hung up rather than left to time out on the device.
+    /// The quit path for this session. A running recording and time-lapse are finalized first — an
+    /// unfinished MP4 has no index and will not play — then held keys and buttons are released on
+    /// the remote, and the video session is hung up rather than left to time out on the device.
     func shutDownForTermination() async {
         await captureManager.finishRecordingForTermination()
+        await captureManager.finishTimeLapseForTermination()
         logOperatorDisconnect()
         await link.shutDown(self)
     }
