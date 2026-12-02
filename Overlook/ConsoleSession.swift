@@ -29,6 +29,11 @@ final class ConsoleSession: ObservableObject {
     /// This session's handle on the connection log, which tags every line with the session and
     /// its device. Each of its objects that logs is handed this one.
     let log: SessionLog
+    /// Sends this window's macOS notifications (`notify`); the app's, or none for a session made
+    /// under the test host unless a test hands one.
+    let notifier: OverlookNotifier?
+    /// How long the target has had no signal, for "The target's picture is back".
+    var noSignalTimer = NoSignalTimer()
 
     /// Asks this session's window to toggle OCR copy mode. OCR mode is that window's view state;
     /// the chord that toggles it, and the menu-bar item, reach it through here.
@@ -98,6 +103,7 @@ final class ConsoleSession: ObservableObject {
     /// capture and connection settings are the app's shared objects when `defaults` is the app's, and objects of
     /// their own on a test's scratch suite otherwise; a test that wants two sessions on one
     /// settings object passes it. `ocrManager` is for tests as well: the app's reads with Vision.
+    /// So is `notifier`: the app's sessions share `OverlookNotifier.shared`.
     init(
         catalog: KVMDeviceManager,
         defaults: UserDefaults = AppEnvironment.defaults,
@@ -107,13 +113,16 @@ final class ConsoleSession: ObservableObject {
         capturePreferences: CapturePreferences? = nil,
         connectionPreferences: ConnectionPreferences? = nil,
         connectionLog: ConnectionLog? = nil,
-        ocrManager: OCRManager? = nil
+        ocrManager: OCRManager? = nil,
+        notifier: OverlookNotifier? = nil
     ) {
         // Made here rather than as the default argument, which is evaluated outside the main actor.
         self.link = link ?? LiveSessionLink()
         self.catalog = catalog
         let log = SessionLog(destination: connectionLog ?? .shared)
         self.log = log
+        // A test's session must never ask macOS for permission or post to Notification Center.
+        self.notifier = notifier ?? (AppEnvironment.isHostingTests ? nil : .shared)
         let connection = SessionConnection(catalog: catalog, log: log)
         let webRTCManager = WebRTCManager(audioPreferences: audioPreferences, log: log)
         self.connection = connection
@@ -221,6 +230,25 @@ final class ConsoleSession: ObservableObject {
         inputManager.onLocalShortcut = { [weak self] shortcut in
             self?.perform(shortcut)
         }
+
+        // macOS notifications: the stream's drops, long pastes and snippets, and uploads come
+        // here, which names the KVM and decides with its window (`OverlookNotifier`).
+        let notify: (OverlookNotificationEvent) -> Void = { [weak self] event in
+            self?.notify(event)
+        }
+        webRTCManager.notify = notify
+        inputManager.notify = notify
+        files.notify = notify
+        // The picture is back once frames flow again after a No Signal.
+        Publishers.CombineLatest3(
+            webRTCManager.$isTargetSignalLost,
+            webRTCManager.$isStreamStalled,
+            webRTCManager.$isConnected
+        )
+        .sink { [weak self] signalLost, stalled, connected in
+            self?.followTargetSignal(isSignalLost: signalLost, isPictureShowing: connected && !stalled && !signalLost)
+        }
+        .store(in: &cancellables)
 
         // The full-screen controls bar: Escape and a click on the video take it down before
         // either can reach the target, and a pointer captured in relative mode is let go as it
@@ -599,6 +627,8 @@ final class ConsoleSession: ObservableObject {
     /// device the console has gone, forget the device, and release whatever is still held on it.
     func disconnect() {
         logOperatorDisconnect()
+        // A No Signal the operator disconnected from does not end in "picture is back" next time.
+        noSignalTimer.reset()
         link.hangUp(self)
         connection.disconnectFromDevice()
         link.stopInput(self)

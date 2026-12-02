@@ -48,6 +48,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general:
             return [AppAppearance.key, ConnectionPreferences.Keys.wakeDisplayOnConnect]
+                + NotificationPreferences.Keys.all
         case .audio:
             return [
                 AudioPreferences.Keys.audioEnabled,
@@ -154,6 +155,7 @@ struct OverlookSettingsView: View {
     let network: NetworkPreferences
     let connection: ConnectionPreferences
     let snippets: SnippetPreferences
+    let notifications: NotificationPreferences
     @StateObject private var sessions: SettingsSessionsModel
     @StateObject private var paneHeights = SettingsPaneHeights()
 
@@ -167,7 +169,8 @@ struct OverlookSettingsView: View {
         input: InputPreferences? = nil,
         network: NetworkPreferences? = nil,
         connection: ConnectionPreferences? = nil,
-        snippets: SnippetPreferences? = nil
+        snippets: SnippetPreferences? = nil,
+        notifications: NotificationPreferences? = nil
     ) {
         self.audio = audio ?? .shared
         self.capture = capture ?? .shared
@@ -175,6 +178,7 @@ struct OverlookSettingsView: View {
         self.network = network ?? .shared
         self.connection = connection ?? .shared
         self.snippets = snippets ?? .shared
+        self.notifications = notifications ?? .shared
         _sessions = StateObject(wrappedValue: SettingsSessionsModel(registry: registry))
     }
 
@@ -193,7 +197,7 @@ struct OverlookSettingsView: View {
     private func pane(for tab: SettingsTab) -> some View {
         switch tab {
         case .general:
-            GeneralSettingsPane(connection: connection)
+            GeneralSettingsPane(connection: connection, notifications: notifications)
         case .audio:
             AudioSettingsPane(preferences: audio, sessions: sessions)
         case .capture:
@@ -297,10 +301,11 @@ private struct SettingsCaption: View {
 
 private struct GeneralSettingsPane: View {
     @ObservedObject var connection: ConnectionPreferences
+    let notifications: NotificationPreferences
     @AppStorage(AppAppearance.key) private var appAppearance: String = AppAppearance.system.rawValue
 
     var body: some View {
-        SettingsPane(tab: .general, fallbackHeight: 180) {
+        SettingsPane(tab: .general, fallbackHeight: 470) {
             Section {
                 Picker("App appearance", selection: $appAppearance) {
                     ForEach(AppAppearance.allCases) { appearance in
@@ -319,6 +324,53 @@ private struct GeneralSettingsPane: View {
             } footer: {
                 SettingsCaption("Sends one Shift key press after each connect. Off by default.")
             }
+
+            NotificationsSettingsSection(preferences: notifications)
+        }
+    }
+}
+
+/// Settings › General › Notifications: Send notifications, the line saying macOS blocks them when
+/// it does, and one switch per event, greyed out while Send notifications is off.
+private struct NotificationsSettingsSection: View {
+    @ObservedObject var preferences: NotificationPreferences
+    @StateObject private var permission = NotificationPermissionModel()
+
+    var body: some View {
+        Section {
+            Toggle(NotificationSettingsText.toggle, isOn: $preferences.isEnabled)
+            if permission.isBlocked {
+                HStack(spacing: 8) {
+                    Text(NotificationSettingsText.blocked)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(NotificationSettingsText.openSettings) {
+                        permission.openSystemSettings()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            ForEach(NotificationKind.allCases) { kind in
+                Toggle(kind.settingTitle, isOn: Binding(
+                    get: { preferences.isOn(kind) },
+                    set: { preferences.set(kind, isOn: $0) }
+                ))
+                .padding(.leading, 20)
+                .disabled(!preferences.isEnabled)
+            }
+        } header: {
+            Text(NotificationSettingsText.header)
+        } footer: {
+            SettingsCaption(NotificationSettingsText.footer)
+        }
+        // Coming back from System Settings, the Settings window becomes key again.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await permission.refresh() }
+        }
+        .task {
+            await permission.refresh()
         }
     }
 }

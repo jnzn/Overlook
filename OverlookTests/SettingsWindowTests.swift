@@ -43,7 +43,12 @@ struct SettingsWindowTests {
     /// The keys are the ones these settings were stored under before they moved, so every value
     /// carries over as it was.
     @Test func eachTabsControlsUseTheKeysTheSettingsAlwaysHad() {
-        #expect(SettingsTab.general.storedKeys == ["overlook.appAppearance", "overlook.connection.wakeDisplayOnConnect"])
+        #expect(SettingsTab.general.storedKeys == [
+            "overlook.appAppearance", "overlook.connection.wakeDisplayOnConnect",
+            "overlook.notifications.enabled", "overlook.notifications.pictureBack",
+            "overlook.notifications.disconnect", "overlook.notifications.typing",
+            "overlook.notifications.transfer", "overlook.notifications.timeLapse",
+        ])
         #expect(SettingsTab.audio.storedKeys == [
             "overlook.audio.enabled", "overlook.audio.playbackScope", "overlook.audio.micEnabled",
             "overlook.audio.inputDeviceUID", "overlook.audio.outputDeviceUID",
@@ -117,6 +122,7 @@ struct SettingsWindowTests {
         #expect(view.network === NetworkPreferences.shared)
         #expect(view.connection === ConnectionPreferences.shared)
         #expect(view.snippets === SnippetPreferences.shared)
+        #expect(view.notifications === NotificationPreferences.shared)
     }
 
     @Test func theTestHostHasNoSettingsWindowOpen() {

@@ -5,6 +5,7 @@ import WebRTC
 import Vision
 import Network
 import Combine
+import UserNotifications
 
 @main
 struct OverlookApp: App {
@@ -99,6 +100,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let sessionRegistry = SessionRegistry(catalog: kvmDeviceManager)
         self.sessionRegistry = sessionRegistry
         audioRouter = SessionAudioRouter(registry: sessionRegistry, preferences: .shared)
+        notificationClicks = NotificationClickHandler { target in
+            _ = OverlookNotifier.shared.open(target)
+        }
         super.init()
         Self.launched = self
     }
@@ -108,11 +112,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingLinks: [URL] = []
     /// Keeps Shortcuts' list of saved KVMs current (`OverlookShortcuts.follow`).
     private var shortcutsSubscription: AnyCancellable?
+    /// macOS's delegate for Overlook's notifications: a click brings the KVM's window forward.
+    /// Held here, as macOS holds its delegate weakly.
+    private let notificationClicks: NotificationClickHandler
 
     private var isTerminating = false
     private var hasRepliedToTermination = false
     /// Longest the app waits for the HID release and socket close before quitting anyway.
     private static let terminationGraceNanoseconds: UInt64 = 3_000_000_000
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard !AppEnvironment.isHostingTests else { return }
+        // Before launching finishes, so that the click on a notification that launched Overlook
+        // is delivered too. Nothing asks for permission here: the first notification does.
+        OverlookNotifier.shared.registry = sessionRegistry
+        UNUserNotificationCenter.current().delegate = notificationClicks
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hosting the tests, the app adds no status item and leaves Xcode in front.

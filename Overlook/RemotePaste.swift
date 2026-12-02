@@ -49,17 +49,31 @@ final class RemotePasteQueue {
 
     /// Queues `text` to be typed after any paste already queued, and after `after` when given (the
     /// HID command that lets go of ⇧ on the target). Returns the paste's task, which ends when the
-    /// paste is done, has failed, or was stopped.
+    /// paste is done, has failed, or was stopped, after `onEnd` has been told which.
     @discardableResult
-    func enqueue(_ text: String, to client: GLKVMClient, log: SessionLog, after: Task<Void, Never>? = nil, slow: Bool = false) -> Task<Void, Never> {
-        let typing = enqueueTyping(text, to: client, log: log, after: after, slow: slow)
+    func enqueue(
+        _ text: String,
+        to client: GLKVMClient,
+        log: SessionLog,
+        after: Task<Void, Never>? = nil,
+        slow: Bool = false,
+        onEnd: ((JobOutcome) -> Void)? = nil
+    ) -> Task<Void, Never> {
+        let typing = enqueueTyping(text, to: client, log: log, after: after, slow: slow, onEnd: onEnd)
         return Task { _ = await typing.value }
     }
 
     /// The same, with a task that says whether all of the text was typed: false when it failed or
     /// was stopped. A snippet's text goes this way, so its next step waits for the text and a
     /// failure ends the snippet.
-    func enqueueTyping(_ text: String, to client: GLKVMClient, log: SessionLog, after: Task<Void, Never>? = nil, slow: Bool = false) -> Task<Bool, Never> {
+    func enqueueTyping(
+        _ text: String,
+        to client: GLKVMClient,
+        log: SessionLog,
+        after: Task<Void, Never>? = nil,
+        slow: Bool = false,
+        onEnd: ((JobOutcome) -> Void)? = nil
+    ) -> Task<Bool, Never> {
         let parts = Self.parts(of: text, maxScalars: Self.scalarsPerPart(slow: slow))
         let characterCount = text.count
         let previous = tail
@@ -67,14 +81,15 @@ final class RemotePasteQueue {
         let task = Task<Bool, Never> { [weak self] in
             _ = await previous?.value
             await after?.value
-            let typed = await Self.type(parts, characterCount: characterCount, slow: slow, to: client, log: log) { progress in
+            let outcome = await Self.type(parts, characterCount: characterCount, slow: slow, to: client, log: log) { progress in
                 self?.onProgress?(progress)
             }
             self?.pastes[id] = nil
             if self?.pastes.isEmpty == true {
                 self?.onProgress?(nil)
             }
-            return typed
+            onEnd?(outcome)
+            return outcome == .finished
         }
         pastes[id] = task
         tail = task
@@ -91,7 +106,8 @@ final class RemotePasteQueue {
         onProgress?(nil)
     }
 
-    /// Types the parts in order; true when every one was typed.
+    /// Types the parts in order: finished when every one was typed, stopped when the paste was
+    /// cancelled, failed with the device's error otherwise.
     private static func type(
         _ parts: [String],
         characterCount: Int,
@@ -99,8 +115,8 @@ final class RemotePasteQueue {
         to client: GLKVMClient,
         log: SessionLog,
         report: (Progress) -> Void
-    ) async -> Bool {
-        guard !Task.isCancelled else { return false }
+    ) async -> JobOutcome {
+        guard !Task.isCancelled else { return .stopped }
         var progress = Progress(characterCount: characterCount, partCount: parts.count, partsDone: 0, scalarsPerPart: Self.scalarsPerPart(slow: slow))
         report(progress)
         let keymap = try? await client.getSystemConfig().keymap
@@ -111,7 +127,7 @@ final class RemotePasteQueue {
         for (index, part) in parts.enumerated() {
             guard !Task.isCancelled else {
                 log.notice(.hid, "Paste stopped after part \(index) of \(parts.count)")
-                return false
+                return .stopped
             }
             do {
                 // `slow` is sent only when wanted, so an ordinary paste's request is as it was.
@@ -121,13 +137,13 @@ final class RemotePasteQueue {
             } catch {
                 if Task.isCancelled {
                     log.notice(.hid, "Paste stopped during part \(index + 1) of \(parts.count)")
-                } else {
-                    log.warning(.hid, "Paste to remote failed at part \(index + 1) of \(parts.count): \(error.localizedDescription)")
+                    return .stopped
                 }
-                return false
+                log.warning(.hid, "Paste to remote failed at part \(index + 1) of \(parts.count): \(error.localizedDescription)")
+                return .failed(error.localizedDescription)
             }
         }
-        return true
+        return .finished
     }
 
     /// The size of a paste's parts: smaller for a slow one.

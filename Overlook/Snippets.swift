@@ -494,21 +494,30 @@ final class SnippetRunner {
 
     /// Queues `steps` behind any snippet already queued; its text steps are typed slowly when
     /// `typesSlowly` (`TypingPace`). The task ends when the run is done, has failed, or was
-    /// stopped.
+    /// stopped, after `onEnd` has been told which.
     @discardableResult
-    func enqueue(_ steps: [SnippetStep], name: String, typesSlowly: Bool = false, to output: SnippetOutput, log: SessionLog) -> Task<Void, Never> {
+    func enqueue(
+        _ steps: [SnippetStep],
+        name: String,
+        typesSlowly: Bool = false,
+        to output: SnippetOutput,
+        log: SessionLog,
+        onEnd: ((JobOutcome) -> Void)? = nil
+    ) -> Task<Void, Never> {
         let previous = tail
         let id = UUID()
         let task = Task { [weak self] in
             await previous?.value
+            var outcome = JobOutcome.stopped
             if !Task.isCancelled {
                 self?.onRunning?(name)
-                await Self.run(steps, typesSlowly: typesSlowly, to: output, log: log)
+                outcome = await Self.run(steps, typesSlowly: typesSlowly, to: output, log: log)
             }
             self?.runs[id] = nil
             if self?.runs.isEmpty == true {
                 self?.onRunning?(nil)
             }
+            onEnd?(outcome)
         }
         runs[id] = task
         tail = task
@@ -525,11 +534,11 @@ final class SnippetRunner {
         onRunning?(nil)
     }
 
-    private static func run(_ steps: [SnippetStep], typesSlowly: Bool, to output: SnippetOutput, log: SessionLog) async {
+    private static func run(_ steps: [SnippetStep], typesSlowly: Bool, to output: SnippetOutput, log: SessionLog) async -> JobOutcome {
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled else {
                 log.notice(.hid, "Snippet stopped before step \(index + 1) of \(steps.count)")
-                return
+                return .stopped
             }
             let done: Bool
             switch step {
@@ -544,12 +553,13 @@ final class SnippetRunner {
             guard done else {
                 if Task.isCancelled {
                     log.notice(.hid, "Snippet stopped during step \(index + 1) of \(steps.count)")
-                } else {
-                    log.warning(.hid, "Snippet ended: step \(index + 1) of \(steps.count) could not be sent")
+                    return .stopped
                 }
-                return
+                log.warning(.hid, "Snippet ended: step \(index + 1) of \(steps.count) could not be sent")
+                return .failed("step \(index + 1) of \(steps.count) could not be sent")
             }
         }
+        return .finished
     }
 }
 

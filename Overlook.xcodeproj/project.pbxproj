@@ -107,6 +107,7 @@
 		B776B213354D2CE101ECE9A6 /* Snippets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 848B78E237549A4CF4DFADE9 /* Snippets.swift */; };
 		3B9053A631406BE05F469FEC /* PowerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBF13979D35527864ED6FB3A /* PowerViews.swift */; };
 		7CF57CDF88258A80D50A67CD /* TargetPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2897D8BCAB472961107ECDD /* TargetPower.swift */; };
+		32EE700228D3AE5BDC8C98CF /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = E60AC796C7B13F2AC917EC22 /* Notifications.swift */; };
 		0100003B /* DeviceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003F /* DeviceViews.swift */; };
 		0100003A /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003E /* DeviceIdentity.swift */; };
 		01000040 /* AppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000040 /* AppEnvironment.swift */; };
@@ -115,6 +116,7 @@
 		01000037 /* WindowDelegateInterposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003B /* WindowDelegateInterposer.swift */; };
 		01000111 /* WindowDelegateInterposerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000111 /* WindowDelegateInterposerTests.swift */; };
 		01000112 /* SessionLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000112 /* SessionLifetimeTests.swift */; };
+		ABDF4F19FBF7DBFB759A9A69 /* NotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B103DF85FB9654B7F48E69B4 /* NotificationTests.swift */; };
 		01000113 /* PeerConnectionRolesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000113 /* PeerConnectionRolesTests.swift */; };
 		01000114 /* SettingsDebounceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000114 /* SettingsDebounceTests.swift */; };
 		01000115 /* SystemConfigWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000115 /* SystemConfigWriteTests.swift */; };
@@ -279,6 +281,7 @@
 		848B78E237549A4CF4DFADE9 /* Snippets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snippets.swift; sourceTree = "<group>"; };
 		EBF13979D35527864ED6FB3A /* PowerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerViews.swift; sourceTree = "<group>"; };
 		F2897D8BCAB472961107ECDD /* TargetPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetPower.swift; sourceTree = "<group>"; };
+		E60AC796C7B13F2AC917EC22 /* Notifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notifications.swift; sourceTree = "<group>"; };
 		0200003F /* DeviceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceViews.swift; sourceTree = "<group>"; };
 		0200003E /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
 		02000040 /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
@@ -287,6 +290,7 @@
 		0200003B /* WindowDelegateInterposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowDelegateInterposer.swift; sourceTree = "<group>"; };
 		02000111 /* WindowDelegateInterposerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowDelegateInterposerTests.swift; sourceTree = "<group>"; };
 		02000112 /* SessionLifetimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLifetimeTests.swift; sourceTree = "<group>"; };
+		B103DF85FB9654B7F48E69B4 /* NotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationTests.swift; sourceTree = "<group>"; };
 		02000113 /* PeerConnectionRolesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerConnectionRolesTests.swift; sourceTree = "<group>"; };
 		02000114 /* SettingsDebounceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDebounceTests.swift; sourceTree = "<group>"; };
 		02000115 /* SystemConfigWriteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemConfigWriteTests.swift; sourceTree = "<group>"; };
@@ -430,6 +434,7 @@
 				848B78E237549A4CF4DFADE9 /* Snippets.swift */,
 				EBF13979D35527864ED6FB3A /* PowerViews.swift */,
 				F2897D8BCAB472961107ECDD /* TargetPower.swift */,
+				E60AC796C7B13F2AC917EC22 /* Notifications.swift */,
 				0200003F /* DeviceViews.swift */,
 				0200003E /* DeviceIdentity.swift */,
 				02000040 /* AppEnvironment.swift */,
@@ -472,6 +477,7 @@
 				0200010B /* InputFocusTests.swift */,
 				0200010A /* SessionConnectTests.swift */,
 				02000112 /* SessionLifetimeTests.swift */,
+				B103DF85FB9654B7F48E69B4 /* NotificationTests.swift */,
 				02000113 /* PeerConnectionRolesTests.swift */,
 				02000114 /* SettingsDebounceTests.swift */,
 				02000115 /* SystemConfigWriteTests.swift */,
@@ -718,6 +724,7 @@
 				B776B213354D2CE101ECE9A6 /* Snippets.swift in Sources */,
 				3B9053A631406BE05F469FEC /* PowerViews.swift in Sources */,
 				7CF57CDF88258A80D50A67CD /* TargetPower.swift in Sources */,
+				32EE700228D3AE5BDC8C98CF /* Notifications.swift in Sources */,
 				0100003B /* DeviceViews.swift in Sources */,
 				0100003A /* DeviceIdentity.swift in Sources */,
 				01000040 /* AppEnvironment.swift in Sources */,
@@ -757,6 +764,7 @@
 				0100010B /* InputFocusTests.swift in Sources */,
 				0100010A /* SessionConnectTests.swift in Sources */,
 				01000112 /* SessionLifetimeTests.swift in Sources */,
+				ABDF4F19FBF7DBFB759A9A69 /* NotificationTests.swift in Sources */,
 				01000113 /* PeerConnectionRolesTests.swift in Sources */,
 				01000114 /* SettingsDebounceTests.swift in Sources */,
 				01000115 /* SystemConfigWriteTests.swift in Sources */,

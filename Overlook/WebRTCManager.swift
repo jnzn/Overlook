@@ -346,6 +346,10 @@ class WebRTCManager: NSObject, ObservableObject {
     /// reads nothing, and a stall then reconnects as it always did unless the device has pushed
     /// that the source is offline.
     var readTargetSource: TargetSourceReader?
+    /// Told when the stream drops on its own and the automatic reconnect starts, and when that
+    /// reconnect stops trying: never for the operator's disconnect or Reconnect. The session
+    /// sends them as notifications.
+    var notify: ((OverlookNotificationEvent) -> Void)?
 
     /// Periodic stream statistics (latency, kbps, fps, jitter, …). Deliberately a plain `let`, not
     /// `@Published`: the model publishes one equality-gated snapshot, so a stats tick invalidates
@@ -822,7 +826,9 @@ class WebRTCManager: NSObject, ObservableObject {
                     guard self.lastConnectedDevice != nil else { return }
                     // Don't wait for a socket read to notice: a black-holed path can take
                     // minutes to surface an error.
-                    self.requestReconnect(reason: "Resumed from sleep", delayNanoseconds: 1_500_000_000)
+                    // Not reported as a lost connection: this Mac slept, and the stream is
+                    // expected back as it wakes.
+                    self.requestReconnect(reason: "Resumed from sleep", delayNanoseconds: 1_500_000_000, reportsLoss: false)
                 }
             }
         }
@@ -1196,12 +1202,14 @@ class WebRTCManager: NSObject, ObservableObject {
     /// Reconnects to the last device after a signaling, ICE, or stream failure, retrying with
     /// backoff. One loop at a time; an operator connect or disconnect cancels it. With
     /// `skipIfRecovered` the loop stands down if the connection is back up when the first delay
-    /// ends (ICE `disconnected` is often transient).
+    /// ends (ICE `disconnected` is often transient). `reportsLoss` false keeps the drop from
+    /// being sent as a lost connection (`notify`); giving up is sent either way.
     @discardableResult
     private func requestReconnect(
         reason: String,
         delayNanoseconds: UInt64 = 500_000_000,
-        skipIfRecovered: Bool = false
+        skipIfRecovered: Bool = false,
+        reportsLoss: Bool = true
     ) -> Bool {
         guard reconnectTask == nil else {
             self.log.debug(.lifecycle, "Reconnect suppressed (\(reason)): a loop is already running")
@@ -1236,6 +1244,9 @@ class WebRTCManager: NSObject, ObservableObject {
                     // Past the stand-down check: this is a real reconnect, so record it now.
                     self.lastDisconnectReason = reason
                     self.noteReconnect(reason: reason)
+                    if reportsLoss {
+                        self.notify?(.connectionLost(reason: reason))
+                    }
                 }
                 self.tearDown(cancelReconnect: false)
                 // Keep the "Connection Lost" overlay up between attempts instead of a blank surface.
@@ -1257,6 +1268,7 @@ class WebRTCManager: NSObject, ObservableObject {
                         // Retrying cannot help until the mode is changed in the web page; the
                         // overlay says so and keeps its Reconnect button.
                         self.showConnectionLost(NativeWebRTCVideoModeError.message)
+                        self.notify?(.reconnectGaveUp(reason: NativeWebRTCVideoModeError.message))
                         return
                     }
                     self.log.error(
@@ -1268,6 +1280,7 @@ class WebRTCManager: NSObject, ObservableObject {
             }
             self.log.error(.lifecycle, "Reconnect gave up after \(delays.count) attempts: \(reason)")
             // Every retry failed: the overlay stays, with its Reconnect button, for the operator.
+            self.notify?(.reconnectGaveUp(reason: self.lastDisconnectReason ?? reason))
         }
         return true
     }
@@ -1296,6 +1309,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 .stream,
                 "Stall reconnect budget spent (\(Self.maxConsecutiveStallReconnects)); waiting for the operator"
             )
+            notify?(.reconnectGaveUp(reason: lastDisconnectReason))
             return
         }
         if startReconnect(reason: "Video stream stalled") {
@@ -1303,11 +1317,11 @@ class WebRTCManager: NSObject, ObservableObject {
         }
     }
 
-    private func startReconnect(reason: String) -> Bool {
+    private func startReconnect(reason: String, reportsLoss: Bool = true) -> Bool {
         if let startStallReconnect {
             return startStallReconnect(reason)
         }
-        return requestReconnect(reason: reason)
+        return requestReconnect(reason: reason, reportsLoss: reportsLoss)
     }
 
     /// The most recent decoded frame as a pixel buffer, for OCR: read when OCR needs it rather
@@ -2131,7 +2145,8 @@ class WebRTCManager: NSObject, ObservableObject {
             setIsTargetSignalLost(false)
             setIsStreamStalled(true)
             setLastDisconnectReason(reason)
-            _ = startReconnect(reason: reason)
+            // The target's signal is back; restarting the video is not a lost connection.
+            _ = startReconnect(reason: reason, reportsLoss: false)
         default:
             if signalWatch.isSignalLost {
                 pollTargetSource()
@@ -3098,6 +3113,7 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published private(set) var isTargetSignalLost = false
     var readTargetSource: TargetSourceReader?
     var prepareReconnect: (@MainActor () async -> Void)?
+    var notify: ((OverlookNotificationEvent) -> Void)?
 
     func noteTargetSourceReport(online: Bool, origin: String, resolution: String? = nil, now: CFTimeInterval = 0) {
     }

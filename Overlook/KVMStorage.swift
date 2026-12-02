@@ -379,6 +379,9 @@ final class KVMFilesModel: ObservableObject {
     @Published private(set) var loadError: String?
     /// The last thing that failed, for the panel's error strip.
     @Published var message: String?
+    /// Told when an upload finishes or fails (not when it is cancelled); the session sends it as
+    /// a notification.
+    var notify: ((OverlookNotificationEvent) -> Void)?
 
     /// An operation on the storage the panel waits for.
     enum Busy: Equatable {
@@ -535,6 +538,7 @@ final class KVMFilesModel: ObservableObject {
                 do {
                     _ = try await client.msdUpload(fileAt: source, as: name, progress: report)
                     self?.transfers.removeAll { $0.id == id }
+                    self?.notify?(.transfer(.upload, name: name, outcome: .finished))
                 } catch {
                     self?.finish(id, error)
                 }
@@ -585,6 +589,9 @@ final class KVMFilesModel: ObservableObject {
 
     private func fail(_ id: UUID, _ reason: String) {
         update(id) { $0.status = .failed(reason) }
+        if let transfer = transfers.first(where: { $0.id == id }), transfer.isUpload {
+            notify?(.transfer(.upload, name: transfer.name, outcome: .failed(reason)))
+        }
     }
 
     private func update(_ id: UUID, _ change: (inout KVMFileTransfer) -> Void) {

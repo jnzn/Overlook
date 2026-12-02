@@ -196,6 +196,9 @@ class InputManager: ObservableObject {
     /// The name of the snippet being typed, for the window's "Typing… Stop" notice; nil when none
     /// is.
     @Published private(set) var typingSnippetName: String?
+    /// Told when a paste past `largePasteThreshold` characters or a snippet ends; the session
+    /// sends it as a notification.
+    var notify: ((OverlookNotificationEvent) -> Void)?
     /// A paste past `largePasteThreshold` characters, held until it is confirmed or cancelled.
     @Published private(set) var pendingLargePaste: PendingPaste?
 
@@ -1435,7 +1438,14 @@ class InputManager: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let slow = TypingPace.isSlow(pastesSlowly: slowly, kvmAlwaysTypesSlowly: kvmAlwaysTypesSlowly)
-        return remotePaste.enqueue(trimmed, to: client, log: log, after: after, slow: slow)
+        // Only a paste long enough to be asked about is long enough to look away from.
+        let characterCount = trimmed.count
+        let isLong = characterCount > Self.largePasteThreshold
+        return remotePaste.enqueue(trimmed, to: client, log: log, after: after, slow: slow) { [weak self] outcome in
+            // A paste the user stopped tells them nothing they don't know.
+            guard isLong, !outcome.isStopped else { return }
+            self?.notify?(.typing(.paste(characters: characterCount), outcome))
+        }
     }
 
     // MARK: Typing slowly to this KVM
@@ -1571,7 +1581,11 @@ class InputManager: ObservableObject {
         // The name and the number of steps only: a snippet's text is never logged.
         log.notice(.hid, "Typing snippet \"\(snippet.displayName)\" (\(steps.count) step\(steps.count == 1 ? "" : "s"))")
         let slowly = TypingPace.isSlow(snippetTypesSlowly: snippet.typesSlowly, kvmAlwaysTypesSlowly: kvmAlwaysTypesSlowly)
-        return snippetRunner.enqueue(steps, name: snippet.displayName, typesSlowly: slowly, to: self, log: log)
+        let name = snippet.displayName
+        return snippetRunner.enqueue(steps, name: name, typesSlowly: slowly, to: self, log: log) { [weak self] outcome in
+            guard !outcome.isStopped else { return }
+            self?.notify?(.typing(.snippet(name: name), outcome))
+        }
     }
 
     /// A snippet's text, typed through `hid/print` like a paste and shown with the paste's

@@ -37,6 +37,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 - **Target reboots**: the session stays up while the target has no picture, and Tap Boot Key gets you into the BIOS. See [When the target reboots](#when-the-target-reboots).
 - **Power**: wake machines on the KVM's network with Wake-on-LAN, and turn the target on, off or reset it through the KVM's ATX board, from the **Power** menu. See [Power](#power).
 - **Files on the KVM**: upload files to the KVM's storage, download them, mount a disk image on the target, or share the storage with the target as a USB drive. See [Files on the KVM](#files-on-the-kvm).
+- **Notifications** when a KVM disconnects, its picture comes back after a reboot, or a long paste or an upload finishes, while you're in another app or window. See [Notifications](#notifications).
 - **Per-KVM settings** aligned with GLKVM's web UI, and this Mac's settings in one window. See [Settings](#settings).
 
 ---
@@ -408,6 +409,17 @@ With GL.iNet's ATX board wired to the target's power and reset headers, the Powe
 
 All four are greyed out while the KVM is pressing a button. Overlook reads the target's power from the KVM when the window connects and every 3 seconds while it stays connected, and the Connections panel shows it under the connection status: "Target power: ● on", with a green dot (gray and "off" while the target is off), and "· ● disk active" with an amber dot while the target's disk light is lit (GL.iNet's firmware, as published, always reports the disk light off). Without an ATX board the items and the line aren't shown.
 
+### Notifications
+
+Overlook sends a macOS notification, titled with the KVM's name, when one of these happens while you aren't looking at that KVM's window: Overlook isn't the app in front, another window is, or the KVM's window is minimized, hidden, on another desktop or covered.
+
+- **The picture is back**: the target's picture came back after **No Signal from Target** (see [When the target reboots](#when-the-target-reboots)), if it was gone for 5 seconds or more. "The target's picture is back (No Signal for 1 min 12 s)."
+- **Disconnected**: the connection dropped without you asking and Overlook is reconnecting ("Lost the connection to the KVM: Signaling went silent."), or Overlook stopped trying to reconnect. Disconnecting, closing the window and quitting send nothing, and neither does the reconnect as this Mac wakes from sleep.
+- **Typing finished**: a paste of more than 2,000 characters, or a snippet, finished ("Finished typing 2,140 characters.", "Snippet “Sign in” finished.") or failed ("Typing stopped: …"). One you stop sends nothing.
+- **Upload finished**: a file uploaded from the Files panel is on the KVM's storage ("Uploaded debian-13.iso to the KVM's storage."), or the upload failed and why.
+
+Click a notification to bring that KVM's window forward; if the window has closed since, Overlook comes forward instead. macOS asks whether Overlook may send notifications the first time it has one to send. Turn them off, all of them or one kind, in **Settings › General › Notifications**, or in **System Settings › Notifications › Overlook**.
+
 ### Stream stats and the connection log
 
 The window title is the KVM's name and a dot for the connection:
@@ -489,6 +501,7 @@ Settings are in two places:
 
 - App appearance.
 - **Wake the target's display when connecting**: one Shift press after each connect. Off by default.
+- **Notifications**: **Send notifications** (on by default) and, under it, one switch per event: the target's picture comes back after No Signal, a KVM disconnects while you're in another app or window, a long paste or snippet finishes, an upload or KVM download finishes or fails (all on), and a time-lapse finishes (off). The switches are greyed out while Send notifications is off. When macOS is blocking Overlook's notifications, a line says so, with **Open System Settings…**. See [Notifications](#notifications).
 
 #### Audio
 
@@ -744,6 +757,8 @@ A build signed without a Team changes identity every time it's built, so the key
   - Fit this Mac sizes for the window's screen, EDIDs built for them, the preset catalog, the picker, and the refit offer on connect.
 - `Overlook/TargetSignal.swift`, `Overlook/BootKeyTapping.swift`, `Overlook/BootKeyViews.swift`
   - Telling a target with no picture from a broken stream, and tapping a boot key.
+- `Overlook/Notifications.swift`
+  - macOS notifications: what each event says, the settings behind Settings › General › Notifications, whether one is sent (only while the KVM's window isn't the one in use), asking macOS for permission, and bringing the KVM's window forward when one is clicked.
 - `Overlook/SystemShortcutTap.swift`, `Overlook/ShortcutKeyLayout.swift`, `Overlook/ScrollAccumulator.swift`
   - The event tap that sends macOS shortcuts to the target, matching Overlook's chords by layout, and turning scroll events into wheel steps.
 - `Overlook/JanusSignaling.swift`, `Overlook/MediaNetwork.swift`
