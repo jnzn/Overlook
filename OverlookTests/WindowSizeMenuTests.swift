@@ -178,6 +178,88 @@ struct WindowSizeModelTests {
     }
 }
 
+/// Window › Float on Top: the level each window gets, and that full screen sets it aside.
+@MainActor
+@Suite("Float on Top")
+struct FloatOnTopTests {
+    @Test func theLevelFollowsTheToggleOutsideFullScreen() {
+        #expect(FloatOnTop.level(isOn: true, isFullScreen: false) == .floating)
+        #expect(FloatOnTop.level(isOn: false, isFullScreen: false) == .normal)
+        // Full screen is at the normal level whatever the toggle says.
+        #expect(FloatOnTop.level(isOn: true, isFullScreen: true) == .normal)
+        #expect(FloatOnTop.level(isOn: false, isFullScreen: true) == .normal)
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 640, height: 360),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    @Test func turningItOnAndOffSetsTheWindowsLevel() {
+        let window = makeWindow()
+        defer { window.close() }
+        let state = ConsoleWindowState()
+        state.attach(to: window)
+        // Every window starts off.
+        #expect(!state.isFloatOnTop)
+        #expect(!state.floatsOnTop)
+        #expect(window.level == .normal)
+
+        state.setFloatOnTop(true)
+        #expect(state.isFloatOnTop)
+        #expect(state.floatsOnTop)
+        #expect(window.level == .floating)
+
+        state.setFloatOnTop(false)
+        #expect(!state.floatsOnTop)
+        #expect(window.level == .normal)
+    }
+
+    /// Clean view changes the chrome, not the level.
+    @Test func cleanViewKeepsItOnTop() {
+        let window = makeWindow()
+        defer { window.close() }
+        let state = ConsoleWindowState()
+        state.attach(to: window)
+        state.setFloatOnTop(true)
+        state.setCleanView(true)
+        #expect(window.level == .floating)
+        state.setCleanView(false)
+        #expect(window.level == .floating)
+    }
+
+    /// Float on Top belongs to the window: another window starts off, and the one left behind
+    /// goes back to the normal level.
+    @Test func aNewWindowStartsOff() {
+        let first = makeWindow()
+        let second = makeWindow()
+        defer {
+            first.close()
+            second.close()
+        }
+        let state = ConsoleWindowState()
+        state.attach(to: first)
+        state.setFloatOnTop(true)
+        state.attach(to: second)
+        #expect(!state.isFloatOnTop)
+        #expect(first.level == .normal)
+        #expect(second.level == .normal)
+    }
+
+    @Test func withNoWindowThereIsNothingToFloat() {
+        let state = ConsoleWindowState()
+        state.setFloatOnTop(true)
+        #expect(!state.isFloatOnTop)
+        #expect(!state.floatsOnTop)
+    }
+}
+
 /// The console window and the video's shape: an edge drag is held to it, macOS's Fill and
 /// Overlook's own frames are not, and nothing worked out from the shape runs off the screen.
 @Suite("Window and video shape")

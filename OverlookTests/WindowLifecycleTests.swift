@@ -313,7 +313,8 @@ struct WindowLifecycleTests {
         relative: Bool = false,
         locked: Bool = false,
         via: DeviceAddress? = DeviceAddress(host: "192.168.0.131", port: 443),
-        ms: Int? = 8
+        ms: Int? = 8,
+        onTop: Bool = false
     ) -> ConsoleTitle {
         ConsoleTitle(
             deviceName: name,
@@ -324,7 +325,8 @@ struct WindowLifecycleTests {
             isRelativeMouse: relative,
             isPointerLocked: locked,
             connectedVia: via,
-            hidRoundTripMs: ms
+            hidRoundTripMs: ms,
+            isOnTop: onTop
         )
     }
 
@@ -368,6 +370,33 @@ struct WindowLifecycleTests {
         #expect(title(via: nil).dotHelp == "Connected · keys 8 ms")
         // Slow still says how it is connected.
         #expect(title(slow: .loss(percent: 3)).dotHelp == "Connected via LAN · keys 8 ms")
+    }
+
+    /// Window › Float on Top: a pin after the dot, and "On top" when nothing else is said.
+    @Test func aFloatingWindowSaysOnTop() {
+        let onTop = title(onTop: true)
+        #expect(onTop.isOnTop)
+        #expect(onTop.note == nil)
+        #expect(onTop.shownNote == ConsoleTitle.Note(text: "On top", tone: .secondary))
+        // Disconnected, or with no device chosen, the window still floats.
+        #expect(title(connected: false, onTop: true).shownNote?.text == "On top")
+        #expect(title(nil, onTop: true).isOnTop)
+        #expect(title(nil, onTop: true).shownNote?.text == "On top")
+        // Not floating: no pin and no words.
+        #expect(!title().isOnTop)
+        #expect(title().shownNote == nil)
+    }
+
+    /// With another note the pin alone says the window floats, and the note keeps its place.
+    @Test func anotherNoteTakesThePlaceOfOnTop() {
+        let captured = title(relative: true, locked: true, onTop: true)
+        #expect(captured.isOnTop)
+        #expect(captured.shownNote == ConsoleTitle.Note(text: "Pointer captured · ⌃⌥ releases", tone: .secondary))
+        #expect(title(viewOnly: true, onTop: true).shownNote?.text == "View only")
+        #expect(title(slow: .keys(ms: 340), onTop: true).shownNote == ConsoleTitle.Note(text: "Slow connection", tone: .warning))
+        let lost = title(phase: .reconnecting(nil), onTop: true)
+        #expect(lost.isOnTop)
+        #expect(lost.shownNote == ConsoleTitle.Note(text: "Reconnecting…", tone: .error))
     }
 
     @Test func onlyAnEmptyWindowOpensItsConnectionsPanel() {

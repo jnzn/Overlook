@@ -32,7 +32,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 - **Screenshots and recordings** of the whole screen or a region you choose. See [Screenshots and recordings](#screenshots-and-recordings).
 - **Several KVMs at once**: one window per KVM, nicknames, and a LAN address and a Tailscale name for the same KVM, with video kept on the network you chose. See [Several KVMs at once](#several-kvms-at-once).
 - **Shortcuts and links**: connect to a saved KVM from the Shortcuts app, Siri or an `overlook://` link, disconnect it, or take a screenshot. See [Connect from Shortcuts or a link](#connect-from-shortcuts-or-a-link).
-- **Full screen and window modes**: [Fit this Mac](#fit-this-mac) EDIDs, [full-screen controls](#full-screen-controls), [Window Size](#window-size), [clean view](#clean-view) for meetings, and [view only](#view-only).
+- **Full screen and window modes**: [Fit this Mac](#fit-this-mac) EDIDs, [full-screen controls](#full-screen-controls), [Window Size](#window-size), [Float on Top](#float-on-top), [clean view](#clean-view) for meetings, and [view only](#view-only).
 - **Keyboard**: `⌘C` and `⌘V` go to the target, [macOS shortcuts](#macos-shortcuts-on-the-target) such as `⌘Tab` can too, and [Send Ctrl+Alt+Delete](#send-ctrlaltdelete).
 - **Target reboots**: the session stays up while the target has no picture, and Tap Boot Key gets you into the BIOS. See [When the target reboots](#when-the-target-reboots).
 - **Power**: wake machines on the KVM's network with Wake-on-LAN, and turn the target on, off or reset it through the KVM's ATX board, from the **Power** menu. See [Power](#power).
@@ -327,6 +327,16 @@ To share only the target's screen in a video meeting, turn on **clean view**: pr
 - Dragging an edge keeps the video's shape. Filling the screen (dragging the window to the top of the screen), tiling or Zoom keeps the size macOS gives the window, and the video gets black bars at the sides or top and bottom.
 - Not available until there is video, or in full screen. In clean view the sizes are of the whole window.
 
+### Float on top
+
+To keep a console window above your other apps' windows, say to watch a target boot while you work in another app, choose **Window › Float on Top**. It is checked while on.
+
+- It is per window, and every new window starts with it off. It is not remembered when Overlook quits.
+- The window title shows a pin after the dot, with **On top** after it when the title has nothing else to say. When it shows another note (**View only**, **Pointer captured · ⌃⌥ releases**, **Slow connection**, **Reconnecting…**), only the pin shows, before the note. Hold the pointer on the pin to see "On top".
+- In full screen the window is not kept on top. Leaving full screen puts it back on top if Float on Top is still on.
+- Clean view keeps it on top.
+- No keyboard shortcut.
+
 ### When the target reboots
 
 When the target stops sending a picture (a reboot, sleep, a cable pulled), Overlook keeps the session and shows **No Signal from Target**, and checks about once a second for the picture to come back.
@@ -402,7 +412,7 @@ The window title is the KVM's name and a dot for the connection:
 - **Red**: the video is connecting, or was lost and is reconnecting. The title says **Reconnecting…** once the video had been up.
 - **Gray**: not connected. A window with no KVM chosen is titled **Overlook**, with no dot.
 
-Otherwise the title says **View only** in [view only](#view-only), and in relative mouse mode **Click the video to capture the pointer** or **Pointer captured · ⌃⌥ releases**. In absolute mode it says nothing more. Hold the pointer on the dot to see how you're connected and how long keys take: "Connected via LAN · keys 8 ms" (or Tailscale, or public). The Window menu, Mission Control and a meeting app's window picker list the window by the KVM's name alone.
+Otherwise the title says **View only** in [view only](#view-only), and in relative mouse mode **Click the video to capture the pointer** or **Pointer captured · ⌃⌥ releases**. In absolute mode it says nothing more. While the window [floats on top](#float-on-top), a pin follows the dot. Hold the pointer on the dot to see how you're connected and how long keys take: "Connected via LAN · keys 8 ms" (or Tailscale, or public). The Window menu, Mission Control and a meeting app's window picker list the window by the KVM's name alone.
 
 The connection is slow when, for 5 seconds running, keys take over 150 ms to reach the KVM and be answered, the video arrives at under half the frame rate of the KVM's HDMI input, or over 2% of the video's packets are lost. It stops being slow once none of these has held for 5 seconds. While it is slow, an amber notice at the top of the video says why: "Slow connection: keys take 340 ms", "video at 12 of 30 fps" or "3% of video lost". While the video is lost a red one says "Connection lost", and "reconnecting (retry 2 of 4)" while Overlook retries. **Show log** in either opens the connection log. The menu-bar icon turns amber or red too, for the worst of the connected windows.
 
@@ -723,7 +733,7 @@ A build signed without a Team changes identity every time it's built, so the key
 - `Overlook/ViewModes.swift`, `Overlook/CleanView.swift`
   - View only and clean view: the toggles, the menu items, and clean view's window changes and drag strip.
 - `Overlook/WindowSizeMenu.swift`, `Overlook/FullScreenControls.swift`
-  - Window › Window Size, and the full-screen controls bar.
+  - Window › Window Size and Window › Float on Top, and the full-screen controls bar.
 - `Overlook/FitThisMac.swift`, `Overlook/FitThisMacScreen.swift`, `Overlook/EDIDGenerator.swift`, `Overlook/EDIDCatalog.swift`, `Overlook/EDIDPicker.swift`, `Overlook/RefitOffer.swift`
   - Fit this Mac sizes for the window's screen, EDIDs built for them, the preset catalog, the picker, and the refit offer on connect.
 - `Overlook/TargetSignal.swift`, `Overlook/BootKeyTapping.swift`, `Overlook/BootKeyViews.swift`

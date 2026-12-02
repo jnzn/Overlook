@@ -25,6 +25,14 @@ final class ConsoleWindowState: ObservableObject {
     private var cleanViewSaved: CleanViewSavedChrome?
     /// Window › Window Size for this window.
     let windowSize = WindowSizeModel()
+    /// Window › Float on Top for this window: kept above other apps' windows. Not remembered, so
+    /// every window starts with it off. Set through `setFloatOnTop`.
+    @Published private(set) var isFloatOnTop = false
+    /// The window is floating now: Float on Top is on and the window is not in full screen, where
+    /// it goes back to the normal level until it leaves.
+    var floatsOnTop: Bool {
+        window != nil && FloatOnTop.level(isOn: isFloatOnTop, isFullScreen: isFullScreen) == .floating
+    }
 
     private var observers: [NSObjectProtocol] = []
 
@@ -44,6 +52,12 @@ final class ConsoleWindowState: ObservableObject {
         // What clean view saved belongs to the window it was saved from.
         cleanViewSaved = nil
         isCleanView = false
+        // Float on Top is the window's own: a window left behind goes back to the normal level,
+        // and the new one starts off.
+        if isFloatOnTop {
+            self.window?.level = .normal
+            isFloatOnTop = false
+        }
         self.window = window
         fullScreenControls.window = window
         windowSize.windowState = self
@@ -60,6 +74,8 @@ final class ConsoleWindowState: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, let window = note.object as? NSWindow else { return }
                     self.leaveCleanView(window, restoringFrame: false)
+                    // A full-screen window keeps to its own Space at the normal level.
+                    self.applyWindowLevel(isFullScreen: true)
                 }
             },
             center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
@@ -77,9 +93,29 @@ final class ConsoleWindowState: ObservableObject {
                     // Leaving full screen takes the controls bar down.
                     self?.fullScreenControls.deactivate()
                     self?.isFullScreen = false
+                    // Back on top if Float on Top is still on.
+                    self?.applyWindowLevel(isFullScreen: false)
                 }
             },
         ]
+    }
+
+    // MARK: - Float on Top
+
+    /// Window › Float on Top. Clean view keeps the level; full screen puts the window at the
+    /// normal level while it lasts.
+    func setFloatOnTop(_ on: Bool) {
+        guard on != isFloatOnTop, window != nil else { return }
+        isFloatOnTop = on
+        applyWindowLevel(isFullScreen: isFullScreen)
+    }
+
+    private func applyWindowLevel(isFullScreen: Bool) {
+        guard let window else { return }
+        let level = FloatOnTop.level(isOn: isFloatOnTop, isFullScreen: isFullScreen)
+        if window.level != level {
+            window.level = level
+        }
     }
 
     // MARK: - Clean view

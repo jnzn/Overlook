@@ -273,6 +273,9 @@ struct ConsoleTitle: Equatable {
     static let viewOnlyNote = "View only"
     static let slowNote = "Slow connection"
     static let reconnectingNote = "Reconnecting…"
+    /// Window › Float on Top: the pin's tooltip, and its words when there is no other note.
+    static let onTopNote = "On top"
+    static let onTopSymbol = "pin"
 
     let name: String
     /// Nil with no device chosen.
@@ -280,6 +283,14 @@ struct ConsoleTitle: Equatable {
     let note: Note?
     /// The dot's tooltip.
     let dotHelp: String?
+    /// The window floats on top (Window › Float on Top): a pin after the dot.
+    let isOnTop: Bool
+
+    /// The words after the dot (and the pin): the note, or "On top" when the window floats and
+    /// there is no other note. With a note the pin alone says it.
+    var shownNote: Note? {
+        note ?? (isOnTop ? Note(text: Self.onTopNote, tone: .secondary) : nil)
+    }
 
     /// - Connected: green, or amber while slow ("Slow connection"), or red while the video
     ///   connects or is lost ("Reconnecting…" once it had been up).
@@ -294,37 +305,39 @@ struct ConsoleTitle: Equatable {
         isRelativeMouse: Bool,
         isPointerLocked: Bool,
         connectedVia: DeviceAddress?,
-        hidRoundTripMs: Int?
+        hidRoundTripMs: Int?,
+        isOnTop: Bool = false
     ) {
         guard let deviceName else {
-            self.init(name: Self.noDeviceName, dot: nil, note: nil, dotHelp: nil)
+            self.init(name: Self.noDeviceName, dot: nil, note: nil, dotHelp: nil, isOnTop: isOnTop)
             return
         }
         guard isConnected else {
-            self.init(name: deviceName, dot: .gray, note: nil, dotHelp: "Disconnected")
+            self.init(name: deviceName, dot: .gray, note: nil, dotHelp: "Disconnected", isOnTop: isOnTop)
             return
         }
         let inputNote = Self.inputNote(isViewOnly: isViewOnly, isRelativeMouse: isRelativeMouse, isPointerLocked: isPointerLocked)
         switch phase {
         case .reconnecting:
-            self.init(name: deviceName, dot: .red, note: Note(text: Self.reconnectingNote, tone: .error), dotHelp: "Connection lost")
+            self.init(name: deviceName, dot: .red, note: Note(text: Self.reconnectingNote, tone: .error), dotHelp: "Connection lost", isOnTop: isOnTop)
         case .connecting:
-            self.init(name: deviceName, dot: .red, note: inputNote, dotHelp: "Connecting…")
+            self.init(name: deviceName, dot: .red, note: inputNote, dotHelp: "Connecting…", isOnTop: isOnTop)
         case .live:
             let help = Self.connectedHelp(via: connectedVia, hidRoundTripMs: hidRoundTripMs)
             if slowReason != nil {
-                self.init(name: deviceName, dot: .amber, note: Note(text: Self.slowNote, tone: .warning), dotHelp: help)
+                self.init(name: deviceName, dot: .amber, note: Note(text: Self.slowNote, tone: .warning), dotHelp: help, isOnTop: isOnTop)
             } else {
-                self.init(name: deviceName, dot: .green, note: inputNote, dotHelp: help)
+                self.init(name: deviceName, dot: .green, note: inputNote, dotHelp: help, isOnTop: isOnTop)
             }
         }
     }
 
-    init(name: String, dot: Dot?, note: Note?, dotHelp: String?) {
+    init(name: String, dot: Dot?, note: Note?, dotHelp: String?, isOnTop: Bool = false) {
         self.name = name
         self.dot = dot
         self.note = note
         self.dotHelp = dotHelp
+        self.isOnTop = isOnTop
     }
 
     /// View only first: the mouse sends nothing then, so its mode means nothing.
@@ -364,6 +377,7 @@ struct ConsoleTitleView: View {
     let isRelativeMouse: Bool
     let isPointerLocked: Bool
     let connectedVia: DeviceAddress?
+    let isOnTop: Bool
 
     var body: some View {
         let title = ConsoleTitle(
@@ -375,7 +389,8 @@ struct ConsoleTitleView: View {
             isRelativeMouse: isRelativeMouse,
             isPointerLocked: isPointerLocked,
             connectedVia: connectedVia,
-            hidRoundTripMs: telemetryModel.snapshot.hidRoundTripMs
+            hidRoundTripMs: telemetryModel.snapshot.hidRoundTripMs,
+            isOnTop: isOnTop
         )
         HStack(spacing: 6) {
             Text(title.name)
@@ -390,7 +405,14 @@ struct ConsoleTitleView: View {
                     .help(title.dotHelp ?? "")
                     .accessibilityLabel(title.dotHelp ?? "")
             }
-            if let note = title.note {
+            if title.isOnTop {
+                Image(systemName: ConsoleTitle.onTopSymbol)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .help(ConsoleTitle.onTopNote)
+                    .accessibilityLabel(ConsoleTitle.onTopNote)
+            }
+            if let note = title.shownNote {
                 Text(note.text)
                     .font(.subheadline)
                     .foregroundColor(Self.color(of: note.tone))

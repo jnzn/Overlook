@@ -132,7 +132,8 @@ struct ContentView: View {
             isViewOnly: inputManager.isViewOnly,
             isRelativeMouse: inputManager.isRelativeMouseMode,
             isPointerLocked: inputManager.isPointerLocked,
-            connectedVia: connection.connectedDevice?.address
+            connectedVia: connection.connectedDevice?.address,
+            isOnTop: windowState.floatsOnTop
         )
     }
 

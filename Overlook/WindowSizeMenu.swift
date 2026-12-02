@@ -134,6 +134,20 @@ enum WindowSizeMenu {
     }
 }
 
+// MARK: - Float on Top
+
+/// Window › Float on Top: a console window kept above other apps' windows, say to watch a target
+/// boot while working in another app.
+enum FloatOnTop {
+    static let menuTitle = "Float on Top"
+
+    /// The level for a window with Float on Top `isOn`: floating, except in full screen, where the
+    /// window has a Space of its own and goes back on top when it leaves.
+    static func level(isOn: Bool, isFullScreen: Bool) -> NSWindow.Level {
+        isOn && !isFullScreen ? .floating : .normal
+    }
+}
+
 // MARK: - One window's menu
 
 /// Window › Window Size for one console window: its items, kept up to date as the window resizes
@@ -263,8 +277,12 @@ final class WindowSizeModel: ObservableObject {
 /// the window has now is checked, and one that does not fit the screen is greyed out. The window
 /// keeps its top-left corner, and moves only as far as it must to stay on screen. Greyed out
 /// without a video size and in full screen. No key equivalents.
+///
+/// Then Window › Float on Top, checked while the key window has it on (`ConsoleWindowState`).
+/// No key equivalent.
 struct WindowSizeCommands: Commands {
     @FocusedObject private var windowSize: WindowSizeModel?
+    @FocusedObject private var windowState: ConsoleWindowState?
 
     static let menuTitle = "Window Size"
 
@@ -288,6 +306,12 @@ struct WindowSizeCommands: Commands {
                 Button(Self.menuTitle) {}
                     .disabled(true)
             }
+
+            Toggle(FloatOnTop.menuTitle, isOn: Binding(
+                get: { windowState?.isFloatOnTop ?? false },
+                set: { windowState?.setFloatOnTop($0) }
+            ))
+            .disabled(windowState?.window == nil)
         }
     }
 }
