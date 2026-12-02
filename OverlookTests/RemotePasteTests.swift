@@ -334,13 +334,13 @@ struct TypingPaceTests {
         preferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
         #expect(preferences.alwaysTypesSlowly(deviceID: "saved-a"))
         #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-b"))
-        #expect(scratch.defaults.stringArray(forKey: SlowTypingPreferences.defaultsKey) == ["saved-a"])
+        #expect(scratch.defaults.dictionary(forKey: SlowTypingPreferences.defaultsKey) as? [String: String] == ["saved-a": "on"])
 
         // Kept on this Mac: another reader of the same defaults sees it.
         #expect(SlowTypingPreferences(defaults: scratch.defaults).alwaysTypesSlowly(deviceID: "saved-a"))
 
         preferences.setAlwaysTypesSlowly(false, deviceID: "saved-a")
         #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-a"))
-        #expect(scratch.defaults.stringArray(forKey: SlowTypingPreferences.defaultsKey) == [])
+        #expect(scratch.defaults.dictionary(forKey: SlowTypingPreferences.defaultsKey) as? [String: String] == [:])
     }
 }

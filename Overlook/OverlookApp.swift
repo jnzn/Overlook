@@ -56,7 +56,7 @@ struct OverlookApp: App {
                     .foregroundStyle(.secondary)
                     .padding(40)
             } else {
-                OverlookSettingsView(registry: appDelegate.sessionRegistry)
+                OverlookSettingsView(registry: appDelegate.sessionRegistry, sync: appDelegate.settingsSync)
             }
         }
     }
@@ -77,6 +77,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Plays the active window's audio, or every window's, and gives the microphone to the active
     /// window, following the shared audio settings.
     private let audioRouter: SessionAudioRouter
+    /// Sync between Macs. Nil while the app hosts the tests, so a test run never reads or writes
+    /// the sync file in iCloud Drive.
+    let settingsSync: SettingsSync?
 
     override init() {
         // How long the pointer rests on a control before its tooltip appears. AppKit reads this
@@ -103,6 +106,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         notificationClicks = NotificationClickHandler { target in
             _ = OverlookNotifier.shared.open(target)
         }
+        settingsSync = AppEnvironment.isHostingTests ? nil : SettingsSync(
+            defaults: AppEnvironment.defaults,
+            sources: SettingsSyncSources(
+                defaults: AppEnvironment.defaults,
+                catalog: kvmDeviceManager,
+                trustStore: .shared,
+                snippets: .shared
+            )
+        )
         super.init()
         Self.launched = self
     }
@@ -143,6 +155,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // The connected KVMs' pictures for the menu-bar popover.
         sessionRegistry.thumbnails.startSamplingLiveVideo()
         shortcutsSubscription = OverlookShortcuts.follow(kvmDeviceManager)
+        settingsSync?.start()
         
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)

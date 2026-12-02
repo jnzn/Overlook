@@ -186,8 +186,9 @@ enum TypingPace {
 }
 
 /// The saved KVMs set to "Always type slowly to this KVM" (the Connections panel's Edit… sheet),
-/// on this Mac, in `AppEnvironment.defaults`: the saved devices' ids (`KVMDevice.id`, "saved-…"),
-/// the way the boot key and the wake target are kept per device.
+/// on this Mac, in `AppEnvironment.defaults`: a dictionary from the saved device's id
+/// (`KVMDevice.id`, "saved-…") to "on", the way the boot key and the wake target are kept per
+/// device, so sync between Macs carries it like them (`SyncedSetting.perKVMKeys`).
 @MainActor
 final class SlowTypingPreferences {
     nonisolated static let defaultsKey = "overlook.slow_typing.v1"
@@ -198,23 +199,21 @@ final class SlowTypingPreferences {
         self.defaults = defaults
     }
 
-    private var deviceIDs: [String] {
-        defaults.stringArray(forKey: Self.defaultsKey) ?? []
+    nonisolated static let onValue = "on"
+
+    private var choices: [String: String] {
+        (defaults.dictionary(forKey: Self.defaultsKey) as? [String: String]) ?? [:]
     }
 
     /// Whether every paste and snippet to the device `deviceID` is typed slowly. Off until set.
     func alwaysTypesSlowly(deviceID: String) -> Bool {
-        deviceIDs.contains(deviceID)
+        choices[deviceID] == Self.onValue
     }
 
     func setAlwaysTypesSlowly(_ slowly: Bool, deviceID: String) {
-        var ids = deviceIDs
-        guard ids.contains(deviceID) != slowly else { return }
-        if slowly {
-            ids.append(deviceID)
-        } else {
-            ids.removeAll { $0 == deviceID }
-        }
-        defaults.set(ids, forKey: Self.defaultsKey)
+        var choices = choices
+        guard (choices[deviceID] == Self.onValue) != slowly else { return }
+        choices[deviceID] = slowly ? Self.onValue : nil
+        defaults.set(choices, forKey: Self.defaultsKey)
     }
 }

@@ -177,6 +177,35 @@ final class DeviceTrustStore {
         return pairs.joined(separator: ":")
     }
 
+    // MARK: Sync between Macs
+
+    /// Every pin, by `key(host:port:)`, for Sync between Macs (`SettingsSync`).
+    func allPins() -> [String: String] {
+        lock.withLock { pins }
+    }
+
+    /// Sync between Macs: pins each of `set` (by `key(host:port:)`) and forgets the pins `remove`
+    /// names. Every other pin stays as it is, so one made on first use while a sync runs is kept.
+    /// A mismatch recorded for an address whose pin changes is dropped, as `reset` drops it.
+    func applySyncedPins(set: [String: String], remove: Set<String>) {
+        lock.withLock {
+            var changed = false
+            for (key, fingerprint) in set where pins[key] != fingerprint {
+                pins[key] = fingerprint
+                mismatches.removeValue(forKey: key)
+                changed = true
+            }
+            for key in remove where pins[key] != nil {
+                pins.removeValue(forKey: key)
+                mismatches.removeValue(forKey: key)
+                changed = true
+            }
+            if changed {
+                persistLocked()
+            }
+        }
+    }
+
     private func persistLocked() {
         defaults.set(pins, forKey: Self.defaultsKey)
     }

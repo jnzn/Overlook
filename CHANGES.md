@@ -127,6 +127,10 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Linking an open device**: **Add address** on a device already open in another window left two windows connected to one device. That window now comes forward and the linking window disconnects.
 - **Links and Shortcuts**: nothing outside Overlook could connect it to a KVM. An `overlook://connect?device=<nickname>&via=<address>` link now connects to a saved KVM (by nickname or a saved address, through `via` or the address used last) without asking, in a new window or the KVM's open one; an unknown KVM or address says "No saved KVM named …". The Edit sheet shows each saved KVM's link with **Copy Link**. Shortcuts has **Connect to KVM**, **Disconnect KVM** and **Take Screenshot of KVM**, with Siri phrases such as "Connect to Linux KVM in Overlook".
 
+## Sync between Macs
+
+- **Sync between Macs**: a second Mac had to be set up by hand: every KVM saved again, every snippet typed again, every setting chosen again. **Settings › General › Sync through iCloud Drive** keeps saved KVMs, certificate pins, snippets, per-KVM choices and this Mac's settings the same on every Mac through one file in iCloud Drive, merged record by record; passwords, tokens and secret snippets' text stay in each Mac's keychain. **Export…** and **Import…** move the same data by hand.
+
 ## Telemetry and UI
 
 - **Latency**: the Connections panel pinged over a WebRTC data channel nothing on the device answers, so it read 0 forever.

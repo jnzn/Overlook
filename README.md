@@ -39,6 +39,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 - **Files on the KVM**: upload files to the KVM's storage, download them, mount a disk image on the target, or share the storage with the target as a USB drive. See [Files on the KVM](#files-on-the-kvm).
 - **Notifications** when a KVM disconnects, its picture comes back after a reboot, or a long paste or an upload finishes, while you're in another app or window. See [Notifications](#notifications).
 - **Per-KVM settings** aligned with GLKVM's web UI, and this Mac's settings in one window. See [Settings](#settings).
+- **Sync between Macs**: saved KVMs, snippets and settings kept the same on every Mac through a file in iCloud Drive, or moved with Export and Import. See [Sync between Macs](#sync-between-macs).
 
 ---
 
@@ -420,6 +421,24 @@ Overlook sends a macOS notification, titled with the KVM's name, when one of the
 
 Click a notification to bring that KVM's window forward; if the window has closed since, Overlook comes forward instead. macOS asks whether Overlook may send notifications the first time it has one to send. Turn them off, all of them or one kind, in **Settings › General › Notifications**, or in **System Settings › Notifications › Overlook**.
 
+### Sync between Macs
+
+**Settings › General › Sync through iCloud Drive** keeps Overlook's setup the same on every Mac that turns it on. It is off until turned on, and can't be turned on while iCloud Drive is off for the Mac ("iCloud Drive isn't turned on for this Mac.").
+
+What syncs:
+
+- Saved KVMs: each one's nickname, addresses, last-used address, type and capabilities.
+- Certificate pins, so a KVM's certificate is checked on the second Mac from its first connection there.
+- Snippets, in their order. A secret snippet syncs its name and its switches only: its text stays in the keychain of the Mac it was typed on, and is typed in again on each Mac.
+- Each KVM's boot key, the machine **Power › Wake <name>** wakes, **Always type slowly to this KVM**, and the address pairs answered **Keep separate**.
+- This Mac's settings: notifications, app appearance, waking the target's display, relative mouse sensitivity and unaccelerated input, trackpad scroll speed, macOS shortcuts to the target, the recording mode and codec, the region outline, Audio, Microphone and Play audio from, video and audio addresses, Show Stats, the Fit this Mac mode, Search for KVM's places to look, and the eject reminder's "Never show me this again".
+
+What doesn't: passwords and sign-in tokens (sign in to each KVM once per Mac), a secret snippet's text, the connection log, screenshots and recordings, window sizes and places, and what belongs to one Mac: the microphone and output devices, the screenshot and recording folders, and the Fit this Mac entry last chosen for each KVM.
+
+The file is `~/Library/Mobile Documents/com~apple~CloudDocs/Overlook/Overlook Sync.json` (iCloud Drive › Overlook in Finder). Overlook reads and writes it when the switch is turned on, at launch, when Overlook becomes the active app, a few seconds after a change to something that syncs, and when iCloud brings down another Mac's version (checked every minute too). Each KVM, pin, snippet and setting is merged on its own, the most recent change winning, so changes to different things on two Macs both stay; a deletion wins over an older change and is remembered for 90 days. A file written by a newer Overlook is left as it is ("This file was written by a newer Overlook."). **Last synced** says when, and the other Mac that last wrote the file.
+
+**Export…** saves the same JSON for this Mac's data as it is now, anywhere you choose. **Import…** merges such a file (or the sync file itself) into this Mac's data the way a sync does, and says what it added or changed ("Imported 2 KVMs and 3 snippets."). Neither needs the switch on.
+
 ### Stream stats and the connection log
 
 The window title is the KVM's name and a dot for the connection:
@@ -502,6 +521,7 @@ Settings are in two places:
 - App appearance.
 - **Wake the target's display when connecting**: one Shift press after each connect. Off by default.
 - **Notifications**: **Send notifications** (on by default) and, under it, one switch per event: the target's picture comes back after No Signal, a KVM disconnects while you're in another app or window, a long paste or snippet finishes, an upload or KVM download finishes or fails (all on), and a time-lapse finishes (off). The switches are greyed out while Send notifications is off. When macOS is blocking Overlook's notifications, a line says so, with **Open System Settings…**. See [Notifications](#notifications).
+- **Sync between Macs**: **Sync through iCloud Drive** (off by default), with what syncs under it; **Last synced**; **Export…** and **Import…**. See [Sync between Macs](#sync-between-macs).
 
 #### Audio
 
@@ -775,6 +795,8 @@ A build signed without a Team changes identity every time it's built, so the key
   - The KVM's panel: its chrome, the state that survives closing it, one view per section (the Firmware row and its update included), what loading and changing each setting does, and the web UI's quality presets.
 - `Overlook/SettingsWindow.swift`, `Overlook/MacPreferences.swift`
   - Overlook › Settings… and the preferences behind it.
+- `Overlook/SettingsSync.swift`
+  - Sync between Macs: the sync file and its records, the merge, working out this Mac's changes, reading and applying each store's synced data, the file in iCloud Drive, and Export and Import.
 - `Overlook/OCRSnippet.swift`
   - Copy Text from Area.
 - `Overlook/MediaCaptureHub.swift`, `Overlook/SessionRecorder.swift`, `Overlook/CaptureManager.swift`, `Overlook/CaptureViews.swift`

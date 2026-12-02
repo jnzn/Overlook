@@ -48,6 +48,7 @@ struct SettingsWindowTests {
             "overlook.notifications.enabled", "overlook.notifications.pictureBack",
             "overlook.notifications.disconnect", "overlook.notifications.typing",
             "overlook.notifications.transfer", "overlook.notifications.timeLapse",
+            "overlook.sync.enabled",
         ])
         #expect(SettingsTab.audio.storedKeys == [
             "overlook.audio.enabled", "overlook.audio.playbackScope", "overlook.audio.micEnabled",

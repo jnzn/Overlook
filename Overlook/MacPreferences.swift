@@ -312,6 +312,89 @@ final class SnippetPreferences: ObservableObject {
     }
 }
 
+// Sync between Macs (`SettingsSync`) reads and replaces the list a snippet at a time, each in the
+// form the list stores it (`Record`, as JSON), so a field added to a snippet later syncs with
+// nothing to change here. A secret snippet's text is never part of it.
+extension SnippetPreferences {
+    /// The field Sync between Macs adds to each snippet's record: its place in the list, from 0,
+    /// so the list keeps its order on every Mac. Not stored in the list itself.
+    static let syncPositionField = "position"
+
+    /// Each snippet as the list stores it, with its id (`UUID.uuidString`) and its place in the
+    /// list (`syncPositionField`): a secret one without its text.
+    func syncedSnippetRecords() -> [(id: String, value: JSONValue)] {
+        let records = defaults.data(forKey: Keys.snippets)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        return records.enumerated().compactMap { position, record in
+            var stored = record
+            if stored.isSecret {
+                stored.text = nil
+            }
+            guard case .object(var fields)? = Self.syncValue(of: stored) else { return nil }
+            fields[Self.syncPositionField] = .int(position)
+            return (id: record.id.uuidString, value: .object(fields))
+        }
+    }
+
+    /// Sync between Macs: makes the list `records`, in that order, and removes the snippets
+    /// `removedIDs` names. A record this build can't read leaves its snippet as it is, and a
+    /// snippet neither listed nor removed stays, after the others. The keychain follows: a secret
+    /// snippet that goes, or stops being secret, loses its keychain item; one that becomes secret
+    /// keeps the text it had on this Mac, moved to the keychain, as the other Mac's text never
+    /// travels.
+    func applySyncedSnippetRecords(_ records: [(id: String, value: JSONValue)], removing removedIDs: Set<String>) {
+        let current = defaults.data(forKey: Keys.snippets)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        let removing = Set(removedIDs.compactMap(UUID.init(uuidString:)))
+        var incoming: [UUID: Record] = [:]
+        var order: [UUID] = []
+        for (id, value) in records {
+            guard let uuid = UUID(uuidString: id), !removing.contains(uuid), incoming[uuid] == nil,
+                  let data = try? JSONEncoder().encode(value),
+                  var record = try? JSONDecoder().decode(Record.self, from: data),
+                  record.id == uuid else { continue }
+            if record.isSecret {
+                record.text = nil
+            }
+            incoming[uuid] = record
+            order.append(uuid)
+        }
+
+        var unlisted = current.filter { !removing.contains($0.id) }
+        var updated: [Record] = []
+        for id in order {
+            if let record = incoming[id] {
+                updated.append(record)
+                unlisted.removeAll { $0.id == id }
+            }
+        }
+        // Snippets not listed, or listed in a form this build can't read, stay, after the rest.
+        updated += unlisted
+        guard updated.map({ Self.syncValue(of: $0) }) != current.map({ Self.syncValue(of: $0) }),
+              let data = try? JSONEncoder().encode(updated) else { return }
+
+        for old in current {
+            let new = updated.first { $0.id == old.id }
+            if old.isSecret, new?.isSecret != true {
+                secrets.deleteText(for: old.id)
+            } else if !old.isSecret, new?.isSecret == true, let text = old.text, !text.isEmpty,
+                      secrets.text(for: old.id) == nil {
+                secrets.setText(text, for: old.id)
+            }
+        }
+        defaults.set(data, forKey: Keys.snippets)
+        // Read back as launch reads the list, secret texts from the keychain included.
+        snippets = SnippetPreferences(defaults: defaults, secrets: secrets).snippets
+    }
+
+    /// A stored snippet as JSON. Generic so it can take `Record`, which is private to the class.
+    private static func syncValue<Stored: Encodable>(of record: Stored) -> JSONValue? {
+        guard let data = try? JSONEncoder().encode(record),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        return value.syncNormalized
+    }
+}
+
 // MARK: - Appearance
 
 /// Light, dark, or following the system, for every Overlook window. Stored under

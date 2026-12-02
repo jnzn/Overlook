@@ -49,6 +49,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general:
             return [AppAppearance.key, ConnectionPreferences.Keys.wakeDisplayOnConnect]
                 + NotificationPreferences.Keys.all
+                + [SettingsSync.Keys.enabled]
         case .audio:
             return [
                 AudioPreferences.Keys.audioEnabled,
@@ -156,6 +157,8 @@ struct OverlookSettingsView: View {
     let connection: ConnectionPreferences
     let snippets: SnippetPreferences
     let notifications: NotificationPreferences
+    /// Sync between Macs; nil while the app hosts the tests, which never sync.
+    let sync: SettingsSync?
     @StateObject private var sessions: SettingsSessionsModel
     @StateObject private var paneHeights = SettingsPaneHeights()
 
@@ -170,7 +173,8 @@ struct OverlookSettingsView: View {
         network: NetworkPreferences? = nil,
         connection: ConnectionPreferences? = nil,
         snippets: SnippetPreferences? = nil,
-        notifications: NotificationPreferences? = nil
+        notifications: NotificationPreferences? = nil,
+        sync: SettingsSync? = nil
     ) {
         self.audio = audio ?? .shared
         self.capture = capture ?? .shared
@@ -179,6 +183,7 @@ struct OverlookSettingsView: View {
         self.connection = connection ?? .shared
         self.snippets = snippets ?? .shared
         self.notifications = notifications ?? .shared
+        self.sync = sync
         _sessions = StateObject(wrappedValue: SettingsSessionsModel(registry: registry))
     }
 
@@ -197,7 +202,7 @@ struct OverlookSettingsView: View {
     private func pane(for tab: SettingsTab) -> some View {
         switch tab {
         case .general:
-            GeneralSettingsPane(connection: connection, notifications: notifications)
+            GeneralSettingsPane(connection: connection, notifications: notifications, sync: sync)
         case .audio:
             AudioSettingsPane(preferences: audio, sessions: sessions)
         case .capture:
@@ -302,10 +307,11 @@ private struct SettingsCaption: View {
 private struct GeneralSettingsPane: View {
     @ObservedObject var connection: ConnectionPreferences
     let notifications: NotificationPreferences
+    let sync: SettingsSync?
     @AppStorage(AppAppearance.key) private var appAppearance: String = AppAppearance.system.rawValue
 
     var body: some View {
-        SettingsPane(tab: .general, fallbackHeight: 470) {
+        SettingsPane(tab: .general, fallbackHeight: sync == nil ? 470 : 730) {
             Section {
                 Picker("App appearance", selection: $appAppearance) {
                     ForEach(AppAppearance.allCases) { appearance in
@@ -326,6 +332,9 @@ private struct GeneralSettingsPane: View {
             }
 
             NotificationsSettingsSection(preferences: notifications)
+            if let sync {
+                SyncSettingsSection(sync: sync)
+            }
         }
     }
 }
@@ -372,6 +381,51 @@ private struct NotificationsSettingsSection: View {
         .task {
             await permission.refresh()
         }
+    }
+}
+
+/// Sync between Macs: the switch with what syncs under it, when the last sync was, Export… and
+/// Import…, and what stays on this Mac. An error is one red line under the group.
+private struct SyncSettingsSection: View {
+    @ObservedObject var sync: SettingsSync
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { sync.isEnabled }, set: { sync.setEnabled($0) })) {
+                Text(SettingsSyncText.toggle)
+                Text(SettingsSyncText.whatSyncs)
+            }
+            .disabled(!sync.isEnabled && !sync.isICloudDriveAvailable)
+
+            // Redrawn every 30 seconds, so "just now" moves on to "1 minute ago".
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(SettingsSyncText.lastSynced(sync.lastSynced, with: sync.otherMacName, now: context.date))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Button("Export…") { sync.chooseExportFile() }
+                Button("Import…") { sync.chooseImportFile() }
+                Spacer()
+            }
+            if let message = sync.importMessage {
+                Text(message)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(SettingsSyncText.header)
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let error = sync.displayedError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                SettingsCaption(SettingsSyncText.keychainCaption)
+            }
+        }
+        .onAppear { sync.refreshAvailability() }
     }
 }
 

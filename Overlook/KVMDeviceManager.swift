@@ -1493,6 +1493,83 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     }
 }
 
+// MARK: - Sync between Macs
+
+extension KVMDeviceManager {
+    /// Each saved device as `savedDevicesKey` stores it, by id, for Sync between Macs
+    /// (`SettingsSync`). The capabilities, a set, are put in order, so the same device always
+    /// reads the same.
+    func syncedDeviceRecords() -> [String: JSONValue] {
+        var records: [String: JSONValue] = [:]
+        for device in readStoredDevices() {
+            if let value = Self.syncValue(of: device) {
+                records[device.id] = value
+            }
+        }
+        return records
+    }
+
+    /// Sync between Macs: stores each of `records` (a saved device's stored record, by id) in
+    /// place of the device with that id, or as a new one, and drops the devices `removedIDs`
+    /// names. A record this build can't read leaves its device as it is. The list follows, and
+    /// so does any window connected to a changed device, as after the Edit sheet; a token or
+    /// saved password under an address no saved device has any more is deleted, as when an
+    /// address is removed by hand. Pins sync on their own.
+    func applySyncedDeviceRecords(_ records: [String: JSONValue], removing removedIDs: Set<String>) {
+        let current = readStoredDevices()
+        var incoming: [String: StoredDevice] = [:]
+        for (id, value) in records where !removedIDs.contains(id) {
+            guard let data = try? JSONEncoder().encode(value),
+                  let device = try? JSONDecoder().decode(StoredDevice.self, from: data),
+                  device.id == id else { continue }
+            incoming[id] = device
+        }
+
+        var updated: [StoredDevice] = []
+        var changed: [StoredDevice] = []
+        var replaced: [StoredDevice] = []
+        for device in current where !removedIDs.contains(device.id) {
+            guard let replacement = incoming.removeValue(forKey: device.id) else {
+                updated.append(device)
+                continue
+            }
+            updated.append(replacement)
+            if Self.syncValue(of: replacement) != Self.syncValue(of: device) {
+                changed.append(replacement)
+                replaced.append(device)
+            }
+        }
+        for id in incoming.keys.sorted() {
+            guard let device = incoming[id] else { continue }
+            updated.append(device)
+            changed.append(device)
+        }
+        let removed = current.filter { removedIDs.contains($0.id) }
+        guard !changed.isEmpty || !removed.isEmpty else { return }
+
+        writeStoredDevices(updated)
+        forgetCredentials(of: (removed + replaced).flatMap(\.addresses), keepingThoseIn: updated)
+        let removedEntries = Set(removed.map(\.id))
+        availableDevices.removeAll { removedEntries.contains($0.id) }
+        for device in changed {
+            let entry = makeDevice(from: device)
+            list(entry, replacing: [])
+            deviceUpdates.send(KVMDeviceUpdate(device: entry, replacedIDs: []))
+        }
+    }
+
+    /// A stored record as JSON. Generic so it can take `StoredDevice`, which is private to the
+    /// class.
+    private static func syncValue<Record: Encodable>(of device: Record) -> JSONValue? {
+        guard let data = try? JSONEncoder().encode(device),
+              case .object(var object)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        if case .array(let capabilities)? = object["capabilities"] {
+            object["capabilities"] = .array(capabilities.sorted { ($0.stringValue ?? "") < ($1.stringValue ?? "") })
+        }
+        return JSONValue.object(object).syncNormalized
+    }
+}
+
 /// Where a scan looks for devices. `KVMDeviceManager` runs a scan through one of these: the app
 /// uses `LiveScanDiscovery`, and tests hand in a stand-in, so a scan can be started, cancelled and
 /// started again without touching the network.

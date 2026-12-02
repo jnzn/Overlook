@@ -148,11 +148,13 @@
 		01000140 /* ShortcutKeyLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000140 /* ShortcutKeyLayout.swift */; };
 		01000045 /* MediaNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000046 /* MediaNetwork.swift */; };
 		01000048 /* SettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000048 /* SettingsWindow.swift */; };
+		A9FDD16703BF74FDA5CFF788 /* SettingsSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A2D5AC1B6C798F5727A7EED /* SettingsSync.swift */; };
 		01000049 /* OCRSnippet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000049 /* OCRSnippet.swift */; };
 		01000047 /* MacPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000047 /* MacPreferences.swift */; };
 		0100012B /* MediaNetworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012B /* MediaNetworkTests.swift */; };
 		0100012E /* WakeDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012E /* WakeDisplayTests.swift */; };
 		0100012D /* SettingsWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012D /* SettingsWindowTests.swift */; };
+		446C159212EECBD06FE5973F /* SettingsSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3EEF3AEC5DE3059164F08F9 /* SettingsSyncTests.swift */; };
 		0100012F /* OCRSnippetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012F /* OCRSnippetTests.swift */; };
 		0100012C /* MacPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012C /* MacPreferencesTests.swift */; };
 		01000125 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000125 /* DiscoveryTests.swift */; };
@@ -322,11 +324,13 @@
 		02000140 /* ShortcutKeyLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutKeyLayout.swift; sourceTree = "<group>"; };
 		02000046 /* MediaNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaNetwork.swift; sourceTree = "<group>"; };
 		02000048 /* SettingsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindow.swift; sourceTree = "<group>"; };
+		0A2D5AC1B6C798F5727A7EED /* SettingsSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSync.swift; sourceTree = "<group>"; };
 		02000049 /* OCRSnippet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRSnippet.swift; sourceTree = "<group>"; };
 		02000047 /* MacPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreferences.swift; sourceTree = "<group>"; };
 		0200012B /* MediaNetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaNetworkTests.swift; sourceTree = "<group>"; };
 		0200012E /* WakeDisplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeDisplayTests.swift; sourceTree = "<group>"; };
 		0200012D /* SettingsWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowTests.swift; sourceTree = "<group>"; };
+		D3EEF3AEC5DE3059164F08F9 /* SettingsSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSyncTests.swift; sourceTree = "<group>"; };
 		0200012F /* OCRSnippetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRSnippetTests.swift; sourceTree = "<group>"; };
 		0200012C /* MacPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreferencesTests.swift; sourceTree = "<group>"; };
 		02000125 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
@@ -446,6 +450,7 @@
 				02000140 /* ShortcutKeyLayout.swift */,
 				02000046 /* MediaNetwork.swift */,
 				02000048 /* SettingsWindow.swift */,
+				0A2D5AC1B6C798F5727A7EED /* SettingsSync.swift */,
 				02000047 /* MacPreferences.swift */,
 				0200003A /* AudioPreferences.swift */,
 				02000009 /* KVMDeviceManager.swift */,
@@ -509,6 +514,7 @@
 				0200012B /* MediaNetworkTests.swift */,
 				0200012E /* WakeDisplayTests.swift */,
 				0200012D /* SettingsWindowTests.swift */,
+				D3EEF3AEC5DE3059164F08F9 /* SettingsSyncTests.swift */,
 				0200012C /* MacPreferencesTests.swift */,
 				02000123 /* KeyCodeTableTests.swift */,
 				02000122 /* AudioDeviceSetupTests.swift */,
@@ -735,6 +741,7 @@
 				01000140 /* ShortcutKeyLayout.swift in Sources */,
 				01000045 /* MediaNetwork.swift in Sources */,
 				01000048 /* SettingsWindow.swift in Sources */,
+				A9FDD16703BF74FDA5CFF788 /* SettingsSync.swift in Sources */,
 				01000047 /* MacPreferences.swift in Sources */,
 				01000036 /* AudioPreferences.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
@@ -796,6 +803,7 @@
 				0100012B /* MediaNetworkTests.swift in Sources */,
 				0100012E /* WakeDisplayTests.swift in Sources */,
 				0100012D /* SettingsWindowTests.swift in Sources */,
+				446C159212EECBD06FE5973F /* SettingsSyncTests.swift in Sources */,
 				0100012C /* MacPreferencesTests.swift in Sources */,
 				01000123 /* KeyCodeTableTests.swift in Sources */,
 				01000122 /* AudioDeviceSetupTests.swift in Sources */,
