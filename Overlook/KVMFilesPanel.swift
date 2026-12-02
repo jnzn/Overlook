@@ -375,9 +375,15 @@ struct KVMFilesPanel: View {
         }
     }
 
-    /// Asks the operator to eject the drive on the target before Overlook unplugs it, then runs
-    /// `proceed` if they go ahead. Skipped once they've ticked "Never show me this again".
     private func remindToEject(_ reminder: KVMEjectReminder, then proceed: @escaping () -> Void) {
+        Self.remindToEject(reminder, in: windowState.window, then: proceed)
+    }
+
+    /// Asks the operator to eject the drive on the target before Overlook unplugs it, then runs
+    /// `proceed` if they go ahead. Skipped once they've ticked "Never show me this again". A drop
+    /// on the video that uploads an image to mount in place of the mounted one asks it too.
+    @MainActor
+    static func remindToEject(_ reminder: KVMEjectReminder, in window: NSWindow?, then proceed: @escaping () -> Void) {
         let defaults = AppEnvironment.defaults
         guard KVMEjectReminder.isWanted(in: defaults) else {
             proceed()
@@ -400,7 +406,7 @@ struct KVMFilesPanel: View {
             }
             if goAhead { proceed() }
         }
-        if let window = windowState.window, window.attachedSheet == nil {
+        if let window, window.attachedSheet == nil {
             alert.beginSheetModal(for: window, completionHandler: finish)
         } else {
             finish(alert.runModal())
@@ -625,5 +631,206 @@ struct KVMFilesToolbarIcon: View {
                         .accessibilityLabel("A file transfer is running")
                 }
             }
+    }
+}
+
+// MARK: - Dropping files on the video
+
+/// Files dropped on a console window's video go to the KVM's storage, as a drop on the Files
+/// panel does: drop areas over the video while files are dragged over it, and the upload (and
+/// mount) on the drop. Nothing is typed or sent to the target, so it works in view only too.
+///
+/// SwiftUI's drop on the video's container rather than the video view's own AppKit one: the
+/// video view registers for no drags, so a drag from another app comes here, and its mouse
+/// handling, the OCR and box-drawing layers and view only's window drag, which see only this
+/// app's mouse events, carry on as before.
+struct VideoFileDrop: ViewModifier {
+    @EnvironmentObject private var connection: SessionConnection
+    @EnvironmentObject private var files: KVMFilesModel
+    @EnvironmentObject private var windowState: ConsoleWindowState
+
+    /// The video's width, which the drop areas share.
+    let width: CGFloat
+
+    /// Files dragged over the video, and the drop area under the pointer.
+    @State private var draggedFiles: [KVMDraggedFile]?
+    @State private var highlighted: Int?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if let draggedFiles {
+                    VideoFileDropOverlay(drop: drop(for: draggedFiles), files: draggedFiles, highlighted: highlighted)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], delegate: VideoFileDropDelegate(
+                files: $draggedFiles,
+                highlighted: $highlighted,
+                width: width,
+                offer: { drop(for: $0) },
+                onEnter: {
+                    // Read again, so sharing turned on or off since shows. A transfer under way
+                    // holds the storage, and the state read before it stands.
+                    if !files.isTransferring && files.busy == nil {
+                        Task { await files.refresh() }
+                    }
+                },
+                onDrop: { area, providers in upload(providers, as: area) }
+            ))
+    }
+
+    private func drop(for dragged: [KVMDraggedFile]) -> KVMVideoDrop {
+        KVMVideoDrop.offer(
+            for: dragged,
+            isConnected: connection.glkvmClient != nil,
+            state: files.state,
+            functions: files.functions
+        )
+    }
+
+    /// Uploads the dropped files as the panel does, the first mounted once it is up for "Upload
+    /// and mount". Mounting in place of a mounted image gets the panel's eject reminder first, as
+    /// its Mount does.
+    private func upload(_ providers: [NSItemProvider], as area: KVMVideoDrop.Area) {
+        let model = files
+        let window = windowState.window
+        KVMFilesPanel.loadFileURLs(providers) { urls in
+            guard !urls.isEmpty else { return }
+            let upload = { model.upload(urls, mountingFirstAs: area.mountMode) }
+            if area.mountMode != nil, let mounted = model.state?.mountedImage {
+                KVMFilesPanel.remindToEject(.image(mounted), in: window, then: upload)
+            } else {
+                upload()
+            }
+        }
+    }
+}
+
+/// The drop areas over the video while files are dragged over it (`KVMVideoDrop`). Only drawn:
+/// the drag itself is `VideoFileDropDelegate`'s.
+struct VideoFileDropOverlay: View {
+    let drop: KVMVideoDrop
+    let files: [KVMDraggedFile]
+    /// The area under the pointer.
+    let highlighted: Int?
+
+    var body: some View {
+        switch drop {
+        case .hidden:
+            EmptyView()
+        case .refused(let message):
+            area(systemImage: "nosign", title: message, detail: nil, isHighlighted: false)
+                .padding(16)
+        case .areas(let areas):
+            HStack(spacing: 12) {
+                ForEach(Array(areas.enumerated()), id: \.offset) { index, area in
+                    self.area(
+                        systemImage: area.systemImage,
+                        title: area.title,
+                        detail: KVMVideoDrop.summary(of: files),
+                        isHighlighted: index == highlighted
+                    )
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func area(systemImage: String, title: String, detail: String?, isHighlighted: Bool) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 34))
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isHighlighted ? Color.accentColor.opacity(0.45) : Color.black.opacity(0.6))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(
+                    isHighlighted ? Color.accentColor : Color.white.opacity(0.6),
+                    style: StrokeStyle(lineWidth: isHighlighted ? 3 : 1.5, dash: isHighlighted ? [] : [6, 4])
+                )
+        )
+    }
+}
+
+/// Files dragged over the video: what they are, which drop area the pointer is over, and the
+/// drop. The drag's pasteboard is read as the files come in, since their names, sizes and kinds
+/// decide the areas before anything is dropped. Nothing here reaches the target.
+struct VideoFileDropDelegate: DropDelegate {
+    /// The files being dragged over the video; nil while none are.
+    @Binding var files: [KVMDraggedFile]?
+    @Binding var highlighted: Int?
+    /// The video's width, which the areas share.
+    let width: CGFloat
+    /// The areas for these files as things stand.
+    let offer: ([KVMDraggedFile]) -> KVMVideoDrop
+    /// Files came over the video.
+    let onEnter: () -> Void
+    let onDrop: (KVMVideoDrop.Area, [NSItemProvider]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.fileURL])
+    }
+
+    func dropEntered(info: DropInfo) {
+        let dragged = Self.draggedFiles()
+        files = dragged
+        onEnter()
+        highlight(info, files: dragged)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: highlight(info, files: files) == nil ? .forbidden : .copy)
+    }
+
+    func dropExited(info: DropInfo) {
+        files = nil
+        highlighted = nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let dragged = files
+        let index = highlight(info, files: dragged)
+        files = nil
+        highlighted = nil
+        guard let dragged, let index, case .areas(let areas) = offer(dragged) else { return false }
+        onDrop(areas[index], info.itemProviders(for: [.fileURL]))
+        return true
+    }
+
+    /// Highlights the area under the pointer and returns it; nil when there is nothing to drop on.
+    @discardableResult
+    private func highlight(_ info: DropInfo, files: [KVMDraggedFile]?) -> Int? {
+        guard let files, case .areas(let areas) = offer(files) else {
+            if highlighted != nil { highlighted = nil }
+            return nil
+        }
+        let index = KVMVideoDrop.areaIndex(atX: info.location.x, width: width, count: areas.count)
+        if highlighted != index { highlighted = index }
+        return index
+    }
+
+    /// The files on the drag's pasteboard, which can be read while the drag is under way.
+    static func draggedFiles() -> [KVMDraggedFile] {
+        let objects = NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return (objects as? [URL] ?? []).map(KVMDraggedFile.init(url:))
     }
 }

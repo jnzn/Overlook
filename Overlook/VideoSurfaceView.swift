@@ -331,6 +331,10 @@ struct VideoSurfaceView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
+            // Files dragged from the Finder: drop areas over the video, and a drop uploads to the
+            // KVM's storage. A modifier of its own, so the Files model's progress updates redraw
+            // it rather than this view.
+            .modifier(VideoFileDrop(width: geometry.size.width))
             // While the pointer is locked the lock monitor swallows mouse-moved events, so the
             // move path above never runs; a window resize or a guest resolution change during a
             // capture has to push the relative-mode scale explicitly.

@@ -460,3 +460,143 @@ struct KVMFilesModelTests {
         #expect(await waitUntil { !stub.cancelledRequests.isEmpty })
     }
 }
+
+// MARK: - Dropping files on the video
+
+struct KVMVideoDropTests {
+    private let ready = KVMStorageState(StorageReplies.state(files: [:]))
+    private let functions = KVMUSBFunctions(imageDrive: true, storageDrive: true)
+
+    private func offer(_ files: [KVMDraggedFile], isConnected: Bool = true, state: KVMStorageState?? = nil, functions: KVMUSBFunctions? = nil) -> KVMVideoDrop {
+        KVMVideoDrop.offer(for: files, isConnected: isConnected, state: state ?? ready, functions: functions ?? self.functions)
+    }
+
+    @Test func nothingShowsWithoutAConnectedKVMWithStorage() {
+        let iso = [KVMDraggedFile(name: "a.iso", size: 10)]
+        #expect(offer(iso, isConnected: false) == .hidden)
+        #expect(offer(iso, state: .some(nil)) == .hidden)
+        #expect(offer(iso, state: KVMStorageState(StorageReplies.disabled)) == .hidden)
+        #expect(offer(iso, state: KVMStorageState(isEnabled: true, hasStorage: false)) == .hidden)
+        #expect(offer([]) == .hidden)
+    }
+
+    @Test func aFileIsUploaded() {
+        #expect(offer([KVMDraggedFile(name: "notes.txt", size: 10)]) == .areas([.upload]))
+        // Not every file is a disk image: no mount.
+        #expect(offer([KVMDraggedFile(name: "a.iso"), KVMDraggedFile(name: "b.txt")]) == .areas([.upload]))
+    }
+
+    @Test func diskImagesCanBeMountedTheWayThePanelMountsThem() {
+        #expect(offer([KVMDraggedFile(name: "debian.ISO")]) == .areas([.upload, .uploadAndMount(.cdrom)]))
+        for name in ["disk.img", "fw.bin", "card.raw"] {
+            #expect(offer([KVMDraggedFile(name: name)]) == .areas([.upload, .uploadAndMount(.usbStick)]))
+        }
+        // Several images: the first is the one mounted, so its type names the area.
+        #expect(offer([KVMDraggedFile(name: "a.iso"), KVMDraggedFile(name: "b.img")]) == .areas([.upload, .uploadAndMount(.cdrom)]))
+        // The KVM's USB CD-ROM drive is off, and the panel's Mount with it.
+        #expect(offer([KVMDraggedFile(name: "a.iso")], functions: KVMUSBFunctions(imageDrive: false, storageDrive: true)) == .areas([.upload]))
+        #expect(offer([KVMDraggedFile(name: "a.iso")], functions: .unknown) == .areas([.upload, .uploadAndMount(.cdrom)]))
+    }
+
+    @Test func foldersAreRefused() {
+        let files = [KVMDraggedFile(name: "a.iso"), KVMDraggedFile(name: "ISOs", isFolder: true)]
+        #expect(offer(files) == .refused("Folders can't be uploaded; drop the files in them."))
+    }
+
+    @Test func nothingIsUploadedWhileTheStorageIsShared() {
+        let shared = KVMStorageState(StorageReplies.shared)
+        let expected = KVMVideoDrop.refused("The storage is shared with the target. Turn sharing off in the Files panel to upload.")
+        #expect(offer([KVMDraggedFile(name: "a.iso")], state: shared) == expected)
+        #expect(offer([KVMDraggedFile(name: "ISOs", isFolder: true)], state: shared) == expected)
+    }
+
+    @Test func wording() {
+        #expect(KVMVideoDrop.Area.upload.title == "Upload to the KVM")
+        #expect(KVMVideoDrop.Area.uploadAndMount(.cdrom).title == "Upload and mount as CD")
+        #expect(KVMVideoDrop.Area.uploadAndMount(.usbStick).title == "Upload and mount as USB stick")
+        #expect(KVMVideoDrop.Area.uploadAndMount(.cdrom).mountMode == .cdrom)
+        #expect(KVMVideoDrop.Area.upload.mountMode == nil)
+        #expect(KVMVideoDrop.summary(of: [KVMDraggedFile(name: "a.iso", size: 2_000_000)]) == "a.iso · \(KVMFilesModel.bytes(2_000_000))")
+        #expect(KVMVideoDrop.summary(of: [KVMDraggedFile(name: "a"), KVMDraggedFile(name: "b"), KVMDraggedFile(name: "c")]) == "3 files")
+    }
+
+    @Test func theAreaUnderThePointer() {
+        #expect(KVMVideoDrop.areaIndex(atX: 100, width: 800, count: 2) == 0)
+        #expect(KVMVideoDrop.areaIndex(atX: 399, width: 800, count: 2) == 0)
+        #expect(KVMVideoDrop.areaIndex(atX: 400, width: 800, count: 2) == 1)
+        #expect(KVMVideoDrop.areaIndex(atX: 800, width: 800, count: 2) == 1)
+        #expect(KVMVideoDrop.areaIndex(atX: -5, width: 800, count: 2) == 0)
+        #expect(KVMVideoDrop.areaIndex(atX: 700, width: 800, count: 1) == 0)
+        #expect(KVMVideoDrop.areaIndex(atX: 10, width: 800, count: 0) == nil)
+    }
+
+    @Test func draggedFilesAreReadFromDisk() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("disk.img")
+        try Data(count: 1_234).write(to: file)
+
+        #expect(KVMDraggedFile(url: file) == KVMDraggedFile(name: "disk.img", size: 1_234))
+        #expect(KVMDraggedFile(url: folder).isFolder)
+    }
+}
+
+@MainActor
+extension KVMFilesModelTests {
+    @Test func uploadAndMountMountsTheFirstFileOnceItIsUp() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("debian.iso")
+        let second = folder.appendingPathComponent("tools.iso")
+        try Data(count: 10).write(to: first)
+        try Data(count: 10).write(to: second)
+
+        // The name is taken, and another image is mounted.
+        let stub = kvm(files: ["debian.iso": 10, "old.img": 10], mounted: "old.img")
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+
+        model.upload([first, second], mountingFirstAs: .cdrom)
+        #expect(await waitUntil { model.transfers.isEmpty && stub.requests(to: "/api/msd/write").count == 2 })
+        #expect(await waitUntil { model.busy == nil })
+
+        let calls = stub.requests.filter { $0.path == "/api/msd/write" || $0.path.hasPrefix("/api/msd/set_") }
+        // Uploaded under its numbered name, then mounted the way Mount does it (the old image
+        // ejected first), before the second file goes up; the second is not mounted.
+        #expect(calls.map(\.path) == [
+            "/api/msd/write",
+            "/api/msd/set_connected",
+            "/api/msd/set_params",
+            "/api/msd/set_connected",
+            "/api/msd/write",
+        ])
+        #expect(calls.map(\.query) == [
+            ["image": "debian 2.iso", "remove_incomplete": "true"],
+            ["connected": "false"],
+            ["image": "debian 2.iso", "cdrom": "true", "rw": "false"],
+            ["connected": "true"],
+            ["image": "tools.iso", "remove_incomplete": "true"],
+        ])
+    }
+
+    @Test func aFailedUploadIsNotMounted() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let big = folder.appendingPathComponent("big.img")
+        try Data(count: 500).write(to: big)
+
+        let stub = kvm(free: 100)
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        await model.refresh()
+
+        model.upload([big], mountingFirstAs: .usbStick)
+        #expect(await waitUntil {
+            if case .failed = model.transfers.first?.status { return true }
+            return false
+        })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(stub.requests.filter { $0.path.hasPrefix("/api/msd/set_") }.isEmpty)
+    }
+}

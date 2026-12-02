@@ -151,7 +151,17 @@ struct KVMStorageFile: Equatable, Identifiable {
 
     /// How it is mounted when the operator just picks Mount: an .iso as a CD/DVD, anything else
     /// as a USB stick.
-    var defaultMount: KVMMountMode { fileExtension == "iso" ? .cdrom : .usbStick }
+    var defaultMount: KVMMountMode { Self.defaultMount(forName: name) }
+
+    /// Whether a file called `name` is a disk image (`isDiskImage`), before it is on the KVM.
+    static func isDiskImage(name: String) -> Bool {
+        diskImageExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    /// `defaultMount` for a file called `name`, before it is on the KVM.
+    static func defaultMount(forName name: String) -> KVMMountMode {
+        (name as NSString).pathExtension.lowercased() == "iso" ? .cdrom : .usbStick
+    }
 }
 
 /// How a disk image is plugged into the target.
@@ -345,6 +355,9 @@ struct KVMFileTransfer: Identifiable, Equatable {
     var total: Int64
     var startedAt: Date?
     var status: Status = .waiting
+    /// Mounted on the target this way once it is on the KVM, as the Files panel's Mount does:
+    /// "Upload and mount" on a drop on the video.
+    var mountWhenDone: KVMMountMode?
 
     var isUpload: Bool {
         if case .upload = kind { return true }
@@ -404,6 +417,8 @@ final class KVMFilesModel: ObservableObject {
 
     private var runner: Task<Void, Never>?
     private var running: (id: UUID, work: Task<Void, Never>)?
+    /// The file a finished transfer asked to have mounted, mounted once the storage is read again.
+    private var pendingMount: (name: String, mode: KVMMountMode)?
     private var cancellables: Set<AnyCancellable> = []
 
     init(client: @escaping @MainActor () -> GLKVMClient? = { nil }) {
@@ -427,6 +442,7 @@ final class KVMFilesModel: ObservableObject {
         runner = nil
         running?.work.cancel()
         running = nil
+        pendingMount = nil
         transfers = []
         state = nil
         functions = nil
@@ -464,9 +480,11 @@ final class KVMFilesModel: ObservableObject {
 
     // MARK: - Transfers
 
-    /// Queues `urls` for upload. Folders are skipped: kvmd takes files.
-    func upload(_ urls: [URL]) {
+    /// Queues `urls` for upload. Folders are skipped: kvmd takes files. With `mode`, the first
+    /// file is mounted on the target that way once it is uploaded.
+    func upload(_ urls: [URL], mountingFirstAs mode: KVMMountMode? = nil) {
         var skipped: [String] = []
+        var mountMode = mode
         for url in urls {
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { continue }
@@ -475,7 +493,10 @@ final class KVMFilesModel: ObservableObject {
                 continue
             }
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-            transfers.append(KVMFileTransfer(kind: .upload(from: url), name: KVMFileNames.uploadName(for: url), total: size))
+            var transfer = KVMFileTransfer(kind: .upload(from: url), name: KVMFileNames.uploadName(for: url), total: size)
+            transfer.mountWhenDone = mountMode
+            mountMode = nil
+            transfers.append(transfer)
         }
         if !skipped.isEmpty {
             message = skipped.count == 1
@@ -539,6 +560,9 @@ final class KVMFilesModel: ObservableObject {
                     _ = try await client.msdUpload(fileAt: source, as: name, progress: report)
                     self?.transfers.removeAll { $0.id == id }
                     self?.notify?(.transfer(.upload, name: name, outcome: .finished))
+                    if let mode = transfer.mountWhenDone {
+                        self?.pendingMount = (name, mode)
+                    }
                 } catch {
                     self?.finish(id, error)
                 }
@@ -562,6 +586,12 @@ final class KVMFilesModel: ObservableObject {
         await work.value
         if running?.id == id { running = nil }
         await refresh()
+        // After the read, so the new file is known and whatever is mounted is ejected first, and
+        // before the next transfer, as kvmd does one thing at a time with its storage.
+        if let pending = pendingMount, !Task.isCancelled {
+            pendingMount = nil
+            await mount(KVMStorageFile(name: pending.name, size: 0), as: pending.mode)
+        }
     }
 
     private func begin(_ id: UUID) {
@@ -704,5 +734,110 @@ final class KVMFilesModel: ObservableObject {
             return "The KVM didn't answer in time. It may be busy with another transfer."
         }
         return error.localizedDescription
+    }
+}
+
+// MARK: - Dropping files on the video
+
+/// A file dragged over the video, as the drag's pasteboard has it.
+struct KVMDraggedFile: Equatable {
+    var name: String
+    var size: Int64
+    var isFolder: Bool
+
+    init(name: String, size: Int64 = 0, isFolder: Bool = false) {
+        self.name = name
+        self.size = size
+        self.isFolder = isFolder
+    }
+
+    init(url: URL) {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+        self.init(
+            name: url.lastPathComponent,
+            size: Int64(values?.fileSize ?? 0),
+            isFolder: values?.isDirectory ?? false
+        )
+    }
+}
+
+/// What files dragged over a console window's video can do, worked out from the files and the
+/// KVM's storage so the drop areas and the drop agree. The areas sit side by side over the video,
+/// each an equal share of its width.
+enum KVMVideoDrop: Equatable {
+    /// No drop areas: not connected, the storage not read yet, or a KVM without storage.
+    case hidden
+    /// One area saying why nothing can be dropped; a drop does nothing.
+    case refused(String)
+    /// The areas to drop on, left to right.
+    case areas([Area])
+
+    enum Area: Equatable {
+        case upload
+        /// Upload, then mount the (first) file on the target this way.
+        case uploadAndMount(KVMMountMode)
+
+        var title: String {
+            switch self {
+            case .upload: return "Upload to the KVM"
+            case .uploadAndMount(.cdrom): return "Upload and mount as CD"
+            case .uploadAndMount: return "Upload and mount as USB stick"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .upload: return "square.and.arrow.up"
+            case .uploadAndMount(.cdrom): return "opticaldisc"
+            case .uploadAndMount: return "externaldrive"
+            }
+        }
+
+        var mountMode: KVMMountMode? {
+            if case .uploadAndMount(let mode) = self { return mode }
+            return nil
+        }
+    }
+
+    static let folderMessage = "Folders can't be uploaded; drop the files in them."
+    static let sharedMessage = "The storage is shared with the target. Turn sharing off in the Files panel to upload."
+
+    /// `files` over the video of a window that is connected or not, with the storage as last
+    /// read. "Upload and mount" is offered only when every file is a disk image the panel would
+    /// offer Mount for, as the first file's default mount, and not while the KVM's USB CD-ROM
+    /// drive is off (Mount is off in the panel then too).
+    static func offer(
+        for files: [KVMDraggedFile],
+        isConnected: Bool,
+        state: KVMStorageState?,
+        functions: KVMUSBFunctions?
+    ) -> KVMVideoDrop {
+        guard isConnected, let first = files.first, let state, state.isEnabled, state.hasStorage else {
+            return .hidden
+        }
+        if state.isShared {
+            return .refused(sharedMessage)
+        }
+        if files.contains(where: \.isFolder) {
+            return .refused(folderMessage)
+        }
+        var areas: [Area] = [.upload]
+        if files.allSatisfy({ KVMStorageFile.isDiskImage(name: $0.name) }), functions?.isOff(.imageDrive) != true {
+            areas.append(.uploadAndMount(KVMStorageFile.defaultMount(forName: first.name)))
+        }
+        return .areas(areas)
+    }
+
+    /// The area under the pointer at `x` across a video `width` wide, for `count` areas.
+    static func areaIndex(atX x: CGFloat, width: CGFloat, count: Int) -> Int? {
+        guard count > 0, width > 0 else { return nil }
+        let index = Int((x / width * CGFloat(count)).rounded(.down))
+        return min(max(index, 0), count - 1)
+    }
+
+    /// The line under an area's title: the file's name and size, or how many files.
+    static func summary(of files: [KVMDraggedFile]) -> String {
+        guard files.count == 1, let file = files.first else { return "\(files.count) files" }
+        return "\(file.name) · \(KVMFilesModel.bytes(file.size))"
     }
 }
