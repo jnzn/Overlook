@@ -600,3 +600,245 @@ extension KVMFilesModelTests {
         #expect(stub.requests.filter { $0.path.hasPrefix("/api/msd/set_") }.isEmpty)
     }
 }
+
+// MARK: - The KVM downloading from a URL
+
+/// kvmd's `write_remote` replies, as its handler writes them: `stream_json` lines (Python's
+/// `json.dumps`, then CRLF) under HTTP 200 once the download has started, and an ordinary
+/// error reply before that.
+private enum RemoteWriteReplies {
+    static func progress(_ name: String, size: Int, written: Int) -> String {
+        #"{"ok": true, "result": {"image": {"name": "\#(name)", "size": \#(size), "written": \#(written)}}}"# + "\r\n"
+    }
+
+    static func failure(_ error: String, _ message: String) -> String {
+        #"{"ok": false, "result": {"error": "\#(error)", "error_msg": "\#(message)"}}"# + "\r\n"
+    }
+
+    /// The file opened, two progress lines, and the last once it is complete.
+    static func finished(_ name: String, size: Int = 784) -> String {
+        progress(name, size: size, written: 0)
+            + progress(name, size: size, written: 312)
+            + progress(name, size: size, written: 700)
+            + progress(name, size: size, written: size)
+    }
+
+    /// The server's connection broke partway: a progress line, then the exception.
+    static func brokeOff(_ name: String) -> String {
+        progress(name, size: 784, written: 0)
+            + progress(name, size: 784, written: 312)
+            + failure("ClientPayloadError", "Response payload is not completed")
+    }
+
+    static func stream(_ text: String) -> StubDevice.Response {
+        StubDevice.Response(body: Data(text.utf8), headers: ["Content-Type": "application/x-ndjson"])
+    }
+
+    /// Too little space, found before the download starts (`make_json_exception(ex, 507)`).
+    static let noSpace = StubDevice.Response(
+        status: 507,
+        body: Data(#"{"ok": false, "result": {"error": "MsdNoSpaceError", "error_msg": "storage space is insufficient"}}"#.utf8)
+    )
+}
+
+/// Progress reports, from whichever thread they come on.
+private final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reports: [[Int64]] = []
+
+    func append(_ done: Int64, _ total: Int64) {
+        lock.withLock { reports.append([done, total]) }
+    }
+
+    var all: [[Int64]] { lock.withLock { reports } }
+}
+
+struct KVMRemoteWriteTests {
+    @Test func streamedLinesAreRead() {
+        let line = RemoteWriteReplies.progress("debian.iso", size: 784, written: 312).trimmingCharacters(in: .newlines)
+        #expect(KVMRemoteWriteReply(line: line) == .progress(GLKVMMSDWriteImageInfo(name: "debian.iso", size: 784, written: 312)))
+
+        let failure = RemoteWriteReplies.failure("ClientPayloadError", "Response payload is not completed").trimmingCharacters(in: .newlines)
+        #expect(KVMRemoteWriteReply(line: failure) == .failed("Response payload is not completed"))
+        // An exception with no message (a timeout's) is named by its kind.
+        #expect(KVMRemoteWriteReply(line: #"{"ok": false, "result": {"error": "TimeoutError", "error_msg": ""}}"#) == .failed("TimeoutError"))
+
+        #expect(KVMRemoteWriteReply(line: "") == nil)
+        #expect(KVMRemoteWriteReply(line: "not json") == nil)
+        #expect(KVMRemoteWriteReply(line: #"{"ok": true, "result": {}}"#) == nil)
+    }
+
+    @Test func theNameComesFromTheURL() {
+        #expect(KVMFileNames.remoteName(for: "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.1.0-amd64-netinst.iso") == "debian-13.1.0-amd64-netinst.iso")
+        #expect(KVMFileNames.remoteName(for: "https://example.com/files/My%20Disk%20%281%29.iso?token=abc#top") == "My Disk (1).iso")
+        #expect(KVMFileNames.remoteName(for: "  https://example.com/a.img  ") == "a.img")
+        #expect(KVMFileNames.remoteName(for: "https://example.com/") == "")
+        #expect(KVMFileNames.remoteName(for: "https://example.com") == "")
+        #expect(KVMFileNames.remoteName(for: "debian.iso") == "")
+        // What is typed is made into a name kvmd takes, as an upload's is.
+        #expect(KVMFileNames.safeName("isos/debian.iso") == "isos_debian.iso")
+        #expect(KVMFileNames.safeName(".hidden") == "_hidden")
+    }
+
+    @Test func onlyAnHTTPURLCanBeDownloaded() {
+        #expect(KVMFileNames.remoteURL(from: "https://example.com/a.iso")?.absoluteString == "https://example.com/a.iso")
+        #expect(KVMFileNames.remoteURL(from: " http://192.168.1.5:8000/a.img\n")?.absoluteString == "http://192.168.1.5:8000/a.img")
+        // kvmd takes a lowercase scheme only.
+        #expect(KVMFileNames.remoteURL(from: "HTTPS://example.com/a.iso")?.absoluteString == "https://example.com/a.iso")
+        for text in ["", "example.com/a.iso", "ftp://example.com/a.iso", "file:///tmp/a.iso", "https://", "https:///a.iso"] {
+            #expect(KVMFileNames.remoteURL(from: text) == nil, "\(text)")
+        }
+    }
+
+    @Test func theRequestCarriesEveryQueryItem() async throws {
+        let stub = StubDevice { _ in RemoteWriteReplies.stream(RemoteWriteReplies.finished("debian.iso")) }
+        // The source's own query has to arrive whole, not split into the KVM's.
+        let source = try #require(URL(string: "https://example.com/get?file=debian.iso&sig=a+b/c%3D%3D"))
+        _ = try await stub.makeClient().msdWriteRemote(url: source, as: "debian & more.iso", insecure: true)
+
+        let request = try #require(stub.requests(to: "/api/msd/write_remote").first)
+        #expect(request.method == "POST")
+        #expect(request.query == [
+            "url": source.absoluteString,
+            "image": "debian & more.iso",
+            "insecure": "true",
+            "remove_incomplete": "true",
+        ])
+
+        _ = try await stub.makeClient().msdWriteRemote(url: source, as: "b.iso", insecure: false)
+        #expect(stub.requests(to: "/api/msd/write_remote").last?.query["insecure"] == "false")
+    }
+
+    @Test func progressIsReportedAsTheKVMStreamsIt() async throws {
+        let stub = StubDevice { _ in RemoteWriteReplies.stream(RemoteWriteReplies.finished("debian.iso")) }
+        let log = ProgressLog()
+        let result = try await stub.makeClient().msdWriteRemote(
+            url: try #require(URL(string: "https://example.com/debian.iso")),
+            as: "debian.iso",
+            insecure: false,
+            progress: { done, total in log.append(done, total) }
+        )
+        #expect(result == GLKVMMSDWriteImageInfo(name: "debian.iso", size: 784, written: 784))
+        #expect(log.all == [[0, 784], [312, 784], [700, 784], [784, 784]])
+    }
+
+    @Test func aFailurePartwayIsTheKVMsReason() async throws {
+        let stub = StubDevice { _ in RemoteWriteReplies.stream(RemoteWriteReplies.brokeOff("debian.iso")) }
+        do {
+            _ = try await stub.makeClient().msdWriteRemote(url: try #require(URL(string: "https://example.com/debian.iso")), as: "debian.iso", insecure: false)
+            Issue.record("The download should have failed")
+        } catch {
+            #expect(KVMFilesModel.describe(error) == "Response payload is not completed")
+        }
+    }
+
+    @Test func aStreamThatEndsShortIsAFailure() async throws {
+        let stub = StubDevice { _ in
+            RemoteWriteReplies.stream(RemoteWriteReplies.progress("a.iso", size: 784, written: 0) + RemoteWriteReplies.progress("a.iso", size: 784, written: 312))
+        }
+        do {
+            _ = try await stub.makeClient().msdWriteRemote(url: try #require(URL(string: "https://example.com/a.iso")), as: "a.iso", insecure: false)
+            Issue.record("The download should have failed")
+        } catch {
+            #expect(KVMFilesModel.describe(error) == KVMRemoteWriteReply.cutOffMessage)
+        }
+    }
+
+    @Test func aRefusalBeforeTheDownloadStartsIsTheKVMs() async throws {
+        let stub = StubDevice { _ in RemoteWriteReplies.noSpace }
+        do {
+            _ = try await stub.makeClient().msdWriteRemote(url: try #require(URL(string: "https://example.com/big.iso")), as: "big.iso", insecure: false)
+            Issue.record("The download should have been refused")
+        } catch {
+            #expect(KVMFilesModel.describe(error) == "There isn't enough space on the KVM.")
+        }
+    }
+}
+
+@MainActor
+struct KVMDownloadFromURLModelTests {
+    /// A KVM with `files` that answers `write_remote` with `reply`.
+    private func kvm(files: [String: Int] = [:], reply: @escaping @Sendable (StubDevice.Request) async throws -> StubDevice.Response) -> StubDevice {
+        StubDevice { request in
+            switch request.path {
+            case "/api/msd":
+                return .ok(StorageReplies.state(files: files))
+            case "/api/system/otg_functions":
+                return .ok(.object(["start_cdrom": .bool(true), "start_flash": .bool(true)]))
+            case "/api/msd/write_remote":
+                return try await reply(request)
+            default:
+                return .ok()
+            }
+        }
+    }
+
+    @Test func aDownloadTakesANumberAndIsMountedWhenDone() async throws {
+        let stub = kvm(files: ["debian.iso": 10]) { request in
+            RemoteWriteReplies.stream(RemoteWriteReplies.finished(request.query["image"] ?? ""))
+        }
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        var events: [OverlookNotificationEvent] = []
+        model.notify = { events.append($0) }
+        await model.refresh()
+
+        let source = try #require(URL(string: "https://example.com/debian.iso"))
+        model.kvmDownload(source, as: " debian.iso ", insecure: false, mountingAs: .cdrom)
+        #expect(await waitUntil { model.transfers.isEmpty && stub.requests(to: "/api/msd/set_connected").count == 1 })
+        #expect(await waitUntil { model.busy == nil })
+
+        #expect(events == [.transfer(.kvmDownload, name: "debian 2.iso", outcome: .finished)])
+        let calls = stub.requests.filter { $0.path == "/api/msd/write_remote" || $0.path.hasPrefix("/api/msd/set_") }
+        #expect(calls.map(\.path) == ["/api/msd/write_remote", "/api/msd/set_params", "/api/msd/set_connected"])
+        #expect(calls.map(\.query) == [
+            ["url": "https://example.com/debian.iso", "image": "debian 2.iso", "insecure": "false", "remove_incomplete": "true"],
+            ["image": "debian 2.iso", "cdrom": "true", "rw": "false"],
+            ["connected": "true"],
+        ])
+    }
+
+    @Test func aFailureShowsTheKVMsReason() async throws {
+        let stub = kvm { _ in RemoteWriteReplies.stream(RemoteWriteReplies.brokeOff("a.img")) }
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        var events: [OverlookNotificationEvent] = []
+        model.notify = { events.append($0) }
+        await model.refresh()
+
+        model.kvmDownload(try #require(URL(string: "https://example.com/a.img")), as: "a.img", insecure: false, mountingAs: .usbStick)
+        #expect(await waitUntil {
+            if case .failed = model.transfers.first?.status { return true }
+            return false
+        })
+        #expect(model.transfers.first?.status == .failed("Response payload is not completed"))
+        #expect(events == [.transfer(.kvmDownload, name: "a.img", outcome: .failed("Response payload is not completed"))])
+        #expect(stub.requests.filter { $0.path.hasPrefix("/api/msd/set_") }.isEmpty)
+    }
+
+    @Test func stopCancelsTheRequestAndTheKVMRemovesThePartialFile() async throws {
+        let stub = kvm { _ in
+            try await Task.sleep(for: .seconds(30))
+            return RemoteWriteReplies.stream("")
+        }
+        let client = try stub.makeClient()
+        let model = KVMFilesModel { client }
+        var events: [OverlookNotificationEvent] = []
+        model.notify = { events.append($0) }
+        await model.refresh()
+
+        model.kvmDownload(try #require(URL(string: "https://example.com/big.iso")), as: "big.iso", insecure: false)
+        #expect(await waitUntil { model.isTransferring })
+        // Its size isn't known until the KVM has started.
+        #expect(model.transfers.first?.fraction == nil)
+
+        model.cancel(try #require(model.transfers.first?.id))
+        #expect(model.transfers.isEmpty)
+        #expect(await waitUntil { !stub.cancelledRequests.isEmpty })
+        // The request asked the KVM to delete what it had written if it stopped partway.
+        #expect(stub.cancelledRequests.first?.path == "/api/msd/write_remote")
+        #expect(stub.cancelledRequests.first?.query["remove_incomplete"] == "true")
+        #expect(await waitUntil { !events.isEmpty })
+        #expect(events == [.transfer(.kvmDownload, name: "big.iso", outcome: .stopped)])
+    }
+}

@@ -3,7 +3,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 /// The Files panel: the KVM's storage. Upload files to it (Upload… or a drop on the panel),
-/// download them to ~/Downloads, delete them, mount a disk image on the target, share the whole
+/// have the KVM download one from the web (Download from URL…), download them to ~/Downloads,
+/// delete them, mount a disk image on the target, share the whole
 /// storage with the target as a USB drive, and erase it.
 ///
 /// What it shows comes from `KVMFilesModel`, the session's, so a transfer carries on with the
@@ -18,6 +19,10 @@ struct KVMFilesPanel: View {
     @State private var isDropTargeted = false
     @State private var fileToDelete: KVMStorageFile?
     @State private var isConfirmingErase = false
+    @State private var isShowingURLDownload = false
+    /// What the Download from URL sheet asked for, started once the sheet is gone so the eject
+    /// reminder can be a sheet of its own.
+    @State private var urlDownload: KVMURLDownloadRequest?
 
     private static let panelBackground = Color(NSColor.windowBackgroundColor)
     /// How often the storage is read again while the panel is open and nothing is moving.
@@ -152,6 +157,27 @@ struct KVMFilesPanel: View {
             }
         } message: {
             Text("Every file on it is deleted, and the storage is formatted again (exFAT). This can't be undone.")
+        }
+        .sheet(isPresented: $isShowingURLDownload, onDismiss: startURLDownload) {
+            KVMURLDownloadSheet(
+                deviceName: deviceName,
+                blockedReason: state?.isShared == true ? KVMVideoDrop.sharedMessage : nil,
+                canMount: files.functions?.isOff(.imageDrive) != true,
+                onDownload: { urlDownload = $0 }
+            )
+        }
+    }
+
+    /// Queues what the Download from URL sheet asked for. Mounting it in place of a mounted image
+    /// gets the eject reminder first, as Mount does.
+    private func startURLDownload() {
+        guard let request = urlDownload else { return }
+        urlDownload = nil
+        let go = { files.kvmDownload(request.url, as: request.name, insecure: request.insecure, mountingAs: request.mountMode) }
+        if request.mountMode != nil, let mounted = state?.mountedImage {
+            remindToEject(.image(mounted), then: go)
+        } else {
+            go()
         }
     }
 
@@ -303,6 +329,13 @@ struct KVMFilesPanel: View {
                 }
                 .disabled(!canUpload)
                 .help("Upload files to \(deviceName); you can also drop them on this panel")
+                Button {
+                    isShowingURLDownload = true
+                } label: {
+                    Label("Download from URL…", systemImage: "link")
+                }
+                .disabled(!canUpload)
+                .help(state.isShared ? KVMVideoDrop.sharedMessage : "Have \(deviceName) download a file from the web into its storage")
             }
 
             if state.isShared {
@@ -537,7 +570,7 @@ struct KVMFileTransferRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: transfer.isUpload ? "arrow.up.circle" : "arrow.down.circle")
+                Image(systemName: transfer.isUpload ? "arrow.up.circle" : transfer.isKVMDownload ? "globe" : "arrow.down.circle")
                     .foregroundStyle(.secondary)
                 Text(transfer.name)
                     .lineLimit(1)
@@ -567,14 +600,21 @@ struct KVMFileTransferRow: View {
             case .running:
                 if let fraction = transfer.fraction {
                     ProgressView(value: fraction)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(progressLine(now: context.date))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 } else {
-                    ProgressView().progressViewStyle(.linear)
-                }
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(progressLine(now: context.date))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    // The size isn't known yet: a KVM download before the KVM has started.
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("\(KVMFilesModel.bytes(transfer.done)) so far")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 }
             case .saved(let url):
                 Text("Saved to \(url.deletingLastPathComponent().lastPathComponent) as \(url.lastPathComponent)")
@@ -832,5 +872,109 @@ struct VideoFileDropDelegate: DropDelegate {
     static func draggedFiles() -> [KVMDraggedFile] {
         let objects = NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         return (objects as? [URL] ?? []).map(KVMDraggedFile.init(url:))
+    }
+}
+
+// MARK: - Download from URL
+
+/// What Download from URL… asked for.
+struct KVMURLDownloadRequest: Equatable {
+    var url: URL
+    var name: String
+    /// Accept a server certificate the KVM doesn't trust (`insecure`).
+    var insecure: Bool
+    var mountMode: KVMMountMode?
+}
+
+/// The Download from URL… sheet: the KVM downloads a file from the web into its storage. The
+/// name follows the URL until the operator types one of their own.
+struct KVMURLDownloadSheet: View {
+    let deviceName: String
+    /// Why nothing can be downloaded now (the storage is shared with the target).
+    let blockedReason: String?
+    /// Whether an image can be mounted: the KVM's USB CD-ROM drive isn't off.
+    let canMount: Bool
+    let onDownload: (KVMURLDownloadRequest) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
+    @State private var name = ""
+    @State private var isNameEdited = false
+    @State private var mountsWhenDone = false
+    @State private var allowsUntrustedServer = false
+
+    private var url: URL? { KVMFileNames.remoteURL(from: address) }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// How the file would be mounted, as Mount does it for its extension; nil for a file that
+    /// isn't a disk image.
+    private var mountMode: KVMMountMode? {
+        KVMStorageFile.isDiskImage(name: trimmedName) ? KVMStorageFile.defaultMount(forName: trimmedName) : nil
+    }
+
+    private var canDownload: Bool {
+        url != nil && !trimmedName.isEmpty && blockedReason == nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Download to \(deviceName)'s storage")
+                .font(.headline)
+            Text("The KVM downloads the file itself; nothing passes through this Mac.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Form {
+                TextField("URL", text: $address, prompt: Text("https://"))
+                TextField("Save as", text: Binding(
+                    get: { name },
+                    set: { typed in
+                        name = typed
+                        isNameEdited = typed != KVMFileNames.remoteName(for: address)
+                    }
+                ))
+            }
+            .onChange(of: address) { _, typed in
+                if !isNameEdited {
+                    name = KVMFileNames.remoteName(for: typed)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $mountsWhenDone) {
+                    Text("Mount it when it's done") + Text(mountMode.map { " \($0.phrase)" } ?? "").foregroundColor(.secondary)
+                }
+                .disabled(mountMode == nil || !canMount)
+                Toggle("Allow a server whose certificate isn't trusted", isOn: $allowsUntrustedServer)
+            }
+            .toggleStyle(.checkbox)
+
+            if let blockedReason {
+                Text(blockedReason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Download") {
+                    guard let url, canDownload else { return }
+                    onDownload(KVMURLDownloadRequest(
+                        url: url,
+                        name: trimmedName,
+                        insecure: allowsUntrustedServer,
+                        mountMode: mountsWhenDone && canMount ? mountMode : nil
+                    ))
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canDownload)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }

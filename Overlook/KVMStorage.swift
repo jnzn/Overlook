@@ -293,10 +293,41 @@ enum KVMFileNames {
     /// The name a local file is uploaded as. kvmd refuses a name that starts with a dot or is
     /// "lost+found" (`valid_printable_filename`), so those get a leading underscore.
     static func uploadName(for url: URL) -> String {
-        var name = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+        safeName(url.lastPathComponent)
+    }
+
+    /// `name` as kvmd takes it for a file in its storage (see `uploadName`).
+    static func safeName(_ name: String) -> String {
+        var name = name.replacingOccurrences(of: "/", with: "_")
         if name.hasPrefix(".") { name = "_" + name.drop { $0 == "." } }
         if name == "lost+found" || name.isEmpty { name = "_" + name }
         return name
+    }
+
+    /// The URL typed in `text` if the KVM can download from it: http or https, with a host.
+    /// kvmd takes the scheme in lowercase only.
+    static func remoteURL(from text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            return nil
+        }
+        components.scheme = scheme
+        return components.url
+    }
+
+    /// The name a file the KVM downloads from `text` is saved as unless the operator types
+    /// another: the URL's last path component, percent-decoded. Empty when it has none.
+    static func remoteName(for text: String) -> String {
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.host != nil else {
+            return ""
+        }
+        let last = components.percentEncodedPath.split(separator: "/").last.map(String.init) ?? ""
+        return last.removingPercentEncoding ?? last
     }
 
     /// The name of a downloaded file: the last part of its name on the KVM.
@@ -336,6 +367,8 @@ struct KVMFileTransfer: Identifiable, Equatable {
     enum Kind: Equatable {
         case upload(from: URL)
         case download
+        /// The KVM downloads a file from the web into its storage itself (`write_remote`).
+        case kvmDownload(from: URL, insecure: Bool)
     }
 
     enum Status: Equatable {
@@ -361,6 +394,11 @@ struct KVMFileTransfer: Identifiable, Equatable {
 
     var isUpload: Bool {
         if case .upload = kind { return true }
+        return false
+    }
+
+    var isKVMDownload: Bool {
+        if case .kvmDownload = kind { return true }
         return false
     }
 
@@ -511,6 +549,16 @@ final class KVMFilesModel: ObservableObject {
         startNext()
     }
 
+    /// Has the KVM download `url` into its storage as `name`, in line with the other transfers,
+    /// and mount it `mode` once it is done. Its size is known once the KVM has started.
+    func kvmDownload(_ url: URL, as name: String, insecure: Bool, mountingAs mode: KVMMountMode? = nil) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var transfer = KVMFileTransfer(kind: .kvmDownload(from: url, insecure: insecure), name: KVMFileNames.safeName(trimmed), total: 0)
+        transfer.mountWhenDone = mode
+        transfers.append(transfer)
+        startNext()
+    }
+
     /// Stops a transfer, or takes it out of line; a finished one's row is dismissed.
     func cancel(_ id: UUID) {
         if running?.id == id {
@@ -567,6 +615,27 @@ final class KVMFilesModel: ObservableObject {
                     self?.finish(id, error)
                 }
             }
+        case .kvmDownload(let source, let insecure):
+            // Numbered as an upload is: kvmd refuses a name that is taken.
+            let taken = Set((state?.files ?? []).map(\.name))
+            let name = KVMFileNames.unusedName(transfer.name, taken: taken)
+            update(id) { $0.name = name }
+            begin(id)
+            work = Task { [weak self] in
+                do {
+                    _ = try await client.msdWriteRemote(url: source, as: name, insecure: insecure, progress: report)
+                    self?.transfers.removeAll { $0.id == id }
+                    self?.notify?(.transfer(.kvmDownload, name: name, outcome: .finished))
+                    if let mode = transfer.mountWhenDone {
+                        self?.pendingMount = (name, mode)
+                    }
+                } catch {
+                    if Self.isCancellation(error) {
+                        self?.notify?(.transfer(.kvmDownload, name: name, outcome: .stopped))
+                    }
+                    self?.finish(id, error)
+                }
+            }
         case .download:
             let folder = downloadsFolder()
             begin(id)
@@ -619,8 +688,14 @@ final class KVMFilesModel: ObservableObject {
 
     private func fail(_ id: UUID, _ reason: String) {
         update(id) { $0.status = .failed(reason) }
-        if let transfer = transfers.first(where: { $0.id == id }), transfer.isUpload {
+        guard let transfer = transfers.first(where: { $0.id == id }) else { return }
+        switch transfer.kind {
+        case .upload:
             notify?(.transfer(.upload, name: transfer.name, outcome: .failed(reason)))
+        case .kvmDownload:
+            notify?(.transfer(.kvmDownload, name: transfer.name, outcome: .failed(reason)))
+        case .download:
+            break
         }
     }
 
@@ -839,5 +914,36 @@ enum KVMVideoDrop: Equatable {
     static func summary(of files: [KVMDraggedFile]) -> String {
         guard files.count == 1, let file = files.first else { return "\(files.count) files" }
         return "\(file.name) · \(KVMFilesModel.bytes(file.size))"
+    }
+}
+
+// MARK: - The KVM downloading from a URL
+
+/// One line of kvmd's `write_remote` stream: how far the download has got, or why it failed
+/// (see `GLKVMClient.msdWriteRemote`).
+enum KVMRemoteWriteReply: Equatable {
+    case progress(GLKVMMSDWriteImageInfo)
+    case failed(String)
+
+    /// The stream ended before the file did, with no reason given.
+    static let cutOffMessage = "The download stopped before the end of the file."
+
+    /// Nil for a line that is neither, such as a blank one.
+    init?(line: String) {
+        guard let json = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)) else { return nil }
+        let result = json["result"]
+        if json["ok"]?.boolValue == false {
+            let reason = [result?["error_msg"]?.stringValue, result?["error"]?.stringValue]
+                .compactMap { $0 }
+                .first { !$0.isEmpty }
+            self = .failed(reason ?? "The KVM couldn't download the file.")
+            return
+        }
+        guard let image = result?["image"], let name = image["name"]?.stringValue else { return nil }
+        self = .progress(GLKVMMSDWriteImageInfo(
+            name: name,
+            size: image["size"]?.intValue ?? 0,
+            written: image["written"]?.intValue ?? 0
+        ))
     }
 }

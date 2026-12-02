@@ -1877,54 +1877,6 @@ extension GLKVMClient {
         return response.result
     }
 
-    func msdWriteRemote(url: URL, image: String? = nil, prefix: String? = nil, insecure: Bool? = nil, timeout: Double? = nil, removeIncomplete: Bool? = nil) async throws -> [GLKVMMSDWriteResult] {
-        var query: [URLQueryItem] = [URLQueryItem(name: "url", value: url.absoluteString)]
-        if let image {
-            query.append(URLQueryItem(name: "image", value: image))
-        }
-        if let prefix {
-            query.append(URLQueryItem(name: "prefix", value: prefix))
-        }
-        if let insecure {
-            query.append(URLQueryItem(name: "insecure", value: insecure ? "true" : "false"))
-        }
-        if let timeout {
-            query.append(URLQueryItem(name: "timeout", value: String(timeout)))
-        }
-        if let removeIncomplete {
-            query.append(URLQueryItem(name: "remove_incomplete", value: removeIncomplete ? "true" : "false"))
-        }
-
-        let data = try await requestData(
-            method: "POST",
-            path: "api/msd/write_remote",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded"
-        )
-
-        let text = String(decoding: data, as: UTF8.self)
-        let lines = text.split(whereSeparator: \.isNewline)
-        let decoder = JSONDecoder()
-
-        var results: [GLKVMMSDWriteResult] = []
-        results.reserveCapacity(lines.count)
-
-        for line in lines {
-            let lineData = Data(line.utf8)
-            if let wrapped = try? decoder.decode(GLKVMResponse<GLKVMMSDWriteResult>.self, from: lineData) {
-                results.append(wrapped.result)
-                continue
-            }
-            if let unwrapped = try? decoder.decode(GLKVMMSDWriteResult.self, from: lineData) {
-                results.append(unwrapped)
-                continue
-            }
-        }
-
-        return results
-    }
-
     func msdRemove(image: String) async throws {
         _ = try await request(
             method: "POST",
@@ -2026,6 +1978,79 @@ extension GLKVMClient {
         }
         return reply.result
     }
+
+    /// `POST api/msd/write_remote`: the KVM downloads `url` into its storage as `image` itself,
+    /// and nothing passes through this Mac. Returns the last progress the KVM reported.
+    ///
+    /// kvmd answers a download it starts with a stream (`application/x-ndjson`): one JSON line
+    /// each, ending in CRLF, in the usual envelope, `{"ok": true, "result": {"image": {"name",
+    /// "size", "written"}}}`. The first comes once the file is open (`written` 0), then one at
+    /// most every two seconds as it downloads, and a last one when the file is complete. `size`
+    /// is the server's Content-Length; kvmd refuses a server that sends none. A failure partway
+    /// is a progress line and then `{"ok": false, "result": {"error", "error_msg"}}`, still under
+    /// HTTP 200, which is thrown here as the KVM's refusal with its `error_msg`. A failure before
+    /// the download starts (a bad URL, the server's own refusal, too little space, a name that is
+    /// taken) is an ordinary error reply.
+    ///
+    /// `remove_incomplete` has the KVM delete what it has written when the download stops
+    /// partway. Cancelling the calling task closes the connection, kvmd's next progress line
+    /// then fails to go out, and that ends its download, so a stopped download is removed too.
+    func msdWriteRemote(url: URL, as image: String, insecure: Bool, progress: TransferProgress? = nil) async throws -> GLKVMMSDWriteImageInfo {
+        let address = try writeRemoteURL(url: url, image: image, insecure: insecure)
+        let request = transferRequest(address, method: "POST")
+        let (bytes, response) = try await transferURLSession.session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ClientError.decodingFailed }
+        guard (200...299).contains(http.statusCode) else {
+            var body = Data()
+            for try await byte in bytes {
+                body.append(byte)
+                if body.count >= 64 * 1024 { break }
+            }
+            try Self.throwIfRefused(body, response)
+            throw ClientError.httpError(statusCode: http.statusCode, body: nil)
+        }
+
+        var last: GLKVMMSDWriteImageInfo?
+        for try await line in bytes.lines {
+            switch KVMRemoteWriteReply(line: line) {
+            case .progress(let info)?:
+                last = info
+                progress?(Int64(info.written), Int64(info.size))
+            case .failed(let reason)?:
+                throw ClientError.httpError(statusCode: http.statusCode, body: reason)
+            case nil:
+                continue
+            }
+        }
+        // kvmd reports a failure before it ends the stream, so one that ends short was cut off.
+        guard let last, last.written >= last.size else {
+            throw ClientError.httpError(statusCode: http.statusCode, body: KVMRemoteWriteReply.cutOffMessage)
+        }
+        return last
+    }
+
+    /// The `write_remote` request's address. Its values are encoded in full, `&`, `=`, `+` and
+    /// `?` included, as the source URL often has a query of its own.
+    func writeRemoteURL(url: URL, image: String, insecure: Bool) throws -> URL {
+        let base = try makeURL(path: "api/msd/write_remote")
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw ClientError.invalidURL
+        }
+        let items: [(String, String)] = [
+            ("url", url.absoluteString),
+            ("image", image),
+            ("insecure", insecure ? "true" : "false"),
+            ("remove_incomplete", "true"),
+        ]
+        components.percentEncodedQuery = items
+            .map { name, value in "\(name)=\(value.addingPercentEncoding(withAllowedCharacters: Self.queryValueCharacters) ?? "")" }
+            .joined(separator: "&")
+        guard let built = components.url else { throw ClientError.invalidURL }
+        return built
+    }
+
+    /// What goes unencoded in a query value: RFC 3986's unreserved characters.
+    private static let queryValueCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     /// Downloads `image` from the KVM's storage into `folder`, under its own name, or with a
     /// number added when that name is taken there. Returns where it was saved.
