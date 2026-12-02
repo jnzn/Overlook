@@ -458,6 +458,32 @@ struct SettingsSyncTwoMacTests {
         #expect(try drive.file().records[SyncRecordKind.kvm.id(desk.id)]?.isDeleted == true)
     }
 
+    @Test func aSyncedPinNeverReplacesOrRemovesThisMacsOwnForAnAddressInUse() async throws {
+        let a = mac("Mac A")
+        let b = mac("Mac B")
+        _ = a.saveDesk()
+        a.trust.adoptPin("aa11", host: SyncTestMac.lan.host, port: SyncTestMac.lan.port)
+        await a.sync.sync()
+        await b.sync.sync()
+        #expect(b.trust.pinnedFingerprint(host: SyncTestMac.lan.host, port: 443) == "aa11")
+
+        // The other Mac (or whoever can write the file) holds the address to another certificate.
+        clock.advance()
+        a.trust.reset(host: SyncTestMac.lan.host, port: SyncTestMac.lan.port)
+        a.trust.adoptPin("ff99", host: SyncTestMac.lan.host, port: SyncTestMac.lan.port)
+        await a.sync.sync()
+        await b.sync.sync()
+        #expect(b.trust.pinnedFingerprint(host: SyncTestMac.lan.host, port: 443) == "aa11")
+
+        // Or takes the pin away while the KVM is still saved.
+        clock.advance()
+        a.trust.reset(host: SyncTestMac.lan.host, port: SyncTestMac.lan.port)
+        await a.sync.sync()
+        await b.sync.sync()
+        #expect(b.trust.pinnedFingerprint(host: SyncTestMac.lan.host, port: 443) == "aa11")
+        #expect(b.savedDevices.count == 1)
+    }
+
     @Test func aDeletionOlderThanTheOtherMacsEditLosesToIt() async throws {
         let a = mac("Mac A")
         let b = mac("Mac B")

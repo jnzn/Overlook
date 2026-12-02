@@ -576,9 +576,14 @@ final class SettingsSyncSources {
 
         catalog.applySyncedDeviceRecords(upserts[.kvm] ?? [:], removing: removals[.kvm] ?? [])
 
+        // After the KVMs, so a pin goes only once no saved KVM here uses its address.
+        let addressesInUse = Set(catalog.availableDevices.filter(\.isSaved).flatMap(\.addresses).map {
+            DeviceTrustStore.key(host: $0.host, port: $0.port)
+        })
         trustStore.applySyncedPins(
             set: (upserts[.pin] ?? [:]).compactMapValues(\.stringValue),
-            remove: removals[.pin] ?? []
+            remove: removals[.pin] ?? [],
+            inUse: addressesInUse
         )
 
         // The snippets in the order their records give: two that claim the same place (added

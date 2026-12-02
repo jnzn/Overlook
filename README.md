@@ -445,7 +445,7 @@ Click a notification to bring that KVM's window forward; if the window has close
 What syncs:
 
 - Saved KVMs: each one's nickname, addresses, last-used address, type and capabilities.
-- Certificate pins, so a KVM's certificate is checked on the second Mac from its first connection there.
+- Certificate pins, so a KVM's certificate is checked on the second Mac from its first connection there. A synced pin never replaces or removes one this Mac already has for an address a saved KVM uses: a KVM whose certificate changed and was trusted again on the other Mac shows the mismatch once on this one too.
 - Snippets, in their order. A secret snippet syncs its name and its switches only: its text stays in the keychain of the Mac it was typed on, and is typed in again on each Mac.
 - Each KVM's boot key, the machine **Power › Wake <name>** wakes, **Always type slowly to this KVM**, and the address pairs answered **Keep separate**.
 - This Mac's settings: notifications, app appearance, waking the target's display, relative mouse sensitivity and unaccelerated input, trackpad scroll speed, macOS shortcuts to the target, the recording mode and codec, the region outline, Audio, Microphone and Play audio from, video and audio addresses, Show Stats, the Fit this Mac mode, Search for KVM's places to look, and the eject reminder's "Never show me this again".

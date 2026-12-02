@@ -184,18 +184,24 @@ final class DeviceTrustStore {
         lock.withLock { pins }
     }
 
-    /// Sync between Macs: pins each of `set` (by `key(host:port:)`) and forgets the pins `remove`
-    /// names. Every other pin stays as it is, so one made on first use while a sync runs is kept.
-    /// A mismatch recorded for an address whose pin changes is dropped, as `reset` drops it.
-    func applySyncedPins(set: [String: String], remove: Set<String>) {
+    /// Sync between Macs: pins each of `set` (by `key(host:port:)`) that has no pin here, and
+    /// forgets the pins `remove` names unless `inUse` (a saved KVM's address here) has them.
+    /// Every other pin stays as it is, so one made on first use while a sync runs is kept.
+    ///
+    /// A synced pin never replaces this Mac's own, and never takes one away from an address a
+    /// saved KVM still uses: whoever can write the sync file (anything running as this user, or
+    /// someone with the iCloud account) could otherwise hold an address to a certificate of their
+    /// choosing, and the saved password would be sent to it. A KVM whose certificate changed and
+    /// was trusted again on the other Mac shows the mismatch here once, as it did there.
+    func applySyncedPins(set: [String: String], remove: Set<String>, inUse: Set<String> = []) {
         lock.withLock {
             var changed = false
-            for (key, fingerprint) in set where pins[key] != fingerprint {
+            for (key, fingerprint) in set where pins[key] == nil {
                 pins[key] = fingerprint
                 mismatches.removeValue(forKey: key)
                 changed = true
             }
-            for key in remove where pins[key] != nil {
+            for key in remove where pins[key] != nil && !inUse.contains(key) {
                 pins.removeValue(forKey: key)
                 mismatches.removeValue(forKey: key)
                 changed = true
