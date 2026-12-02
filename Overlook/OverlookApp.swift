@@ -152,8 +152,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         menuBarAgent?.setup()
-        // The connected KVMs' pictures for the menu-bar popover.
-        sessionRegistry.thumbnails.startSamplingLiveVideo()
         shortcutsSubscription = OverlookShortcuts.follow(kvmDeviceManager)
         settingsSync?.start()
         

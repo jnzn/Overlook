@@ -48,8 +48,9 @@ enum ScreenSnapshot {
 
 /// Every connected KVM's latest picture, by device id, for as long as the app runs.
 ///
-/// The registry owns it. The app starts the live sampling at launch (`startSamplingLiveVideo`);
-/// the menu-bar popover also takes fresh pictures as it opens (`sampleLiveVideo`).
+/// The registry owns it. The menu-bar popover samples the live video while it is open
+/// (`startSamplingLiveVideo` as it opens, `stopSamplingLiveVideo` as it closes): nothing else
+/// shows the pictures, so no frame is converted while nobody is looking.
 @MainActor
 final class ScreenThumbnailStore: ObservableObject {
     /// The last picture of each KVM's screen, by device id.
@@ -75,9 +76,10 @@ final class ScreenThumbnailStore: ObservableObject {
         ScreenThumbnailDisplay(image: pictures[device.id])
     }
 
-    /// Takes a picture from each connected KVM's video every `liveInterval`, in the common run
-    /// loop modes so an open popover's pictures keep up.
+    /// Takes a picture from each connected KVM's video now and every `liveInterval` after, in the
+    /// common run loop modes so an open popover's pictures keep up.
     func startSamplingLiveVideo() {
+        sampleLiveVideo()
         guard timer == nil else { return }
         let timer = Timer(timeInterval: Self.liveInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -86,6 +88,12 @@ final class ScreenThumbnailStore: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// Stops the sampling; the pictures taken stay for the next time the popover opens.
+    func stopSamplingLiveVideo() {
+        timer?.invalidate()
+        timer = nil
     }
 
     /// A picture of each connected KVM from its newest decoded frame. A KVM whose video has no

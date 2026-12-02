@@ -8,6 +8,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     /// The status menu, built by `createMenu`.
     private(set) var menu: NSMenu?
     private var popover: NSPopover?
+    /// Stops the screen pictures when the popover closes (`ScreenThumbnailStore`).
+    private var popoverCloseObserver: NSObjectProtocol?
 
     private let kvmDeviceManager: KVMDeviceManager
     private let registry: SessionRegistry
@@ -481,11 +483,19 @@ class MenuBarAgent: NSObject, ObservableObject {
             popover?.contentSize = NSSize(width: 340, height: 400)
             popover?.behavior = .transient
             popover?.contentViewController = makePopoverContent()
+            // However it closes (a click elsewhere, Esc, a row's action), the pictures stop.
+            popoverCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSPopover.didCloseNotification,
+                object: popover,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.registry.thumbnails.stopSamplingLiveVideo() }
+            }
         }
         
         popover?.show(relativeTo: statusItem.button!.bounds, of: statusItem.button!, preferredEdge: .minY)
-        // Fresh pictures of the connected KVMs' screens as the popover opens.
-        registry.thumbnails.sampleLiveVideo()
+        // Pictures of the connected KVMs' screens, fresh as it opens and kept up while it is open.
+        registry.thumbnails.startSamplingLiveVideo()
     }
 
     /// The popover's device list, showing `connection` — the active session's — as connected.
