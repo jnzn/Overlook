@@ -75,6 +75,7 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Shortcuts that stop sending keys**: such a shortcut was also passed on to its own menu item, which could undo it straight away.
 - **macOS shortcuts**: `⌘Tab`, `⌘Space`, Mission Control and the screenshot keys were always acted on by macOS. They can now go to the target instead, with **Keyboard › macOS Shortcuts Go to Target** or **Settings › Input**.
 - **Snippets**: text typed often, or a key sequence such as a boot menu's, had to go through the clipboard or be typed by hand each time. **Keyboard › Type Snippet** types named snippets kept on this Mac, untrimmed, with escape sequences for keys, combinations and pauses; a secret one's text is kept in the keychain. **Settings › Snippets** edits them, with a preview of what each sends.
+- **Type slowly**: BIOS and boot screens that drop keys typed at full speed had no slower way to paste; kvmd's `slow=true` on its text-entry call was never sent. **Edit › Paste Slowly to Target** (`⌥⇧⌘V`, kept from the target like `⇧⌘V`) types the clipboard slowly, a snippet's **Type slowly (for BIOS and boot screens)** types its text slowly, and **Always type slowly to this KVM** in the Edit… sheet makes every paste and snippet to that KVM slow.
 - **Unused input path**: keys, clicks, moves and scrolls had a second way out, over a WebRTC data channel the device never opens, which nothing ever selected. It is gone, with the data channel; all input goes over the HID socket.
 
 ## Audio

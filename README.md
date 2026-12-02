@@ -26,7 +26,7 @@ If you spend time in BIOS/UEFI, bootloaders, headless servers, or "the machine t
 ## Features
 
 - **Copy text from the screen**: select text on the live video and Overlook reads it with Apple Vision, on your Mac. Or press `⇧⌘T`, drag a box, and the text is on your clipboard. See [Copy text from the screen](#copy-text-from-the-screen-ocr).
-- **Paste to the target**: `⇧⌘V` types your Mac's clipboard into the target. See [Paste to the target](#paste-to-the-target).
+- **Paste to the target**: `⇧⌘V` types your Mac's clipboard into the target, and `⌥⇧⌘V` types it slowly for BIOS and boot screens. See [Paste to the target](#paste-to-the-target).
 - **Snippets**: named pieces of text, with keys, combinations and pauses, typed into the target from **Keyboard › Type Snippet**. See [Snippets](#snippets).
 - **Low-latency video** over WebRTC, with live stream stats and a connection log. See [Stream stats and the connection log](#stream-stats-and-the-connection-log).
 - **Screenshots and recordings** of the whole screen or a region you choose. See [Screenshots and recordings](#screenshots-and-recordings).
@@ -101,7 +101,7 @@ From the main window:
 
 - Click **Scan** to search your network. While it runs, the panel shows a progress bar, the network being checked and how far through it the scan is ("Checking 192.168.0.0/24: 118 of 253"), what the scan is doing and how many KVMs it has found, and each KVM as it is found, marked Saved or New. **Cancel scan** stops it.
 - Or click **Manual Connect…** to enter a host name or IP address, with a port if it isn't 443.
-- **Edit…** next to a saved device gives it a nickname and more addresses (a LAN address and a Tailscale name, say).
+- **Edit…** next to a saved device gives it a nickname and more addresses (a LAN address and a Tailscale name, say), and **Always type slowly to this KVM** (see [Paste to the target](#paste-to-the-target)).
 
 From the menu bar:
 
@@ -206,12 +206,16 @@ It is available while connected with video showing, and greyed out otherwise. St
 
 It's handy for commands, URLs, password manager output (use responsibly), and short scripts or config snippets.
 
+`⌥⇧⌘V`, or **Edit › Paste Slowly to Target** (right below Paste Clipboard to Target), types the clipboard slowly: the KVM waits longer between keys, for BIOS and boot screens that drop keys typed at full speed. It goes through the same queue as a paste, with the same question past 2,000 characters and the same **Stop** button.
+
+To type slowly to one KVM every time, click **Edit…** next to it in the Connections panel and turn on **Always type slowly to this KVM**. Every paste and [snippet](#snippets) to that KVM is then slow. The setting is kept on this Mac, for that saved KVM.
+
 #### Tips
 
-- The device types the text at its own pace (a few milliseconds per key), so a long paste takes a while to arrive. Overlook sends it in parts of up to 512 characters, one after another, and a second `⇧⌘V` waits for the first to finish.
+- The device types the text at its own pace (a few milliseconds per key), so a long paste takes a while to arrive. Overlook sends it in parts of up to 512 characters (128 when typing slowly), one after another, and a second `⇧⌘V` waits for the first to finish.
 - Past 2,000 characters Overlook asks first, with how long the typing will take. While a paste is typed, the window shows its progress and a **Stop** button; disconnecting stops it too.
 - Characters the target's keymap has no key for (emoji, for example) are skipped by the device.
-- For best reliability, paste smaller chunks when interacting with BIOS/UEFI or slow boot environments.
+- For best reliability in BIOS/UEFI or slow boot environments, paste smaller chunks, and use **Paste Slowly to Target**.
 
 ### Screenshots and recordings
 
@@ -354,6 +358,7 @@ A snippet is a piece of text with a name, kept on this Mac for every KVM: a user
 - The text is typed exactly as written: spaces at either end are kept (a paste trims them), and each line break is a Return.
 - A **secret** snippet's text is kept in the keychain, not in Overlook's settings. The menu and the Settings list show only its name, with a lock; Settings shows its text as dots. The log never records any snippet's text.
 - Snippets run one after another: a second one waits for the first to finish.
+- With **Type slowly (for BIOS and boot screens)** on, the snippet's text is typed slowly, as **Paste Slowly to Target** types; its keys, combinations and pauses are sent as usual. A KVM set to **Always type slowly to this KVM** types every snippet slowly.
 
 With **Interpret escape sequences** on, a snippet can also press keys and pause:
 
@@ -436,6 +441,7 @@ The connection log (the toolbar's log button) shows what each connection did, st
 |---|---|---|
 | `⇧⌘C` | Turns OCR selection on or off | Edit › Toggle OCR Selection |
 | `⇧⌘V` | Pastes this Mac's clipboard to the target | Edit › Paste Clipboard to Target |
+| `⌥⇧⌘V` | Pastes this Mac's clipboard to the target slowly, for BIOS and boot screens | Edit › Paste Slowly to Target |
 | `⇧⌘S` | Saves a screenshot | Capture › Save Screenshot |
 | `⇧⌘R` | Starts or stops a recording | Capture › Start Recording |
 | `⇧⌘T` | Copies the text in an area you drag | Capture › Copy Text from Area |
@@ -446,8 +452,8 @@ The connection log (the toolbar's log button) shows what each connection did, st
 | `Esc` | Hides the full-screen controls bar, only while it's showing | — |
 | `⌃⌥` | Releases a captured pointer in relative mode (press and let go) | — |
 
-- **The target never gets these.** On a Windows target that means Win+Shift+C, Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Win+Shift+M, Ctrl+Win+C, Ctrl+Alt+Win+B and Win+Q aren't reachable through Overlook. The `⇧`, `⌃` and `⌥` of these chords still reach the target, pressed and let go.
-- **Exact modifiers only.** With an extra `⌥` or `⌃` (`⌃⇧⌘V`), or a missing one (`⌘C`, `⌘B`), the keystroke goes to the target as usual. Caps Lock and Fn don't count either way.
+- **The target never gets these.** On a Windows target that means Win+Shift+C, Win+Shift+V, Alt+Win+Shift+V, Win+Shift+S (Snipping Tool), Win+Shift+R, Win+Shift+T, Win+Shift+M, Ctrl+Win+C, Ctrl+Alt+Win+B and Win+Q aren't reachable through Overlook. The `⇧`, `⌃` and `⌥` of these chords still reach the target, pressed and let go.
+- **Exact modifiers only.** With an extra `⌥` or `⌃` (`⌃⇧⌘V`, `⌥⇧⌘C`), or a missing one (`⌘C`, `⌘B`), the keystroke goes to the target as usual. (`⌥⇧⌘V` is Paste Slowly's own.) Caps Lock and Fn don't count either way.
 - **Once per press.** Holding the keys down doesn't repeat the action.
 - **Your layout's letters.** The letters are the ones your keyboard layout types, as in any Mac menu: on Dvorak `⇧⌘C` is the key that types C, and on AZERTY `⌘Q` is the key that types Q. On "Dvorak – QWERTY ⌘" they're on the QWERTY keys; on a layout without Latin letters they follow the Latin layout you used last. Every other key reaches the target by its position, and the target applies its own layout.
 - **With keyboard capture off**, the menu shortcuts still work, and `⌘C` and `⌘V` copy and paste in Overlook's own text fields.
@@ -517,7 +523,7 @@ Playback and capture always go through Overlook's own CoreAudio device (`WebRTCA
 #### Snippets
 
 - The list of snippets (see [Snippets](#snippets)), with **+** and **−** to add and remove one.
-- For the selected snippet: **Name**, **Text** (a password field for a secret snippet), **Interpret escape sequences**, and **Secret (kept in the Keychain)**.
+- For the selected snippet: **Name**, **Text** (a password field for a secret snippet), **Interpret escape sequences**, **Type slowly (for BIOS and boot screens)**, and **Secret (kept in the Keychain)**.
 - With escape sequences on, **Insert escape sequence…** under the text lists keys, common combinations for Windows, Linux and Mac targets, **Other key or combination…** (press the keys and they're written for you), a pause, a backslash and **Unicode character…**. The sequence goes in where the cursor is.
 - **Will send** shows what the snippet sends: text as it is, keys and combinations as small labels, pauses in orange, or what is wrong in red.
 - Changes are saved as you make them.
@@ -695,10 +701,10 @@ A build signed without a Team changes identity every time it's built, so the key
   - The CoreAudio device WebRTC plays and records through, and the Mac's audio devices.
 - `Overlook/InputManager.swift`
   - Keyboard/mouse capture.
-  - Local→remote paste (`⇧⌘V`), queued through `RemotePaste.swift`.
+  - Local→remote paste (`⇧⌘V`, and `⌥⇧⌘V` slowly), queued through `RemotePaste.swift`.
   - HID transport via WebSocket to the device.
 - `Overlook/RemotePaste.swift`
-  - Splits a paste into parts the device's `hid/print` types one request at a time, and runs pastes one after another.
+  - Splits a paste into parts the device's `hid/print` types one request at a time, and runs pastes one after another; whether one is typed slowly, and the KVMs set to always type slowly.
 - `Overlook/Snippets.swift`, `Overlook/SnippetViews.swift`
   - Snippets: the escape-sequence parser, the runner that sends a snippet's steps in order, the keychain store for secret text, Settings › Snippets and the window's notice while one is typed. The list itself is `SnippetPreferences`, in `MacPreferences.swift`.
 - `Overlook/TargetPower.swift`, `Overlook/PowerViews.swift`

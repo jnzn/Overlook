@@ -231,8 +231,8 @@ final class FakeSnippetOutput: SnippetOutput {
     /// Held before a text step with this text returns, when set.
     var holdText: (text: String, latch: Latch)?
 
-    func typeSnippetText(_ text: String) async -> Bool {
-        events.append("text:\(text)")
+    func typeSnippetText(_ text: String, slowly: Bool) async -> Bool {
+        events.append(slowly ? "slow text:\(text)" : "text:\(text)")
         if let holdText, holdText.text == text {
             await holdText.latch.wait()
         }
@@ -268,6 +268,13 @@ struct SnippetRunnerTests {
         await runner.enqueue(steps, name: "Sign in", to: output, log: log).value
         #expect(output.events == ["text:user", "keys:Tab", "keys:ControlLeft+AltLeft+Delete", "wait:0.01", "text:done\n"])
         #expect(runner.isIdle)
+    }
+
+    /// A snippet that types slowly sends its text slowly; its keys and pauses are as always.
+    @Test func aSlowSnippetsTextGoesSlowly() async {
+        let steps: [SnippetStep] = [.text("user"), .key(code: "Tab", label: "Tab"), .wait(seconds: 0.01), .text("done")]
+        await runner.enqueue(steps, name: "BIOS", typesSlowly: true, to: output, log: log).value
+        #expect(output.events == ["slow text:user", "keys:Tab", "wait:0.01", "slow text:done"])
     }
 
     @Test func aStepThatFailsEndsTheRun() async {
@@ -353,6 +360,27 @@ struct TypeSnippetTests {
         await run.value
         #expect(prints == ["  echo hi\n  "])
         #expect(input.typingSnippetName == nil)
+    }
+
+    /// "Type slowly" sends each text step with `slow=true`; otherwise `slow` is left out.
+    @Test func aSlowSnippetsTextIsPrintedWithSlow() async throws {
+        let slow = try #require(input.typeSnippet(Snippet(name: "x", text: "setup", interpretsEscapes: false, typesSlowly: true)))
+        await slow.value
+        let fast = try #require(input.typeSnippet(Snippet(name: "y", text: "plain", interpretsEscapes: false)))
+        await fast.value
+
+        let requests = device.requests(to: "/api/hid/print")
+        #expect(requests.map(\.bodyText) == ["setup", "plain"])
+        #expect(requests.map { $0.query["slow"] } == ["true", nil])
+    }
+
+    /// A KVM set to always type slowly types every snippet slowly.
+    @Test func aKVMSetToTypeSlowlyTypesSnippetsSlowly() async throws {
+        input.slowTypingPreferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+        input.setTypingDevice(id: "saved-a", isSaved: true)
+        let run = try #require(input.typeSnippet(Snippet(name: "x", text: "hello", interpretsEscapes: false)))
+        await run.value
+        #expect(device.requests(to: "/api/hid/print").first?.query["slow"] == "true")
     }
 
     @Test func aKeyThatCannotBeSentEndsTheSnippet() async throws {
@@ -454,6 +482,28 @@ struct SnippetStorageTests {
         #expect(preferences.snippets.isEmpty)
         #expect(secrets.texts.isEmpty)
         #expect(SnippetPreferences(defaults: scratch.defaults, secrets: secrets).snippets.isEmpty)
+    }
+
+    @Test func typeSlowlyIsKept() {
+        let preferences = SnippetPreferences(defaults: scratch.defaults, secrets: secrets)
+        var snippet = preferences.add()
+        #expect(!snippet.typesSlowly)
+        snippet.typesSlowly = true
+        preferences.update(snippet)
+        #expect(SnippetPreferences(defaults: scratch.defaults, secrets: secrets).snippet(id: snippet.id)?.typesSlowly == true)
+    }
+
+    /// Snippets stored before "Type slowly" have no such field, and come back with it off.
+    @Test func anOlderSnippetTypesAtFullSpeed() throws {
+        let id = UUID()
+        let old = #"[{"id":"\#(id.uuidString)","name":"Old","text":"ls","interpretsEscapes":true,"isSecret":false}]"#
+        scratch.defaults.set(Data(old.utf8), forKey: SnippetPreferences.Keys.snippets)
+
+        let preferences = SnippetPreferences(defaults: scratch.defaults, secrets: secrets)
+        let snippet = try #require(preferences.snippet(id: id))
+        #expect(snippet.name == "Old")
+        #expect(snippet.text == "ls")
+        #expect(!snippet.typesSlowly)
     }
 
     @Test func theAppsListUsesTheTestHostsStores() {

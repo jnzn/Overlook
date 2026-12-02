@@ -220,13 +220,15 @@ final class SnippetPreferences: ObservableObject {
         static let snippets = "overlook.snippets.v1"
     }
 
-    /// A snippet as stored in the defaults: a secret one without its text.
+    /// A snippet as stored in the defaults: a secret one without its text. `typesSlowly` came
+    /// later, so a snippet stored before it has none, which reads as off.
     private struct Record: Codable {
         var id: UUID
         var name: String
         var text: String?
         var interpretsEscapes: Bool
         var isSecret: Bool
+        var typesSlowly: Bool?
     }
 
     @Published private(set) var snippets: [Snippet]
@@ -249,7 +251,8 @@ final class SnippetPreferences: ObservableObject {
                 name: record.name,
                 text: record.isSecret ? (secrets.text(for: record.id) ?? "") : (record.text ?? ""),
                 interpretsEscapes: record.interpretsEscapes,
-                isSecret: record.isSecret
+                isSecret: record.isSecret,
+                typesSlowly: record.typesSlowly ?? false
             )
         }
     }
@@ -300,7 +303,8 @@ final class SnippetPreferences: ObservableObject {
                 name: snippet.name,
                 text: snippet.isSecret ? nil : snippet.text,
                 interpretsEscapes: snippet.interpretsEscapes,
-                isSecret: snippet.isSecret
+                isSecret: snippet.isSecret,
+                typesSlowly: snippet.typesSlowly
             )
         }
         guard let data = try? JSONEncoder().encode(records) else { return }

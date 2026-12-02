@@ -163,12 +163,13 @@ struct SettingsWindowTests {
 
     @Test func theShortcutListNamesEveryChordOverlookKeeps() {
         let keys = OverlookShortcut.all.map(\.keys)
-        #expect(keys.prefix(4) == ["⇧⌘C", "⇧⌘V", "⇧⌘S", "⇧⌘R"])
+        #expect(keys.prefix(5) == ["⇧⌘C", "⇧⌘V", "⌥⇧⌘V", "⇧⌘S", "⇧⌘R"])
         for chord in InputManager.InterceptedChord.allCases {
             #expect(keys.contains(chord.keysText))
         }
         #expect(OverlookShortcut.all.first?.action == "Toggle OCR selection")
         #expect(OverlookShortcut.all[1].action == "Paste the Mac clipboard to the target")
+        #expect(OverlookShortcut.all[2].action == "Paste the Mac clipboard to the target slowly")
         #expect(keys.last == "⌃⌥")
         #expect(Set(keys).count == keys.count)
         #expect(OverlookShortcut.all.contains(OverlookShortcut(keys: "⇧⌘T", action: "Copy text from an area of the screen")))

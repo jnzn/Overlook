@@ -81,6 +81,17 @@ struct RemotePasteTests {
         #expect(request.bodyText == "hello")
     }
 
+    @Test func printSendsSlowOnlyWhenAsked() async throws {
+        let client = try device.makeClient()
+        try await client.hidPrint(text: "a")
+        try await client.hidPrint(text: "b", slow: true)
+
+        let requests = device.requests(to: "/api/hid/print")
+        #expect(requests.count == 2)
+        #expect(requests.first?.query["slow"] == nil)
+        #expect(requests.last?.query["slow"] == "true")
+    }
+
     @Test func printRequestsHaveTheirOwnLongTimeoutSession() throws {
         let client = try device.makeClient()
         let print = client.printURLSession.session.configuration
@@ -232,9 +243,104 @@ struct RemotePasteTests {
         #expect(PasteProgressView.title(for: RemotePasteQueue.Progress(characterCount: 5, partCount: 1, partsDone: 0)) == "Pasting 5 characters")
     }
 
+    // MARK: - Typing slowly
+
+    @Test func aPasteGoesAtFullSpeedUnlessAskedOtherwise() async throws {
+        let paste = try #require(input.pasteToRemote("fast"))
+        await paste.value
+        let slow = try #require(input.pasteToRemote("slow", slowly: true))
+        await slow.value
+
+        #expect(prints.map(\.bodyText) == ["fast", "slow"])
+        #expect(prints.map { $0.query["slow"] } == [nil, "true"])
+    }
+
+    /// A slow paste is sent in smaller parts, every one of them slow, and arrives whole.
+    @Test func aLongSlowPasteIsSlowInEveryPart() async throws {
+        let text = String(repeating: "abcdefghij", count: 30)
+        let paste = try #require(input.pasteToRemote(text, slowly: true))
+        await paste.value
+
+        #expect(prints.count == 3)
+        #expect(prints.allSatisfy { $0.query["slow"] == "true" && $0.query["limit"] == "0" })
+        #expect(prints.allSatisfy { $0.bodyText.unicodeScalars.count <= RemotePasteQueue.maxScalarsPerSlowPart })
+        #expect(prints.map(\.bodyText).joined() == text)
+    }
+
+    /// A held large paste keeps "slowly" until it is confirmed.
+    @Test func aConfirmedLargeSlowPasteIsSlow() async throws {
+        let text = String(repeating: "x", count: InputManager.largePasteThreshold + 1)
+        input.requestPaste(text, slowly: true)
+        #expect(input.pendingLargePaste?.slowly == true)
+        input.confirmLargePaste()
+        #expect(await waitUntil { prints.map(\.bodyText).joined() == text })
+        #expect(prints.allSatisfy { $0.query["slow"] == "true" })
+    }
+
+    /// The connected KVM set to always type slowly makes every paste slow; another KVM, or none
+    /// saved, does not.
+    @Test func aKVMSetToTypeSlowlyTypesEveryPasteSlowly() async throws {
+        input.slowTypingPreferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+
+        input.setTypingDevice(id: "saved-a", isSaved: true)
+        #expect(input.kvmAlwaysTypesSlowly)
+        await input.pasteToRemote("one")?.value
+
+        input.setTypingDevice(id: "saved-b", isSaved: true)
+        #expect(!input.kvmAlwaysTypesSlowly)
+        await input.pasteToRemote("two")?.value
+
+        // Not saved: no setting of its own, whatever its id.
+        input.setTypingDevice(id: "saved-a", isSaved: false)
+        #expect(!input.kvmAlwaysTypesSlowly)
+        await input.pasteToRemote("three")?.value
+
+        #expect(prints.map { $0.query["slow"] } == ["true", nil, nil])
+    }
+
+    @Test func theSlowPastesProgressCountsItsSmallerParts() {
+        let progress = RemotePasteQueue.Progress(characterCount: 300, partCount: 3, partsDone: 1, scalarsPerPart: RemotePasteQueue.maxScalarsPerSlowPart)
+        #expect(PasteProgressView.title(for: progress) == "Pasting 128 of 300 characters")
+    }
+
     @Test func nothingIsPastedWithoutADeviceOrText() throws {
         #expect(input.pasteToRemote("   \n") == nil)
         input.setGLKVMClient(nil)
         #expect(input.pasteToRemote("hello") == nil)
+    }
+}
+
+/// Slow typing: which pastes and snippets go with `slow=true`, and the per-KVM setting.
+@MainActor
+@Suite("Typing slowly")
+struct TypingPaceTests {
+    let scratch = ScratchDefaults()
+
+    @Test func anyOneReasonIsEnough() {
+        #expect(!TypingPace.isSlow(kvmAlwaysTypesSlowly: false))
+        #expect(TypingPace.isSlow(pastesSlowly: true, kvmAlwaysTypesSlowly: false))
+        #expect(TypingPace.isSlow(snippetTypesSlowly: true, kvmAlwaysTypesSlowly: false))
+        #expect(TypingPace.isSlow(kvmAlwaysTypesSlowly: true))
+        #expect(TypingPace.isSlow(pastesSlowly: true, snippetTypesSlowly: true, kvmAlwaysTypesSlowly: true))
+        #expect(!TypingPace.isSlow(pastesSlowly: false, snippetTypesSlowly: false, kvmAlwaysTypesSlowly: false))
+    }
+
+    @Test func eachKVMKeepsItsOwnSetting() {
+        let preferences = SlowTypingPreferences(defaults: scratch.defaults)
+        #expect(SlowTypingPreferences.defaultsKey == "overlook.slow_typing.v1")
+        #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-a"))
+
+        preferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+        preferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+        #expect(preferences.alwaysTypesSlowly(deviceID: "saved-a"))
+        #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-b"))
+        #expect(scratch.defaults.stringArray(forKey: SlowTypingPreferences.defaultsKey) == ["saved-a"])
+
+        // Kept on this Mac: another reader of the same defaults sees it.
+        #expect(SlowTypingPreferences(defaults: scratch.defaults).alwaysTypesSlowly(deviceID: "saved-a"))
+
+        preferences.setAlwaysTypesSlowly(false, deviceID: "saved-a")
+        #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-a"))
+        #expect(scratch.defaults.stringArray(forKey: SlowTypingPreferences.defaultsKey) == [])
     }
 }

@@ -22,7 +22,7 @@ struct KeyboardLayoutChordTests {
     }
 
     @Test func eachChordHasItsLetter() {
-        #expect(Chord.allCases.map(\.letter) == ["c", "v", "s", "r", "t", "b", "m", "c", "q"])
+        #expect(Chord.allCases.map(\.letter) == ["c", "v", "v", "s", "r", "t", "b", "m", "c", "q"])
     }
 
     /// On every Latin layout, each chord is on the key that types its letter, and no other key with

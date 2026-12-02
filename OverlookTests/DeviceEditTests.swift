@@ -32,6 +32,16 @@ struct DeviceEditTests {
         #expect(unnamed.result.nickname == nil)
     }
 
+    /// "Always type slowly to this KVM" starts from the setting kept for the device.
+    @Test func typeSlowlyStartsFromTheDevicesSetting() {
+        #expect(DeviceEditModel(device: Fixtures.device(nickname: "Desk")).alwaysTypesSlowly == false)
+        let model = DeviceEditModel(device: Fixtures.device(nickname: "Desk"), alwaysTypesSlowly: true)
+        #expect(model.alwaysTypesSlowly)
+        model.alwaysTypesSlowly = false
+        #expect(!model.alwaysTypesSlowly)
+        #expect(DeviceEditModel.typeSlowlyTitle == "Always type slowly to this KVM")
+    }
+
     @Test func anEmptyNameSavesAsNoNickname() {
         let model = DeviceEditModel(device: Fixtures.device(nickname: "Desk"))
         model.name = "   "

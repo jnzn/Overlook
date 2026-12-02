@@ -514,6 +514,7 @@ extension InputManager.InterceptedChord {
         switch self {
         case .copyMode: return "⇧⌘C"
         case .paste: return "⇧⌘V"
+        case .pasteSlowly: return "⌥⇧⌘V"
         case .saveScreenshot: return "⇧⌘S"
         case .toggleRecording: return "⇧⌘R"
         case .copyTextFromArea: return "⇧⌘T"
@@ -529,6 +530,7 @@ extension InputManager.InterceptedChord {
         switch self {
         case .copyMode: return "Toggle OCR selection"
         case .paste: return "Paste the Mac clipboard to the target"
+        case .pasteSlowly: return "Paste the Mac clipboard to the target slowly"
         case .saveScreenshot: return "Save a screenshot"
         case .toggleRecording: return "Start or stop a recording"
         case .copyTextFromArea: return "Copy text from an area of the screen"

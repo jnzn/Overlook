@@ -326,7 +326,10 @@ struct ContentView: View {
                         onEditSelectedDevice: {
                             guard let device = selectedDevice else { return }
                             let catalog = kvmDeviceManager
-                            editingDevice = DeviceEditModel(device: device) { address in
+                            editingDevice = DeviceEditModel(
+                                device: device,
+                                alwaysTypesSlowly: inputManager.slowTypingPreferences.alwaysTypesSlowly(deviceID: device.id)
+                            ) { address in
                                 catalog.owner(of: address, excludingID: device.id)
                             }
                         },
@@ -527,6 +530,8 @@ struct ContentView: View {
                         ?? model.device
                     if let saved = kvmDeviceManager.saveEdits(of: current, nickname: nickname, addresses: addresses) {
                         selectedAddress = saved.address
+                        // By the saved id: a device saved by this Save has just been given one.
+                        inputManager.slowTypingPreferences.setAlwaysTypesSlowly(model.alwaysTypesSlowly, deviceID: saved.id)
                     }
                     editingDevice = nil
                 },

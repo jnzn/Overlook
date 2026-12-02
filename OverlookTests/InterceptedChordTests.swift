@@ -3,16 +3,17 @@ import Foundation
 import Testing
 @testable import Overlook
 
-/// Which ⌘ chords keyboard capture keeps for Overlook: ⇧⌘C, ⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⇧⌘M, ⌃⌘C and ⌘Q. Each
-/// needs exactly its own modifiers: with ⌥ or ⌃ held too (when they are not the chord's own), or
-/// ⇧ added to ⌘Q or ⌃⌥⌘B or missing from a ⇧⌘ chord, the keystroke is the target's. Plain ⌘C and
-/// ⌘V are the target's. Caps Lock and Fn never count.
+/// Which ⌘ chords keyboard capture keeps for Overlook: ⇧⌘C, ⇧⌘V, ⌥⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⇧⌘M, ⌃⌘C
+/// and ⌘Q. Each needs exactly its own modifiers: with ⌥ or ⌃ held too (when they are not the
+/// chord's own), or ⇧ added to ⌘Q or ⌃⌥⌘B or missing from a ⇧⌘ chord, the keystroke is the
+/// target's, unless those modifiers are exactly another chord's on the same key (⌥ added to ⇧⌘V
+/// is ⌥⇧⌘V). Plain ⌘C and ⌘V are the target's. Caps Lock and Fn never count.
 @MainActor
 @Suite("Intercepted chords")
 struct InterceptedChordTests {
     typealias Chord = InputManager.InterceptedChord
 
-    /// Every chord, with its key: ⇧⌘C, ⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⇧⌘M, ⌃⌘C, ⌘Q.
+    /// Every chord, with its key: ⇧⌘C, ⇧⌘V, ⌥⇧⌘V, ⇧⌘S, ⇧⌘R, ⇧⌘T, ⌃⌥⌘B, ⇧⌘M, ⌃⌘C, ⌘Q.
     static let chords: [Chord] = Chord.allCases
 
     /// The suite types on a U.S. layout, whatever the Mac is using; `KeyboardLayoutChordTests`
@@ -40,8 +41,8 @@ struct InterceptedChordTests {
                 + (modifiers.contains(.shift) ? "⇧" : "") + (modifiers.contains(.command) ? "⌘" : "")
         }
         let table = Self.chords.map { "\(written($0.modifiers))\($0.keyCode)" }
-        #expect(table == ["⇧⌘8", "⇧⌘9", "⇧⌘1", "⇧⌘15", "⇧⌘17", "⌃⌥⌘11", "⇧⌘46", "⌃⌘8", "⌘12"])
-        #expect(Self.chords.map(\.keysText) == ["⇧⌘C", "⇧⌘V", "⇧⌘S", "⇧⌘R", "⇧⌘T", "⌃⌥⌘B", "⇧⌘M", "⌃⌘C", "⌘Q"])
+        #expect(table == ["⇧⌘8", "⇧⌘9", "⌥⇧⌘9", "⇧⌘1", "⇧⌘15", "⇧⌘17", "⌃⌥⌘11", "⇧⌘46", "⌃⌘8", "⌘12"])
+        #expect(Self.chords.map(\.keysText) == ["⇧⌘C", "⇧⌘V", "⌥⇧⌘V", "⇧⌘S", "⇧⌘R", "⇧⌘T", "⌃⌥⌘B", "⇧⌘M", "⌃⌘C", "⌘Q"])
     }
 
     @Test(arguments: Chord.allCases)
@@ -50,8 +51,12 @@ struct InterceptedChordTests {
             let modifiers = chord.modifiers.union(extra)
             // ⌥ or ⌃ the chord already has is not an extra one.
             let fires = listedFires || extra.intersection(InputManager.chordModifiers).isSubset(of: chord.modifiers)
+            // Not this chord, but maybe another on the same key whose modifiers these exactly are
+            // (⌥ added to ⇧⌘V is ⌥⇧⌘V).
+            let held = modifiers.intersection(InputManager.chordModifiers)
+            let other = Chord.allCases.first { $0.keyCode == chord.keyCode && $0.modifiers == held }
             let result = InputManager.interceptedChord(keyCode: chord.keyCode, modifiers: modifiers, layouts: Self.us)
-            #expect(result == (fires ? chord : nil), "\(chord) with \(label)")
+            #expect(result == (fires ? Optional(chord) : other), "\(chord) with \(label)")
         }
     }
 
@@ -201,16 +206,18 @@ struct InterceptedChordTests {
         #expect(capture.sent == [.key(8, isDown: true), .key(8, isDown: false)])
     }
 
-    @Test func optionShiftCommandVGoesToTheTarget() {
+    /// ⌥⇧⌘V is Paste Slowly to Target: kept from the target. ⌃⌥⇧⌘V is the target's.
+    @Test func optionShiftCommandVIsKeptForPasteSlowly() {
+        #expect(InputManager.interceptedChord(keyCode: 9, modifiers: [.command, .shift, .option], layouts: Self.us) == .pasteSlowly)
+        #expect(InputManager.interceptedChord(keyCode: 9, modifiers: [.command, .shift, .option, .control], layouts: Self.us) == nil)
+        #expect(InputManager.interceptedChord(keyCode: 9, modifiers: [.command, .option], layouts: Self.us) == nil)
+
         let capture = Capture()
-        var reads = 0
-        capture.input.readClipboardText = {
-            reads += 1
-            return "echo hello"
-        }
         capture.press(9, [.command, .shift, .option])
         #expect(capture.shortcuts.isEmpty)
-        #expect(reads == 0)
+        #expect(capture.sent.isEmpty)
+
+        capture.press(9, [.command, .shift, .option, .control])
         #expect(capture.sent == [.key(9, isDown: true), .key(9, isDown: false)])
     }
 
@@ -470,6 +477,46 @@ struct InterceptedChordTests {
         let prints = device.requests(to: "/api/hid/print")
         #expect(prints.count == 1)
         #expect(prints.first?.bodyText == "echo hello")
+        #expect(prints.first?.query["slow"] == nil)
+    }
+
+    /// ⌥⇧⌘V held through its repeats types the clipboard once, with `slow=true`.
+    @Test func aHeldOptionShiftCommandVPastesSlowlyOnce() async throws {
+        let capture = Capture()
+        let device = StubDevice()
+        capture.input.opensHIDSocket = false
+        capture.input.setGLKVMClient(try device.makeClient())
+        var reads = 0
+        capture.input.readClipboardText = {
+            reads += 1
+            return "boot"
+        }
+
+        capture.hold(9, [.command, .shift, .option], repeats: 6)
+
+        #expect(reads == 1)
+        #expect(capture.sent.isEmpty)
+        #expect(await waitUntil { device.requests(to: "/api/hid/print").count == 1 })
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let prints = device.requests(to: "/api/hid/print")
+        #expect(prints.count == 1)
+        #expect(prints.first?.bodyText == "boot")
+        #expect(prints.first?.query["slow"] == "true")
+    }
+
+    /// The Edit menu's Paste Slowly to Target: the clipboard, typed once with `slow=true`.
+    @Test func theMenusPasteSlowlyTypesTheClipboardSlowly() async throws {
+        let scratch = ScratchDefaults()
+        let input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
+        let device = StubDevice()
+        input.opensHIDSocket = false
+        input.setGLKVMClient(try device.makeClient())
+        input.readClipboardText = { "echo hello" }
+
+        input.pasteClipboardToRemote(slowly: true)
+
+        #expect(await waitUntil { device.requests(to: "/api/hid/print").count == 1 })
+        #expect(device.requests(to: "/api/hid/print").first?.query["slow"] == "true")
     }
 }
 
@@ -495,6 +542,7 @@ struct ClipboardChordSocketTests {
     private static let window = 9_102
     private static let leftCommand = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x0008)
     private static let leftShift = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x0002)
+    private static let leftOption = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x0020)
 
     private let scratch = ScratchDefaults()
     private let sockets: FakeHIDSockets
@@ -623,6 +671,38 @@ struct ClipboardChordSocketTests {
         let sent = keys(on: socket).dropFirst(before)
         #expect(!sent.contains { $0.hasPrefix("Meta") || $0.hasPrefix("KeyV") })
         #expect(sent.last == "ShiftLeft up")
+        await input.shutdown()
+    }
+
+    /// ⌥⇧⌘V: ⇧ and ⌥ went to the target when they were pressed, so both are let go there before
+    /// the device types, slowly, and neither ⌘ nor V reaches it.
+    @Test func optionShiftCommandVLetsGoOfShiftAndOptionThenPastesSlowly() async throws {
+        let socket = try await openedSocket()
+        let before = keys(on: socket).count
+        let shiftOption = Self.leftShift.union(Self.leftOption)
+        let all = shiftOption.union(Self.leftCommand)
+
+        modifier(56, Self.leftShift)
+        modifier(58, shiftOption)
+        modifier(55, all)
+        key(9, down: true, all)
+
+        #expect(await waitUntil { keysAtPrint.all.count == 1 })
+        let atPrint = Array(try #require(keysAtPrint.all.first).dropFirst(before))
+        #expect(atPrint.prefix(2) == ["ShiftLeft down", "AltLeft down"])
+        #expect(Set(atPrint.dropFirst(2)) == ["ShiftLeft up", "AltLeft up"])
+
+        key(9, down: false, all)
+        modifier(55, shiftOption)
+        modifier(58, Self.leftShift)
+        modifier(56, [])
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let prints = device.requests(to: "/api/hid/print")
+        #expect(prints.count == 1)
+        #expect(prints.first?.query["slow"] == "true")
+        let sent = keys(on: socket).dropFirst(before)
+        #expect(!sent.contains { $0.hasPrefix("Meta") || $0.hasPrefix("KeyV") })
         await input.shutdown()
     }
 

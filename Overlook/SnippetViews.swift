@@ -100,6 +100,7 @@ private struct SnippetEditor: View {
     @State private var text: String
     @State private var interpretsEscapes: Bool
     @State private var isSecret: Bool
+    @State private var typesSlowly: Bool
     @State private var showingPicker = false
     @StateObject private var textTarget = SnippetTextTarget()
 
@@ -110,6 +111,7 @@ private struct SnippetEditor: View {
         _text = State(initialValue: snippet.text)
         _interpretsEscapes = State(initialValue: snippet.interpretsEscapes)
         _isSecret = State(initialValue: snippet.isSecret)
+        _typesSlowly = State(initialValue: snippet.typesSlowly)
     }
 
     private var parsed: Result<[SnippetStep], SnippetParseError> {
@@ -156,6 +158,9 @@ private struct SnippetEditor: View {
             Toggle("Interpret escape sequences", isOn: $interpretsEscapes)
                 .toggleStyle(.checkbox)
                 .help("Read \\n, \\t, \\e, \\{F2}, \\{Ctrl+Alt+Del}, \\{wait 1s} and the rest as keys and pauses. Off, the text is typed exactly as written.")
+            Toggle("Type slowly (for BIOS and boot screens)", isOn: $typesSlowly)
+                .toggleStyle(.checkbox)
+                .help("The text is typed more slowly, for screens that drop keys typed at full speed. Keys and pauses are sent as usual.")
             Toggle("Secret (kept in the Keychain)", isOn: $isSecret)
                 .toggleStyle(.checkbox)
                 .help("The text is kept in the keychain instead of Overlook's settings, and shown as dots.")
@@ -171,12 +176,14 @@ private struct SnippetEditor: View {
         .onChange(of: text) { _, _ in save() }
         .onChange(of: interpretsEscapes) { _, _ in save() }
         .onChange(of: isSecret) { _, _ in save() }
+        .onChange(of: typesSlowly) { _, _ in save() }
     }
 
     private func save() {
         guard var snippet = preferences.snippet(id: snippetID) else { return }
         snippet.name = name
         snippet.isSecret = isSecret
+        snippet.typesSlowly = typesSlowly
         if case .success = parsed {
             snippet.text = text
             snippet.interpretsEscapes = interpretsEscapes

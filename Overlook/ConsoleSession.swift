@@ -195,6 +195,14 @@ final class ConsoleSession: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Pastes and snippets to a KVM set to always type slowly go slowly.
+        let typingInput = inputManager
+        connection.$connectedDevice
+            .sink { [weak typingInput] device in
+                typingInput?.setTypingDevice(id: device?.id, isSaved: device?.isSaved ?? false)
+            }
+            .store(in: &cancellables)
+
         // The Power menu's default machine is the one remembered for the connected device, and
         // its notices are the window's brief ones.
         let targetPower = power

@@ -29,7 +29,7 @@ class InputManager: ObservableObject {
     /// The chords keyboard capture keeps for Overlook instead of sending them to the target, by
     /// letter (see `interceptedChord`):
     /// - ⇧⌘C toggles OCR copy mode;
-    /// - ⇧⌘V types the Mac's clipboard on the target;
+    /// - ⇧⌘V types the Mac's clipboard on the target, and ⌥⇧⌘V types it slowly (`slow=true`);
     /// - ⇧⌘S saves a screenshot and ⇧⌘R starts or stops a recording.
     /// - ⇧⌘T copies the text in an area of the screen (the OCR snippet).
     /// - ⌃⌥⌘B shows or hides the full-screen controls (it does nothing outside full screen, but
@@ -45,6 +45,7 @@ class InputManager: ObservableObject {
     enum InterceptedChord: Equatable, CaseIterable {
         case copyMode
         case paste
+        case pasteSlowly
         case saveScreenshot
         case toggleRecording
         case copyTextFromArea
@@ -58,7 +59,7 @@ class InputManager: ObservableObject {
         var letter: Character {
             switch self {
             case .copyMode: return "c"
-            case .paste: return "v"
+            case .paste, .pasteSlowly: return "v"
             case .saveScreenshot: return "s"
             case .toggleRecording: return "r"
             case .copyTextFromArea: return "t"
@@ -74,7 +75,7 @@ class InputManager: ObservableObject {
         var keyCode: UInt16 {
             switch self {
             case .copyMode: return 8
-            case .paste: return 9
+            case .paste, .pasteSlowly: return 9
             case .saveScreenshot: return 1
             case .toggleRecording: return 15
             case .copyTextFromArea: return 17
@@ -91,6 +92,7 @@ class InputManager: ObservableObject {
             switch self {
             case .quit: return [.command]
             case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea, .toggleViewOnly: return [.command, .shift]
+            case .pasteSlowly: return [.option, .shift, .command]
             case .toggleFullScreenControls: return [.control, .option, .command]
             case .toggleCleanView: return [.control, .command]
             }
@@ -185,6 +187,8 @@ class InputManager: ObservableObject {
     private var hidCommandTail: Task<Void, Never>?
     /// ⇧⌘V pastes, typed one at a time through the device's `hid/print`.
     private let remotePaste = RemotePasteQueue()
+    /// The saved KVMs set to always type slowly, on this Mac; the Edit… sheet sets them.
+    let slowTypingPreferences: SlowTypingPreferences
     /// The paste being typed, for the window's "Pasting… Stop" notice; nil when none is.
     @Published private(set) var pasteProgress: RemotePasteQueue.Progress?
     /// Keyboard › Type Snippet's runs, one at a time; their text goes through `remotePaste`.
@@ -199,6 +203,8 @@ class InputManager: ObservableObject {
         let text: String
         let characterCount: Int
         let after: Task<Void, Never>?
+        /// Paste Slowly to Target (⌥⇧⌘V).
+        let slowly: Bool
     }
 
     /// More than this many characters is asked about first: the device types them one key at a
@@ -374,6 +380,7 @@ class InputManager: ObservableObject {
         self.connectionPreferences = connectionPreferences ?? .forDefaults(defaults)
         self.log = log ?? SessionLog(destination: .shared)
         bootKeys = BootKeyTapper(preferences: BootKeyPreferences(defaults: defaults), log: self.log)
+        slowTypingPreferences = SlowTypingPreferences(defaults: defaults)
         bootKeys.send = { [weak self] key, isDown in
             self?.sendBootKey(key, isDown: isDown)
         }
@@ -1067,7 +1074,10 @@ class InputManager: ObservableObject {
                         // ⇧ went to the target when it was pressed, before V made this a chord.
                         // The device types the paste under whatever the target holds, so ⇧ is let
                         // go first; otherwise every letter would come out shifted.
-                        pasteClipboardToRemote(after: releaseRemoteShift())
+                        pasteClipboardToRemote(after: releaseRemoteModifiers(Self.shiftKeys))
+                    case .pasteSlowly:
+                        // ⇧ and ⌥ both went to the target; both are let go before it types.
+                        pasteClipboardToRemote(after: releaseRemoteModifiers(Self.shiftKeys.union(Self.optionKeys)), slowly: true)
                     case .saveScreenshot:
                         onLocalShortcut?(.saveScreenshot)
                     case .toggleRecording:
@@ -1370,29 +1380,30 @@ class InputManager: ObservableObject {
     }
 
     /// Types the Mac's clipboard on the target: from ⇧⌘V under keyboard capture, or from the Edit
-    /// menu's Paste Clipboard to Target. Starts once `after` (a HID command) has been sent, if given.
-    func pasteClipboardToRemote(after: Task<Void, Never>? = nil) {
+    /// menu's Paste Clipboard to Target; `slowly` from ⌥⇧⌘V and Paste Slowly to Target. Starts
+    /// once `after` (a HID command) has been sent, if given.
+    func pasteClipboardToRemote(after: Task<Void, Never>? = nil, slowly: Bool = false) {
         guard glkvmClient != nil else { return }
         guard let text = readClipboardText() else { return }
-        requestPaste(text, after: after)
+        requestPaste(text, after: after, slowly: slowly)
     }
 
     /// Pastes `text`, or holds it as `pendingLargePaste` when it is past `largePasteThreshold`
     /// characters, until `confirmLargePaste` or `cancelLargePaste`.
-    func requestPaste(_ text: String, after: Task<Void, Never>? = nil) {
+    func requestPaste(_ text: String, after: Task<Void, Never>? = nil, slowly: Bool = false) {
         guard !isViewOnly, glkvmClient != nil else { return }
         let count = text.trimmingCharacters(in: .whitespacesAndNewlines).count
         if count > Self.largePasteThreshold {
-            pendingLargePaste = PendingPaste(text: text, characterCount: count, after: after)
+            pendingLargePaste = PendingPaste(text: text, characterCount: count, after: after, slowly: slowly)
             return
         }
-        pasteToRemote(text, after: after)
+        pasteToRemote(text, after: after, slowly: slowly)
     }
 
     func confirmLargePaste() {
         guard let pending = pendingLargePaste else { return }
         pendingLargePaste = nil
-        pasteToRemote(pending.text, after: pending.after)
+        pasteToRemote(pending.text, after: pending.after, slowly: pending.slowly)
     }
 
     func cancelLargePaste() {
@@ -1415,25 +1426,48 @@ class InputManager: ObservableObject {
         return "\(minutes) minute\(minutes == 1 ? "" : "s")"
     }
 
-    /// Types `text` into the target, after any paste still under way and after `after`. Internal
-    /// so tests can paste without going through the pasteboard.
+    /// Types `text` into the target, after any paste still under way and after `after`; slowly
+    /// when `slowly` or when this KVM is set to always type slowly (`TypingPace`). Internal so
+    /// tests can paste without going through the pasteboard.
     @discardableResult
-    func pasteToRemote(_ text: String, after: Task<Void, Never>? = nil) -> Task<Void, Never>? {
+    func pasteToRemote(_ text: String, after: Task<Void, Never>? = nil, slowly: Bool = false) -> Task<Void, Never>? {
         guard !isViewOnly, let client = glkvmClient else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return remotePaste.enqueue(trimmed, to: client, log: log, after: after)
+        let slow = TypingPace.isSlow(pastesSlowly: slowly, kvmAlwaysTypesSlowly: kvmAlwaysTypesSlowly)
+        return remotePaste.enqueue(trimmed, to: client, log: log, after: after, slow: slow)
     }
 
-    /// Lets go of ⇧ on the target where it is held there, and returns the HID command doing it,
-    /// or nil when there was nothing to let go. The physical key's own release still goes out
-    /// later; a second key-up for a key already up changes nothing on the target.
-    private func releaseRemoteShift() -> Task<Void, Never>? {
-        let held = remoteHeldKeys.intersection(["ShiftLeft", "ShiftRight"])
+    // MARK: Typing slowly to this KVM
+
+    /// The saved KVM this session is connected to, whose "Always type slowly to this KVM" is
+    /// read at each paste and snippet; nil for none or one not saved. `ConsoleSession` keeps it
+    /// in step with the connection.
+    private var typingDeviceID: String?
+
+    func setTypingDevice(id: String?, isSaved: Bool) {
+        typingDeviceID = isSaved ? id : nil
+    }
+
+    /// Whether the connected KVM is set to always type slowly. Read each time, so a change in
+    /// the Edit… sheet applies from the next paste.
+    var kvmAlwaysTypesSlowly: Bool {
+        typingDeviceID.map { slowTypingPreferences.alwaysTypesSlowly(deviceID: $0) } ?? false
+    }
+
+    private static let shiftKeys: Set<String> = ["ShiftLeft", "ShiftRight"]
+    private static let optionKeys: Set<String> = ["AltLeft", "AltRight"]
+
+    /// Lets go of `modifiers` (⇧, and ⌥ for ⌥⇧⌘V) on the target where they are held there, and
+    /// returns the HID command doing it, or nil when there was nothing to let go. The physical
+    /// keys' own releases still go out later; a second key-up for a key already up changes
+    /// nothing on the target.
+    private func releaseRemoteModifiers(_ modifiers: Set<String>) -> Task<Void, Never>? {
+        let held = remoteHeldKeys.intersection(modifiers)
         guard !held.isEmpty, let ws = glkvmWebSocketClient else { return nil }
         remoteHeldKeys.subtract(held)
         let keys = held.sorted()
-        return enqueueHIDCommand(label: "shift release") {
+        return enqueueHIDCommand(label: "modifier release before paste") {
             for key in keys {
                 try await ws.sendHidKey(key: key, state: false)
             }
@@ -1536,14 +1570,15 @@ class InputManager: ObservableObject {
         bootKeys.operatorPressedKey()
         // The name and the number of steps only: a snippet's text is never logged.
         log.notice(.hid, "Typing snippet \"\(snippet.displayName)\" (\(steps.count) step\(steps.count == 1 ? "" : "s"))")
-        return snippetRunner.enqueue(steps, name: snippet.displayName, to: self, log: log)
+        let slowly = TypingPace.isSlow(snippetTypesSlowly: snippet.typesSlowly, kvmAlwaysTypesSlowly: kvmAlwaysTypesSlowly)
+        return snippetRunner.enqueue(steps, name: snippet.displayName, typesSlowly: slowly, to: self, log: log)
     }
 
     /// A snippet's text, typed through `hid/print` like a paste and shown with the paste's
-    /// progress, but not trimmed.
-    func typeSnippetText(_ text: String) async -> Bool {
+    /// progress, but not trimmed; with `slow=true` when `slowly`.
+    func typeSnippetText(_ text: String, slowly: Bool) async -> Bool {
         guard !isViewOnly, let client = glkvmClient else { return false }
-        let typing = remotePaste.enqueueTyping(text, to: client, log: log)
+        let typing = remotePaste.enqueueTyping(text, to: client, log: log, slow: slowly)
         // A stopped run stops the text it is typing too, whoever stopped the run.
         return await withTaskCancellationHandler {
             await typing.value

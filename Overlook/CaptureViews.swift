@@ -472,7 +472,7 @@ struct PasteProgressView: View {
         guard progress.partCount > 1 else {
             return "Pasting \(total.formatted()) characters"
         }
-        let done = min(total, progress.partsDone * RemotePasteQueue.maxScalarsPerPart)
+        let done = min(total, progress.partsDone * progress.scalarsPerPart)
         return "Pasting \(done.formatted()) of \(total.formatted()) characters"
     }
 
@@ -616,19 +616,22 @@ struct CaptureCommands: Commands {
 
 // MARK: - Edit menu: OCR selection and paste to the target
 
-/// Overlook's two clipboard commands, in the Edit menu below the standard Copy and Paste: ⇧⌘C
-/// toggles OCR selection (copying text off the remote screen) and ⇧⌘V types this Mac's clipboard
-/// on the target. The standard ⌘C and ⌘V stay as they are, so they copy and paste in Overlook's
-/// own text fields while keys are not being sent to the target; while they are, ⌘C and ⌘V go to
-/// the target and `InputManager` reproduces ⇧⌘C and ⇧⌘V.
+/// Overlook's clipboard commands, in the Edit menu below the standard Copy and Paste: ⇧⌘C
+/// toggles OCR selection (copying text off the remote screen), ⇧⌘V types this Mac's clipboard
+/// on the target, and ⌥⇧⌘V types it slowly (`slow=true`, for BIOS and boot screens). The
+/// standard ⌘C and ⌘V stay as they are, so they copy and paste in Overlook's own text fields
+/// while keys are not being sent to the target; while they are, ⌘C and ⌘V go to the target and
+/// `InputManager` reproduces ⇧⌘C, ⇧⌘V and ⌥⇧⌘V.
 ///
-/// Both act on the key window's session and are greyed out while it is not connected.
+/// All act on the key window's session and are greyed out while it is not connected.
 struct RemoteClipboardCommands: Commands {
     @FocusedObject private var session: ConsoleSession?
     @FocusedObject private var connection: SessionConnection?
     @FocusedObject private var inputManager: InputManager?
 
     private var isConnected: Bool { session != nil && connection?.connectedDevice != nil }
+
+    static let pasteSlowlyTitle = "Paste Slowly to Target"
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -645,6 +648,12 @@ struct RemoteClipboardCommands: Commands {
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
             // A view-only window types nothing on the target.
+            .disabled(!isConnected || inputManager?.isViewOnly == true)
+
+            Button(Self.pasteSlowlyTitle) {
+                session?.inputManager.pasteClipboardToRemote(slowly: true)
+            }
+            .keyboardShortcut("v", modifiers: [.command, .shift, .option])
             .disabled(!isConnected || inputManager?.isViewOnly == true)
         }
     }

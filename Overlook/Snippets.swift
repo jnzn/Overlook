@@ -20,13 +20,24 @@ struct Snippet: Identifiable, Equatable {
     /// Off, the text is typed exactly as written.
     var interpretsEscapes: Bool
     var isSecret: Bool
+    /// Its text steps go with `slow=true` (kvmd types them more slowly), for BIOS and boot screens
+    /// that drop keys typed at full speed. Key steps are sent as always.
+    var typesSlowly: Bool
 
-    init(id: UUID = UUID(), name: String, text: String = "", interpretsEscapes: Bool = true, isSecret: Bool = false) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        text: String = "",
+        interpretsEscapes: Bool = true,
+        isSecret: Bool = false,
+        typesSlowly: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.text = text
         self.interpretsEscapes = interpretsEscapes
         self.isSecret = isSecret
+        self.typesSlowly = typesSlowly
     }
 
     static let untitledName = "Untitled Snippet"
@@ -457,9 +468,10 @@ enum SnippetEscapeCatalog {
 /// What typing a snippet needs from its session. `InputManager` is the real one.
 @MainActor
 protocol SnippetOutput: AnyObject {
-    /// Types `text` through the device's `hid/print`, after any paste already queued. True once
-    /// all of it is typed; false when it was stopped or failed.
-    func typeSnippetText(_ text: String) async -> Bool
+    /// Types `text` through the device's `hid/print`, after any paste already queued, with
+    /// `slow=true` when `slowly`. True once all of it is typed; false when it was stopped or
+    /// failed.
+    func typeSnippetText(_ text: String, slowly: Bool) async -> Bool
     /// Presses `keys` in order over the HID socket and releases them in reverse, in line with
     /// every other key. True once the releases have gone out; false when nothing could be sent.
     func pressSnippetKeys(_ keys: [String]) async -> Bool
@@ -480,17 +492,18 @@ final class SnippetRunner {
     /// True when no snippet is queued or being typed.
     var isIdle: Bool { runs.isEmpty }
 
-    /// Queues `steps` behind any snippet already queued. The task ends when the run is done, has
-    /// failed, or was stopped.
+    /// Queues `steps` behind any snippet already queued; its text steps are typed slowly when
+    /// `typesSlowly` (`TypingPace`). The task ends when the run is done, has failed, or was
+    /// stopped.
     @discardableResult
-    func enqueue(_ steps: [SnippetStep], name: String, to output: SnippetOutput, log: SessionLog) -> Task<Void, Never> {
+    func enqueue(_ steps: [SnippetStep], name: String, typesSlowly: Bool = false, to output: SnippetOutput, log: SessionLog) -> Task<Void, Never> {
         let previous = tail
         let id = UUID()
         let task = Task { [weak self] in
             await previous?.value
             if !Task.isCancelled {
                 self?.onRunning?(name)
-                await Self.run(steps, to: output, log: log)
+                await Self.run(steps, typesSlowly: typesSlowly, to: output, log: log)
             }
             self?.runs[id] = nil
             if self?.runs.isEmpty == true {
@@ -512,7 +525,7 @@ final class SnippetRunner {
         onRunning?(nil)
     }
 
-    private static func run(_ steps: [SnippetStep], to output: SnippetOutput, log: SessionLog) async {
+    private static func run(_ steps: [SnippetStep], typesSlowly: Bool, to output: SnippetOutput, log: SessionLog) async {
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled else {
                 log.notice(.hid, "Snippet stopped before step \(index + 1) of \(steps.count)")
@@ -521,7 +534,7 @@ final class SnippetRunner {
             let done: Bool
             switch step {
             case .text(let text):
-                done = await output.typeSnippetText(text)
+                done = await output.typeSnippetText(text, slowly: typesSlowly)
             case .key, .chord:
                 done = await output.pressSnippetKeys(step.keyCodes)
             case .wait(let seconds):
