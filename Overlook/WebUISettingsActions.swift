@@ -318,7 +318,8 @@ extension WebUISettingsActions {
     private func waitForJoin(ssid: String, client: GLKVMClient) async -> String? {
         let deadline = ContinuousClock.now + wifiJoinTiming.limit
         try? await Task.sleep(for: wifiJoinTiming.settle)
-        while true {
+        // A closed window cancels the wait; there is no one left to tell where the KVM went.
+        while !Task.isCancelled {
             if let status = await client.getWiFiStatus() {
                 model.wifi = status
                 if status.connected, status.ssid == ssid, let address = status.ipAddress {
@@ -328,6 +329,7 @@ extension WebUISettingsActions {
             guard ContinuousClock.now < deadline else { return nil }
             try? await Task.sleep(for: wifiJoinTiming.poll)
         }
+        return nil
     }
 
     /// The status and saved networks after a change. A status the KVM doesn't answer (the window
