@@ -465,6 +465,12 @@ class WebRTCManager: NSObject, ObservableObject {
     /// first: kvmd runs the video streamer only while a socket that asks for the stream is open
     /// (`InputManager.ensureHIDSocket`). Kept as a hook so the stream knows nothing of input.
     var prepareReconnect: (@MainActor () async -> Void)?
+    /// Whether the device's certificate no longer matches its pin: the session's check
+    /// (`SessionConnection.certificateMismatch`). A reconnect that fails while it says so stops
+    /// there, since no retry can succeed, and hands it to `onCertificateChanged`.
+    var certificateMismatch: (@MainActor () -> DeviceTrustStore.Mismatch?)?
+    /// The session ends itself and asks the operator about the new certificate.
+    var onCertificateChanged: (@MainActor (DeviceTrustStore.Mismatch) -> Void)?
 
     /// Internal so a test can stand in for a created Janus session.
     var janusSessionId: Int?
@@ -1195,8 +1201,23 @@ class WebRTCManager: NSObject, ObservableObject {
         } catch {
             if case WebRTCError.superseded = error { return }
             isConnecting = false
+            if handOverCertificateChange() { return }
             showConnectionLost(Self.failureReason(error, prefix: "Reconnect failed"))
         }
+    }
+
+    /// After a failed reconnect: when the device's certificate no longer matches its pin, logs it
+    /// and hands it to the session (after this call returns, so a retry loop has finished first).
+    /// True when it did.
+    private func handOverCertificateChange() -> Bool {
+        guard let mismatch = certificateMismatch?() else { return false }
+        log.error(
+            .lifecycle,
+            "Reconnect stopped: \(DeviceTrustStore.key(host: mismatch.host, port: mismatch.port)) presented a certificate other than its pinned one"
+        )
+        let handler = onCertificateChanged
+        Task { @MainActor in handler?(mismatch) }
+        return true
     }
 
     /// Reconnects to the last device after a signaling, ICE, or stream failure, retrying with
@@ -1264,6 +1285,9 @@ class WebRTCManager: NSObject, ObservableObject {
                 } catch {
                     guard !Task.isCancelled else { return }
                     if case WebRTCError.superseded = error { return }
+                    // No retry gets past a certificate that no longer matches: the session ends
+                    // and asks the operator about it.
+                    if self.handOverCertificateChange() { return }
                     if error is NativeWebRTCVideoModeError {
                         // Retrying cannot help until the mode is changed in the web page; the
                         // overlay says so and keeps its Reconnect button.
@@ -3113,6 +3137,8 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published private(set) var isTargetSignalLost = false
     var readTargetSource: TargetSourceReader?
     var prepareReconnect: (@MainActor () async -> Void)?
+    var certificateMismatch: (@MainActor () -> DeviceTrustStore.Mismatch?)?
+    var onCertificateChanged: (@MainActor (DeviceTrustStore.Mismatch) -> Void)?
     var notify: ((OverlookNotificationEvent) -> Void)?
 
     func noteTargetSourceReport(online: Bool, origin: String, resolution: String? = nil, now: CFTimeInterval = 0) {

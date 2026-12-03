@@ -82,6 +82,10 @@ final class ConsoleSession: ObservableObject {
     /// The window's search for its KVM at another address, when it stopped answering where it was
     /// (`KVMDeviceManager.searchForMoved`).
     @Published var kvmSearch: KVMSearchState = .idle
+    /// The connected device presented a certificate other than its pinned one during a
+    /// reconnect, and the session ended (`certificateChanged`). The window asks whether to trust
+    /// it, then clears this (`clearCertificateChange`).
+    @Published private(set) var certificateChange: CertificateChange?
     /// The window was opened for a connect already chosen (from the menu bar), so it does not
     /// open its Connections panel as it appears, as an empty window does.
     var isOpenedToConnect = false
@@ -170,6 +174,14 @@ final class ConsoleSession: ObservableObject {
         let hidInput = inputManager
         webRTCManager.prepareReconnect = { [weak hidInput] in
             _ = await hidInput?.ensureHIDSocket(timeout: ConsoleSession.hidSocketWaitBeforeVideo)
+        }
+        // A reconnect that fails on a changed certificate ends the session and asks about it,
+        // instead of retrying until it gives up.
+        webRTCManager.certificateMismatch = { [weak connection] in
+            connection?.certificateMismatch()
+        }
+        webRTCManager.onCertificateChanged = { [weak self] mismatch in
+            self?.certificateChanged(mismatch)
         }
 
         // Straight off the connection, not mirrored from `ContentView`: the menu-bar agent can
@@ -539,6 +551,12 @@ final class ConsoleSession: ObservableObject {
             return .needsTwoFactorCode
         } catch KVMError.certificateChanged(let host, let port, let fingerprint) {
             signInDidNotLand()
+            // A sign-in again (the Reconnect button, after kvmd forgot the token) leaves the
+            // session connected to that address; nothing more goes to it until it is trusted.
+            if let connected = connection.connectedDevice,
+               DeviceTrustStore.key(host: connected.host, port: connected.port) == DeviceTrustStore.key(host: host, port: port) {
+                disconnect()
+            }
             return .certificateChanged(host: host, port: port, fingerprint: fingerprint)
         } catch {
             signInDidNotLand()
@@ -581,6 +599,9 @@ final class ConsoleSession: ObservableObject {
     enum ReconnectOutcome {
         /// The session is not connected; there is nothing to reconnect.
         case notConnected
+        /// The device presented a certificate other than its pinned one. The session has ended
+        /// and `certificateChange` asks about it.
+        case certificateChanged
         /// The device still takes the session's token. The HID socket, if it had died, and the
         /// video were brought back up.
         case restarted
@@ -602,8 +623,32 @@ final class ConsoleSession: ObservableObject {
             log.notice(.lifecycle, "\(reason): the device turned down the session's token; signing in again")
             return .signedInAgain(await connect(to: device))
         }
+        // The token check could not get past the device's certificate: no reconnect can.
+        if let mismatch = connection.certificateMismatch() {
+            log.error(.lifecycle, "\(reason): \(DeviceTrustStore.key(host: mismatch.host, port: mismatch.port)) presented a certificate other than its pinned one")
+            certificateChanged(mismatch)
+            return .certificateChanged
+        }
         await link.restartStream(self, to: device, reason: reason)
         return .restarted
+    }
+
+    /// The device this session is connected to presented a certificate other than its pinned one.
+    /// Nothing more is sent to it: the session ends as the operator's Disconnect ends it, and the
+    /// window asks whether to trust the new certificate (`certificateChange`). Ignored once the
+    /// session has moved on to another device.
+    func certificateChanged(_ mismatch: DeviceTrustStore.Mismatch) {
+        guard let device = connection.connectedDevice,
+              DeviceTrustStore.key(host: device.host, port: device.port)
+                == DeviceTrustStore.key(host: mismatch.host, port: mismatch.port) else { return }
+        disconnect()
+        certificateChange = CertificateChange(device: device, host: mismatch.host, port: mismatch.port, fingerprint: mismatch.actual)
+        notify(.reconnectGaveUp(reason: CertificateChange.reason))
+    }
+
+    /// The window has shown the certificate question.
+    func clearCertificateChange() {
+        certificateChange = nil
     }
 
     /// A sign-in the device did not accept leaves the session as it was: still connected to
@@ -954,6 +999,18 @@ extension View {
 }
 
 /// Where a window's search for its KVM at another address has got to.
+/// A connected device's certificate stopped matching its pin during a reconnect: which device,
+/// and the certificate it presents now. The window's Certificate Changed alert asks about it.
+struct CertificateChange: Equatable {
+    let device: KVMDevice
+    let host: String
+    let port: Int
+    let fingerprint: String
+
+    /// Why the session ended, in its notification.
+    static let reason = "The KVM presented a different certificate. Overlook disconnected; its window asks whether to trust it."
+}
+
 enum KVMSearchState: Equatable {
     case idle
     case searching

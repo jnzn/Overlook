@@ -681,6 +681,8 @@ The KVM is connected, but the target isn't sending a picture: it's off, asleep o
 
 The KVM presented a different certificate from the one Overlook remembered for it, after a factory reset or a firmware update, say. Choose **Trust New Certificate** only if you know why it changed; otherwise choose **Cancel**. See [Security](#security).
 
+If it changes while you're connected, the next reconnect (automatic or the **Reconnect** button) stops instead of retrying: Overlook disconnects, sends nothing more to the KVM, and asks the same question. **Trust New Certificate** connects again; **Cancel** leaves the window disconnected.
+
 ### Connecting over Tailscale fails
 
 - Check that Tailscale is connected on this Mac.

@@ -312,4 +312,12 @@ final class SessionConnection: ObservableObject {
         connectedDevice = nil
         glkvmClient = nil
     }
+
+    /// The certificate mismatch recorded for the connected device's address since its pin last
+    /// matched: the device now presents another certificate, and nothing reaches it until the
+    /// operator trusts it. Nil when not connected.
+    func certificateMismatch() -> DeviceTrustStore.Mismatch? {
+        guard let device = connectedDevice else { return nil }
+        return trustStore.pendingMismatch(host: device.host, port: device.port)
+    }
 }

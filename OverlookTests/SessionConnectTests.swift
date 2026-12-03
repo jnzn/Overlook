@@ -261,6 +261,83 @@ struct SessionConnectTests {
         #expect(session.connection.connectedDevice?.host == "192.0.2.56")
     }
 
+    /// The device at `host` now presents another certificate than the pinned one, as a request
+    /// through the session's client would have found.
+    private func certificateChanges(at host: String) throws {
+        let trust = catalog.trustStore
+        trust.adoptPin(TestCertificates.kvmFingerprint, host: host, port: 443)
+        _ = trust.evaluate(try TestCertificates.presented(TestCertificates.other), host: host, port: 443)
+    }
+
+    @Test func aReconnectThatMeetsAChangedCertificateEndsTheSessionAndAsks() async throws {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.57"))
+        try certificateChanges(at: "192.0.2.57")
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .certificateChanged = outcome else {
+            Issue.record("Expected a certificate change, got \(outcome)")
+            return
+        }
+        // Nothing more goes to the device: no stream restart, and the session ends as Disconnect does.
+        #expect(Array(link.steps.suffix(3)) == [.checkToken, .hangUp, .stopInput])
+        #expect(session.connection.connectedDevice == nil)
+        #expect(session.certificateChange?.host == "192.0.2.57")
+        #expect(session.certificateChange?.fingerprint == TestCertificates.otherFingerprint)
+        #expect(session.certificateChange?.device.host == "192.0.2.57")
+
+        session.clearCertificateChange()
+        #expect(session.certificateChange == nil)
+    }
+
+    @Test func theStreamsRetriesHandAChangedCertificateToTheSession() async throws {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.58"))
+        #expect(session.webRTCManager.certificateMismatch?() == nil)
+        try certificateChanges(at: "192.0.2.58")
+
+        let mismatch = try #require(session.webRTCManager.certificateMismatch?())
+        #expect(mismatch.actual == TestCertificates.otherFingerprint)
+        session.webRTCManager.onCertificateChanged?(mismatch)
+
+        #expect(session.connection.connectedDevice == nil)
+        #expect(session.certificateChange?.fingerprint == TestCertificates.otherFingerprint)
+    }
+
+    @Test func aChangedCertificateAtAnotherAddressLeavesTheSessionAlone() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.59"))
+
+        session.certificateChanged(DeviceTrustStore.Mismatch(host: "192.0.2.60", port: 443, expected: "aa", actual: "bb"))
+
+        #expect(session.connection.connectedDevice?.host == "192.0.2.59")
+        #expect(session.certificateChange == nil)
+    }
+
+    @Test func aSignInAgainThatMeetsAChangedCertificateEndsTheSession() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.61"))
+        link.rejectsToken = true
+        link.signInError = KVMError.certificateChanged(host: "192.0.2.61", port: 443, fingerprint: "ff")
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .signedInAgain(.certificateChanged(let host, _, let fingerprint)) = outcome else {
+            Issue.record("Expected a certificate change, got \(outcome)")
+            return
+        }
+        #expect(host == "192.0.2.61")
+        #expect(fingerprint == "ff")
+        // Not left connected while the window asks: it says Disconnected and means it.
+        #expect(session.connection.connectedDevice == nil)
+        #expect(Array(link.steps.suffix(2)) == [.hangUp, .stopInput])
+    }
+
     @Test func aReconnectWithNothingConnectedDoesNothing() async {
         let link = RecordingSessionLink()
         let session = makeSession(link)

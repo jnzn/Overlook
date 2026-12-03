@@ -461,6 +461,20 @@ struct ContentView: View {
         .onChange(of: session.connectCount) { _, _ in
             checkRefitOffer()
         }
+        // A reconnect met a changed certificate and the session ended: ask, as a connect does.
+        // Trusting connects again; Cancel leaves the window disconnected.
+        .onChange(of: session.certificateChange) { _, change in
+            guard let change else { return }
+            session.clearCertificateChange()
+            certificatePrompt = CertificateChangePrompt(
+                device: change.device,
+                host: change.host,
+                port: change.port,
+                fingerprint: change.fingerprint,
+                password: nil,
+                savePassword: false
+            )
+        }
         .onChange(of: fitThisMac.areas) { _, _ in
             checkRefitOffer()
         }
@@ -839,6 +853,7 @@ struct ContentView: View {
         guard let device = connection.connectedDevice else { return }
         let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
         Task { @MainActor in
+            // A changed certificate shows through `session.certificateChange`.
             if case .signedInAgain(let outcome) = await session.reconnect(reason: "Reconnect button") {
                 show(outcome, connecting: device, password: nil, savePassword: false, savedBefore: savedBefore)
             }
