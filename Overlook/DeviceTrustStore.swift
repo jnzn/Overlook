@@ -12,7 +12,7 @@ import CryptoKit
 final class DeviceTrustStore {
     static let shared = DeviceTrustStore()
 
-    enum Decision {
+    enum Decision: Equatable {
         case systemTrusted
         case pinnedMatch
         case pinnedOnFirstUse(fingerprint: String)
@@ -71,6 +71,21 @@ final class DeviceTrustStore {
         }
     }
 
+    /// Pins `fingerprint` for `host:port` unless that address already has a pin of its own; true
+    /// when it was pinned. This is how a device's new address is held to the certificate the
+    /// device has already shown: a different certificate there is then a mismatch, not a first use.
+    @discardableResult
+    func adoptPin(_ fingerprint: String, host: String, port: Int) -> Bool {
+        let key = Self.key(host: host, port: port)
+        return lock.withLock {
+            guard pins[key] == nil else { return false }
+            pins[key] = fingerprint
+            mismatches.removeValue(forKey: key)
+            persistLocked()
+            return true
+        }
+    }
+
     /// `log` is the session's whose connection presented the certificate, so the pin is logged
     /// against its device; nil logs it as the app's.
     func evaluate(_ trust: SecTrust, host: String, port: Int, log: SessionLog? = nil) -> Decision {
@@ -111,11 +126,34 @@ final class DeviceTrustStore {
     /// server-trust challenges get default handling.
     func resolve(_ challenge: URLAuthenticationChallenge, log: SessionLog? = nil) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = space.serverTrust else {
+        return resolve(
+            authenticationMethod: space.authenticationMethod,
+            serverTrust: space.serverTrust,
+            host: space.host,
+            port: space.port,
+            log: log
+        )
+    }
+
+    /// The same answer from a challenge's parts. A protection space can't be built with a
+    /// `serverTrust` of the caller's own, so this is what tests drive with a `SecTrust`.
+    func resolve(
+        authenticationMethod: String,
+        serverTrust: SecTrust?,
+        host: String,
+        port: Int,
+        log: SessionLog? = nil
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = serverTrust else {
             return (.performDefaultHandling, nil)
         }
-        switch evaluate(trust, host: space.host, port: space.port, log: log) {
+        return Self.answer(to: evaluate(trust, host: host, port: port, log: log), trust: trust)
+    }
+
+    /// How a challenge is answered for each decision: the trust as the credential when it is
+    /// accepted, the challenge cancelled when it is not.
+    static func answer(to decision: Decision, trust: SecTrust) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        switch decision {
         case .systemTrusted, .pinnedMatch, .pinnedOnFirstUse:
             return (.useCredential, URLCredential(trust: trust))
         case .mismatch, .noCertificate:
@@ -137,6 +175,41 @@ final class DeviceTrustStore {
             remainder = remainder.dropFirst(2)
         }
         return pairs.joined(separator: ":")
+    }
+
+    // MARK: Sync between Macs
+
+    /// Every pin, by `key(host:port:)`, for Sync between Macs (`SettingsSync`).
+    func allPins() -> [String: String] {
+        lock.withLock { pins }
+    }
+
+    /// Sync between Macs: pins each of `set` (by `key(host:port:)`) that has no pin here, and
+    /// forgets the pins `remove` names unless `inUse` (a saved KVM's address here) has them.
+    /// Every other pin stays as it is, so one made on first use while a sync runs is kept.
+    ///
+    /// A synced pin never replaces this Mac's own, and never takes one away from an address a
+    /// saved KVM still uses: whoever can write the sync file (anything running as this user, or
+    /// someone with the iCloud account) could otherwise hold an address to a certificate of their
+    /// choosing, and the saved password would be sent to it. A KVM whose certificate changed and
+    /// was trusted again on the other Mac shows the mismatch here once, as it did there.
+    func applySyncedPins(set: [String: String], remove: Set<String>, inUse: Set<String> = []) {
+        lock.withLock {
+            var changed = false
+            for (key, fingerprint) in set where pins[key] == nil {
+                pins[key] = fingerprint
+                mismatches.removeValue(forKey: key)
+                changed = true
+            }
+            for key in remove where pins[key] != nil && !inUse.contains(key) {
+                pins.removeValue(forKey: key)
+                mismatches.removeValue(forKey: key)
+                changed = true
+            }
+            if changed {
+                persistLocked()
+            }
+        }
     }
 
     private func persistLocked() {

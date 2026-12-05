@@ -62,7 +62,7 @@ struct RemotePasteTests {
     init() throws {
         input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
         // No HID socket: these tests are about the HTTP print path only.
-        input.transportMode = .webRTC
+        input.opensHIDSocket = false
         input.setGLKVMClient(try device.makeClient())
     }
 
@@ -79,6 +79,17 @@ struct RemotePasteTests {
         #expect(request.query["limit"] == "0")
         #expect(request.query["keymap"] == "en-us")
         #expect(request.bodyText == "hello")
+    }
+
+    @Test func printSendsSlowOnlyWhenAsked() async throws {
+        let client = try device.makeClient()
+        try await client.hidPrint(text: "a")
+        try await client.hidPrint(text: "b", slow: true)
+
+        let requests = device.requests(to: "/api/hid/print")
+        #expect(requests.count == 2)
+        #expect(requests.first?.query["slow"] == nil)
+        #expect(requests.last?.query["slow"] == "true")
     }
 
     @Test func printRequestsHaveTheirOwnLongTimeoutSession() throws {
@@ -156,9 +167,180 @@ struct RemotePasteTests {
         await latch.open()
     }
 
+    // MARK: - Large pastes and Stop
+
+    @Test func aLargePasteIsHeldUntilConfirmed() async throws {
+        let text = String(repeating: "x", count: InputManager.largePasteThreshold + 1)
+
+        input.requestPaste(text)
+        #expect(input.pendingLargePaste?.characterCount == InputManager.largePasteThreshold + 1)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(prints.isEmpty)
+
+        input.confirmLargePaste()
+        #expect(input.pendingLargePaste == nil)
+        #expect(await waitUntil { prints.map(\.bodyText).joined() == text })
+    }
+
+    @Test func aCancelledLargePasteSendsNothing() async throws {
+        input.requestPaste(String(repeating: "x", count: InputManager.largePasteThreshold + 1))
+        input.cancelLargePaste()
+        input.confirmLargePaste()  // nothing left to confirm
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(prints.isEmpty)
+        #expect(input.pendingLargePaste == nil)
+    }
+
+    @Test func aPasteAtTheThresholdIsNotAsked() async throws {
+        input.requestPaste(String(repeating: "x", count: InputManager.largePasteThreshold))
+        #expect(input.pendingLargePaste == nil)
+        #expect(await waitUntil { !prints.isEmpty })
+    }
+
+    @Test func aDisconnectDropsAHeldPaste() {
+        input.requestPaste(String(repeating: "x", count: InputManager.largePasteThreshold + 1))
+        input.setGLKVMClient(nil)
+        #expect(input.pendingLargePaste == nil)
+    }
+
+    @Test func progressIsShownAndStopEndsThePaste() async throws {
+        let latch = Latch()
+        device.setHandler { request in
+            if request.path == "/api/hid/print", request.bodyText.hasPrefix("y") {
+                await latch.wait()
+            }
+            return .ok()
+        }
+        let part = RemotePasteQueue.maxScalarsPerPart
+        let text = String(repeating: "x", count: part) + String(repeating: "y", count: part) + "z"
+
+        let paste = try #require(input.pasteToRemote(text))
+        #expect(await waitUntil { input.pasteProgress?.partsDone == 1 })
+        #expect(input.pasteProgress?.partCount == 3)
+        #expect(input.pasteProgress?.characterCount == part * 2 + 1)
+
+        input.stopPaste()
+        await paste.value
+        #expect(input.pasteProgress == nil)
+        #expect(await waitUntil { device.cancelledRequests.contains { $0.path == "/api/hid/print" } })
+        #expect(prints.count == 2)
+        await latch.open()
+    }
+
+    @Test func progressEndsWhenThePasteIsDone() async throws {
+        let paste = try #require(input.pasteToRemote("hello"))
+        await paste.value
+        #expect(input.pasteProgress == nil)
+    }
+
+    @Test func theNoticeAndTheQuestionSayHowMuch() {
+        #expect(InputManager.typingTimeDescription(characters: 2_500) == "25 seconds")
+        #expect(InputManager.typingTimeDescription(characters: 6_000) == "1 minute")
+        #expect(InputManager.typingTimeDescription(characters: 12_345) == "3 minutes")
+        let progress = RemotePasteQueue.Progress(characterCount: 12_345, partCount: 25, partsDone: 1)
+        #expect(PasteProgressView.title(for: progress) == "Pasting \(512.formatted()) of \(12_345.formatted()) characters")
+        #expect(PasteProgressView.title(for: RemotePasteQueue.Progress(characterCount: 5, partCount: 1, partsDone: 0)) == "Pasting 5 characters")
+    }
+
+    // MARK: - Typing slowly
+
+    @Test func aPasteGoesAtFullSpeedUnlessAskedOtherwise() async throws {
+        let paste = try #require(input.pasteToRemote("fast"))
+        await paste.value
+        let slow = try #require(input.pasteToRemote("slow", slowly: true))
+        await slow.value
+
+        #expect(prints.map(\.bodyText) == ["fast", "slow"])
+        #expect(prints.map { $0.query["slow"] } == [nil, "true"])
+    }
+
+    /// A slow paste is sent in smaller parts, every one of them slow, and arrives whole.
+    @Test func aLongSlowPasteIsSlowInEveryPart() async throws {
+        let text = String(repeating: "abcdefghij", count: 30)
+        let paste = try #require(input.pasteToRemote(text, slowly: true))
+        await paste.value
+
+        #expect(prints.count == 3)
+        #expect(prints.allSatisfy { $0.query["slow"] == "true" && $0.query["limit"] == "0" })
+        #expect(prints.allSatisfy { $0.bodyText.unicodeScalars.count <= RemotePasteQueue.maxScalarsPerSlowPart })
+        #expect(prints.map(\.bodyText).joined() == text)
+    }
+
+    /// A held large paste keeps "slowly" until it is confirmed.
+    @Test func aConfirmedLargeSlowPasteIsSlow() async throws {
+        let text = String(repeating: "x", count: InputManager.largePasteThreshold + 1)
+        input.requestPaste(text, slowly: true)
+        #expect(input.pendingLargePaste?.slowly == true)
+        input.confirmLargePaste()
+        #expect(await waitUntil { prints.map(\.bodyText).joined() == text })
+        #expect(prints.allSatisfy { $0.query["slow"] == "true" })
+    }
+
+    /// The connected KVM set to always type slowly makes every paste slow; another KVM, or none
+    /// saved, does not.
+    @Test func aKVMSetToTypeSlowlyTypesEveryPasteSlowly() async throws {
+        input.slowTypingPreferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+
+        input.setTypingDevice(id: "saved-a", isSaved: true)
+        #expect(input.kvmAlwaysTypesSlowly)
+        await input.pasteToRemote("one")?.value
+
+        input.setTypingDevice(id: "saved-b", isSaved: true)
+        #expect(!input.kvmAlwaysTypesSlowly)
+        await input.pasteToRemote("two")?.value
+
+        // Not saved: no setting of its own, whatever its id.
+        input.setTypingDevice(id: "saved-a", isSaved: false)
+        #expect(!input.kvmAlwaysTypesSlowly)
+        await input.pasteToRemote("three")?.value
+
+        #expect(prints.map { $0.query["slow"] } == ["true", nil, nil])
+    }
+
+    @Test func theSlowPastesProgressCountsItsSmallerParts() {
+        let progress = RemotePasteQueue.Progress(characterCount: 300, partCount: 3, partsDone: 1, scalarsPerPart: RemotePasteQueue.maxScalarsPerSlowPart)
+        #expect(PasteProgressView.title(for: progress) == "Pasting 128 of 300 characters")
+    }
+
     @Test func nothingIsPastedWithoutADeviceOrText() throws {
         #expect(input.pasteToRemote("   \n") == nil)
         input.setGLKVMClient(nil)
         #expect(input.pasteToRemote("hello") == nil)
+    }
+}
+
+/// Slow typing: which pastes and snippets go with `slow=true`, and the per-KVM setting.
+@MainActor
+@Suite("Typing slowly")
+struct TypingPaceTests {
+    let scratch = ScratchDefaults()
+
+    @Test func anyOneReasonIsEnough() {
+        #expect(!TypingPace.isSlow(kvmAlwaysTypesSlowly: false))
+        #expect(TypingPace.isSlow(pastesSlowly: true, kvmAlwaysTypesSlowly: false))
+        #expect(TypingPace.isSlow(snippetTypesSlowly: true, kvmAlwaysTypesSlowly: false))
+        #expect(TypingPace.isSlow(kvmAlwaysTypesSlowly: true))
+        #expect(TypingPace.isSlow(pastesSlowly: true, snippetTypesSlowly: true, kvmAlwaysTypesSlowly: true))
+        #expect(!TypingPace.isSlow(pastesSlowly: false, snippetTypesSlowly: false, kvmAlwaysTypesSlowly: false))
+    }
+
+    @Test func eachKVMKeepsItsOwnSetting() {
+        let preferences = SlowTypingPreferences(defaults: scratch.defaults)
+        #expect(SlowTypingPreferences.defaultsKey == "overlook.slow_typing.v1")
+        #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-a"))
+
+        preferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+        preferences.setAlwaysTypesSlowly(true, deviceID: "saved-a")
+        #expect(preferences.alwaysTypesSlowly(deviceID: "saved-a"))
+        #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-b"))
+        #expect(scratch.defaults.dictionary(forKey: SlowTypingPreferences.defaultsKey) as? [String: String] == ["saved-a": "on"])
+
+        // Kept on this Mac: another reader of the same defaults sees it.
+        #expect(SlowTypingPreferences(defaults: scratch.defaults).alwaysTypesSlowly(deviceID: "saved-a"))
+
+        preferences.setAlwaysTypesSlowly(false, deviceID: "saved-a")
+        #expect(!preferences.alwaysTypesSlowly(deviceID: "saved-a"))
+        #expect(scratch.defaults.dictionary(forKey: SlowTypingPreferences.defaultsKey) as? [String: String] == [:])
     }
 }

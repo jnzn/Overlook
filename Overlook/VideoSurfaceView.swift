@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import MetalKit
 #if canImport(CoreVideo)
 import CoreVideo
 #endif
@@ -13,12 +14,21 @@ struct VideoSurfaceView: View {
     @EnvironmentObject var ocrManager: OCRManager
     @EnvironmentObject var captureManager: CaptureManager
     @EnvironmentObject var ocrSnippet: OCRSnippet
+    @EnvironmentObject var fitThisMac: FitThisMacModel
+    @EnvironmentObject var bootKeys: BootKeyTapper
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
     @Binding var isShowingOCRResult: Bool
 
     let onReconnect: () -> Void
+    /// Since when the video has been lost while signed in; Search for KVM is offered once that is
+    /// `KVMSearchState.offerAfter` ago.
+    var streamLostSince: Date? = nil
+    var kvmSearch: KVMSearchState = .idle
+    /// What each search choice covers, for the panel; nil when the KVM can't be searched for.
+    var searchChoices: () -> KVMDeviceManager.MovedDeviceSearchChoices? = { nil }
+    var onSearch: (KVMDeviceManager.MovedDeviceSearchOptions) -> Void = { _ in }
 
     @State private var ocrDragStart: CGPoint?
     @State private var ocrDragCurrent: CGPoint?
@@ -57,8 +67,13 @@ struct VideoSurfaceView: View {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
+    /// The overlay while the target has no signal (`WebRTCManager.isTargetSignalLost`).
+    static let noSignalTitle = "No Signal from Target"
+    static let noSignalDetail = "The KVM is connected. Waiting for the target's video — it may be rebooting or asleep."
+
     var body: some View {
         GeometryReader { geometry in
+            let placement = currentPlacement(viewSize: geometry.size)
             ZStack {
                 Color.black
 
@@ -66,8 +81,16 @@ struct VideoSurfaceView: View {
                 if let videoView = webRTCManager.videoView {
                     VideoViewRepresentable(
                         videoView: videoView,
+                        videoRect: placement == .fit
+                            ? nil
+                            : VideoSelectionGeometry.contentRect(viewSize: geometry.size, videoSize: currentVideoSize(), placement: placement),
+                        scalingFilter: placement.scalingFilter,
+                        // View only: a drag on the video moves the window. OCR mode and the box
+                        // tools keep the pointer for themselves, as they do otherwise.
+                        isWindowDragEnabled: inputManager.isViewOnly && isPointerForTarget,
                         onMouseMove: { pointInView, deltaInView in
                             guard isPointerForTarget else { return }
+                            inputManager.videoPlacement = placement
                             inputManager.handleVideoMouseMove(
                                 pointInView: pointInView,
                                 deltaInView: deltaInView,
@@ -77,6 +100,7 @@ struct VideoSurfaceView: View {
                         },
                         onMouseButton: { button, isDown, pointInView in
                             guard isPointerForTarget else { return }
+                            inputManager.videoPlacement = placement
                             inputManager.handleVideoMouseButton(
                                 button: button,
                                 isDown: isDown,
@@ -111,7 +135,8 @@ struct VideoSurfaceView: View {
                         regions: ocrManager.recognizedRegions,
                         selectionRectInView: ocrSelectionRect,
                         viewSize: geometry.size,
-                        videoSize: currentVideoSize()
+                        videoSize: currentVideoSize(),
+                        placement: placement
                     )
                 }
 
@@ -218,16 +243,29 @@ struct VideoSurfaceView: View {
                         )
                 }
 
-                if webRTCManager.isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) {
+                if webRTCManager.isConnecting || webRTCManager.isStreamStalled || webRTCManager.isTargetSignalLost
+                    || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) {
+                    // The target's HDMI output is off (rebooting, asleep): the session is kept,
+                    // so this says so rather than "Connection Lost".
+                    let isNoSignal = webRTCManager.isTargetSignalLost && !webRTCManager.isConnecting
                     VStack(spacing: 10) {
                         Text(webRTCManager.isConnecting
                              ? "Connecting…"
-                             : webRTCManager.lastDisconnectReason == NativeWebRTCVideoModeError.message
-                                ? "Video Mode Not Supported"
-                                : "Connection Lost")
+                             : isNoSignal
+                                ? Self.noSignalTitle
+                                : webRTCManager.lastDisconnectReason == NativeWebRTCVideoModeError.message
+                                    ? "Video Mode Not Supported"
+                                    : "Connection Lost")
                             .font(.headline)
 
-                        if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
+                        if isNoSignal {
+                            Text(Self.noSignalDetail)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 360)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let reason = webRTCManager.lastDisconnectReason, !reason.isEmpty {
                             Text(reason)
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
@@ -239,11 +277,46 @@ struct VideoSurfaceView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        Button("Reconnect") {
-                            onReconnect()
+                        // One line each: the card grows to fit the buttons rather than wrap them.
+                        HStack(spacing: 8) {
+                            if isNoSignal {
+                                BootKeySplitButton(tapper: bootKeys)
+                            }
+
+                            Button("Reconnect") {
+                                onReconnect()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(webRTCManager.isConnecting)
+
+                            if !isNoSignal, let lostSince = streamLostSince {
+                                TimelineView(.periodic(from: lostSince, by: 5)) { context in
+                                    if kvmSearch != .idle || context.date.timeIntervalSince(lostSince) >= KVMSearchState.offerAfter {
+                                        KVMSearchButton(
+                                            choices: searchChoices,
+                                            isSearching: kvmSearch == .searching,
+                                            onSearch: onSearch
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(webRTCManager.isConnecting)
+                        .lineLimit(1)
+                        .fixedSize()
+
+                        if let message = kvmSearch.message {
+                            HStack(spacing: 6) {
+                                if kvmSearch == .searching {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(message)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 360)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                     .padding(14)
                     .background(.ultraThinMaterial)
@@ -251,12 +324,28 @@ struct VideoSurfaceView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding()
                 }
+
+                // Boot-key tapping's countdown: up whether or not the overlay is, since the
+                // firmware wants the key once the picture is back, and in full screen too.
+                BootKeyTappingStrip(tapper: bootKeys)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
+            // Files dragged from the Finder: drop areas over the video, and a drop uploads to the
+            // KVM's storage. A modifier of its own, so the Files model's progress updates redraw
+            // it rather than this view.
+            .modifier(VideoFileDrop(width: geometry.size.width))
             // While the pointer is locked the lock monitor swallows mouse-moved events, so the
             // move path above never runs; a window resize or a guest resolution change during a
             // capture has to push the relative-mode scale explicitly.
             .onChange(of: geometry.size) { _, size in
+                inputManager.videoPlacement = currentPlacement(viewSize: size)
                 inputManager.updateRelativeDeltaScale(viewSize: size, videoSize: currentVideoSize())
+            }
+            // The mouse maps through the rect the picture is drawn in, exact scale or not.
+            .onChange(of: placement, initial: true) { _, newPlacement in
+                inputManager.videoPlacement = newPlacement
+                inputManager.updateRelativeDeltaScale(viewSize: geometry.size, videoSize: currentVideoSize())
             }
             .onChange(of: webRTCManager.videoSize) { _, _ in
                 inputManager.updateRelativeDeltaScale(viewSize: geometry.size, videoSize: currentVideoSize())
@@ -282,13 +371,12 @@ struct VideoSurfaceView: View {
     }
 
     private func setOCRMode(_ enabled: Bool) {
-        webRTCManager.setFrameCaptureEnabled(enabled)
         if enabled {
             inputManager.unlockPointer()
             ocrRegionsTask?.cancel()
             ocrRegionsTask = Task { @MainActor in
                 while !Task.isCancelled && isOCRModeEnabled {
-                    _ = try? await ocrManager.detectTextRegions(in: webRTCManager.currentFrame)
+                    _ = try? await ocrManager.detectTextRegions(in: webRTCManager.latestPixelBuffer())
                     try? await Task.sleep(nanoseconds: 650_000_000)
                 }
             }
@@ -301,20 +389,20 @@ struct VideoSurfaceView: View {
         }
     }
 
+    /// Exact scale for a Fit this Mac size that the view has room for; scaled to fit otherwise.
+    private func currentPlacement(viewSize: CGSize) -> VideoPlacement {
+        fitThisMac.placement(videoSize: currentVideoSize(), viewSize: viewSize)
+    }
+
     private func currentVideoSize() -> CGSize? {
         if let size = webRTCManager.videoSize, size.width > 0, size.height > 0 {
             return size
         }
 
-        guard let pixelBuffer = webRTCManager.currentFrame else {
+        guard let size = webRTCManager.latestFrameSize, size.width > 0, size.height > 0 else {
             return nil
         }
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        if width <= 0 || height <= 0 {
-            return nil
-        }
-        return CGSize(width: width, height: height)
+        return size
     }
 
     // MARK: Capture region geometry
@@ -326,20 +414,25 @@ struct VideoSurfaceView: View {
         }
     }
 
-    /// The letterboxed rect the video occupies; the whole view until the stream's size is known.
+    /// The rect the video occupies (letterboxed, or at exact scale); the whole view until the
+    /// stream's size is known.
     private func videoContentRect(viewSize: CGSize) -> CGRect {
-        VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: currentVideoSize())
+        VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: currentVideoSize(), placement: currentPlacement(viewSize: viewSize))
     }
 
     /// The rubber band in view points, clamped to the video so the black bars cannot be selected.
     private func regionSelectionRectInView(viewSize: CGSize) -> CGRect? {
         guard let start = regionDragStart, let current = regionDragCurrent else { return nil }
-        return VideoSelectionGeometry.selectionRect(from: start, to: current, viewSize: viewSize, videoSize: currentVideoSize())
+        return VideoSelectionGeometry.selectionRect(
+            from: start, to: current, viewSize: viewSize, videoSize: currentVideoSize(), placement: currentPlacement(viewSize: viewSize)
+        )
     }
 
     /// View points → frame fractions (origin top-left, the frame's own orientation).
     private func normalizedRegion(forViewRect rect: CGRect, viewSize: CGSize) -> CGRect {
-        VideoSelectionGeometry.normalizedRegion(forViewRect: rect, viewSize: viewSize, videoSize: currentVideoSize())
+        VideoSelectionGeometry.normalizedRegion(
+            forViewRect: rect, viewSize: viewSize, videoSize: currentVideoSize(), placement: currentPlacement(viewSize: viewSize)
+        )
     }
 
     /// Frame fractions → view points, showing the region as it is actually cut (snapped to even
@@ -386,7 +479,7 @@ struct VideoSurfaceView: View {
 
         Task { @MainActor in
             do {
-                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.currentFrame))))
+                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeText(at: videoPoint, in: webRTCManager.latestPixelBuffer()))))
             } catch {
                 showOCROutcome(OCROutcome(.failure(error)))
             }
@@ -422,7 +515,7 @@ struct VideoSurfaceView: View {
 
         Task { @MainActor in
             do {
-                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.currentFrame))))
+                showOCROutcome(OCROutcome(.success(try await ocrManager.recognizeTextInRegion(region, in: webRTCManager.latestPixelBuffer()))))
             } catch {
                 showOCROutcome(OCROutcome(.failure(error)))
             }
@@ -476,37 +569,100 @@ private struct PointerLockHint: View {
 
 #if canImport(WebRTC)
 struct VideoViewRepresentable: NSViewRepresentable {
-    let videoView: RTCMTLNSVideoView
+    let videoView: VideoFrameView
+    /// Where the picture goes, in the view's top-left coordinates, for exact scale; nil fills the
+    /// view (the video view scales the picture to fit inside itself).
+    let videoRect: CGRect?
+    /// Nearest neighbour at exact scale, linear when scaled to fit (`VideoPlacement.scalingFilter`).
+    let scalingFilter: CALayerContentsFilter
+    /// A press on the video drags the window rather than going anywhere (view only).
+    let isWindowDragEnabled: Bool
     let onMouseMove: (CGPoint, CGSize) -> Void
     let onMouseButton: (MouseButton, Bool, CGPoint) -> Void
     let onScrollWheel: (ScrollWheelInput) -> Void
 
     func makeNSView(context: Context) -> TrackingContainerView {
         let container = TrackingContainerView()
+        container.isWindowDragEnabled = isWindowDragEnabled
         container.onMouseMove = onMouseMove
         container.onMouseButton = onMouseButton
         container.onScrollWheel = onScrollWheel
+        container.videoRect = videoRect
+        container.scalingFilter = scalingFilter
         container.embedVideoViewIfNeeded(videoView)
         return container
     }
 
     func updateNSView(_ nsView: TrackingContainerView, context: Context) {
+        nsView.isWindowDragEnabled = isWindowDragEnabled
         nsView.onMouseMove = onMouseMove
         nsView.onMouseButton = onMouseButton
         nsView.onScrollWheel = onScrollWheel
+        nsView.videoRect = videoRect
+        nsView.scalingFilter = scalingFilter
         nsView.embedVideoViewIfNeeded(videoView)
     }
 }
 
 final class TrackingContainerView: NSView {
+    /// View only: a left-button press moves the window (`NSWindow.performDrag(with:)`), and no
+    /// button event is reported for it.
+    var isWindowDragEnabled = false
+    /// A window drag done by hand: in clean view the window is not movable, so `performDrag`
+    /// would not move it.
+    private var windowDrag: WindowDragTracker?
     var onMouseMove: ((CGPoint, CGSize) -> Void)?
     var onMouseButton: ((MouseButton, Bool, CGPoint) -> Void)?
     var onScrollWheel: ((ScrollWheelInput) -> Void)?
 
     private var trackingAreaRef: NSTrackingArea?
 
-    private weak var embeddedVideoView: RTCMTLNSVideoView?
-    private var embeddedConstraints: [NSLayoutConstraint] = []
+    private weak var embeddedVideoView: VideoFrameView?
+
+    /// The picture's rect in top-left coordinates, for exact scale; nil fills the container.
+    /// The container keeps the whole area for the mouse either way.
+    var videoRect: CGRect? {
+        didSet {
+            guard videoRect != oldValue else { return }
+            needsLayout = true
+        }
+    }
+
+    /// The filter the picture is scaled with: nearest neighbour at exact scale, linear when
+    /// scaled to fit. Set on the video view's drawing layer (`drawingLayer(in:)`).
+    var scalingFilter: CALayerContentsFilter = .linear {
+        didSet {
+            guard scalingFilter != oldValue else { return }
+            applyScalingFilter()
+        }
+    }
+
+    /// The layer the picture is scaled by. `VideoFrameView` draws each frame, at the video's own
+    /// size, into its `CAMetalLayer`'s drawable, sampling the frame 1:1; Core Animation then
+    /// scales that drawable to the view with the layer's filters, so these filters are the ones
+    /// that decide how the picture looks. Screenshots and recordings never pass through here:
+    /// they take the decoded frame (`MediaCaptureHub`).
+    static func drawingLayer(in videoView: NSView) -> CALayer? {
+        (videoView as? VideoFrameView)?.metalLayer
+    }
+
+    /// Sets `scalingFilter` on the drawing layer, both ways: magnification for Points (2×2
+    /// device pixels per video pixel on Retina), minification for completeness.
+    private func applyScalingFilter() {
+        guard let videoView = embeddedVideoView, let layer = Self.drawingLayer(in: videoView) else { return }
+        if layer.magnificationFilter != scalingFilter {
+            layer.magnificationFilter = scalingFilter
+        }
+        if layer.minificationFilter != scalingFilter {
+            layer.minificationFilter = scalingFilter
+        }
+    }
+
+    /// The video view's frame in this (bottom-left) view: `rect` flipped, or the whole bounds.
+    static func videoFrame(for rect: CGRect?, in bounds: CGRect) -> CGRect {
+        guard let rect else { return bounds }
+        return CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -522,9 +678,14 @@ final class TrackingContainerView: NSView {
         self
     }
 
+    /// Never: in clean view the video lies under the hidden title bar, and a drag there is the
+    /// target's, not a move of the window.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
+        applyScalingFilter()
     }
 
     override func updateTrackingAreas() {
@@ -544,13 +705,8 @@ final class TrackingContainerView: NSView {
         trackingAreaRef = area
     }
 
-    func embedVideoViewIfNeeded(_ videoView: RTCMTLNSVideoView) {
+    func embedVideoViewIfNeeded(_ videoView: VideoFrameView) {
         guard embeddedVideoView !== videoView else { return }
-
-        if !embeddedConstraints.isEmpty {
-            NSLayoutConstraint.deactivate(embeddedConstraints)
-            embeddedConstraints.removeAll()
-        }
 
         embeddedVideoView?.removeFromSuperview()
         embeddedVideoView = videoView
@@ -558,14 +714,20 @@ final class TrackingContainerView: NSView {
         videoView.removeFromSuperview()
         addSubview(videoView)
 
-        videoView.translatesAutoresizingMaskIntoConstraints = false
-        embeddedConstraints = [
-            videoView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            videoView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            videoView.topAnchor.constraint(equalTo: topAnchor),
-            videoView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ]
-        NSLayoutConstraint.activate(embeddedConstraints)
+        // Laid out by frame (`layout()`), so the picture can sit at exact scale inside the
+        // container rather than always filling it.
+        videoView.translatesAutoresizingMaskIntoConstraints = true
+        videoView.autoresizingMask = []
+        needsLayout = true
+        applyScalingFilter()
+    }
+
+    override func layout() {
+        super.layout()
+        embeddedVideoView?.frame = Self.videoFrame(for: videoRect, in: bounds)
+        // Again here: the video view's layer is made when it becomes layer-backed, which can be
+        // after it was embedded.
+        applyScalingFilter()
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -574,6 +736,17 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if isWindowDragEnabled, let window {
+            if window.isMovable {
+                // The window server moves the window from here. A mouse-up that still reaches
+                // this view goes nowhere either: view only has mouse capture off, and the focus
+                // gate passes no release of a press it did not see.
+                window.performDrag(with: event)
+            } else {
+                windowDrag = WindowDragTracker(windowOrigin: window.frame.origin, mouseAtPress: NSEvent.mouseLocation)
+            }
+            return
+        }
         super.mouseDown(with: event)
         let p = convert(event.locationInWindow, from: nil)
         let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
@@ -581,6 +754,10 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if windowDrag != nil {
+            windowDrag = nil
+            return
+        }
         super.mouseUp(with: event)
         let p = convert(event.locationInWindow, from: nil)
         let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
@@ -618,6 +795,10 @@ final class TrackingContainerView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let windowDrag, let window {
+            window.setFrameOrigin(windowDrag.origin(forMouse: NSEvent.mouseLocation))
+            return
+        }
         super.mouseDragged(with: event)
         emitMouseMove(with: event)
     }
@@ -643,3 +824,106 @@ final class TrackingContainerView: NSView {
     }
 }
 #endif
+
+/// Search for KVM…: opens a panel of where to look, each a checkbox with what it covers, and a
+/// Search button. The choices are remembered for next time.
+struct KVMSearchButton: View {
+    typealias Choices = KVMDeviceManager.MovedDeviceSearchChoices
+    typealias Options = KVMDeviceManager.MovedDeviceSearchOptions
+
+    /// Nil when the KVM can't be searched for: the button then searches at once, and the window
+    /// says why it can't.
+    let choices: () -> Choices?
+    let isSearching: Bool
+    let onSearch: (Options) -> Void
+    var controlSize: ControlSize = .regular
+
+    @AppStorage("overlook.kvmSearch.otherAddresses") private var otherAddresses = true
+    @AppStorage("overlook.kvmSearch.macNetworks") private var macNetworks = true
+    @AppStorage("overlook.kvmSearch.aroundLastAddress") private var aroundLastAddress = true
+    @State private var shown: Choices?
+
+    var body: some View {
+        Button("Search for KVM…") {
+            if let choices = choices() {
+                shown = choices
+            } else {
+                onSearch(Options())
+            }
+        }
+        .controlSize(controlSize)
+        .disabled(isSearching)
+        .help("Look for this KVM at another address by its certificate: after a firmware update or a new DHCP lease")
+        .popover(isPresented: Binding(get: { shown != nil }, set: { if !$0 { shown = nil } }), arrowEdge: .bottom) {
+            if let shown {
+                panel(shown)
+            }
+        }
+    }
+
+    private func panel(_ choices: Choices) -> some View {
+        let hasOthers = !choices.otherAddresses.isEmpty
+        let hasAround = choices.aroundLastRange != nil
+        let options = Options(
+            otherAddresses: otherAddresses && hasOthers,
+            macNetworks: macNetworks,
+            aroundLastAddress: aroundLastAddress && hasAround
+        )
+        let canSearch = options.otherAddresses || options.macNetworks || options.aroundLastAddress
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Search for this KVM")
+                .font(.headline)
+            Text("Overlook looks for the certificate it remembers for this KVM, and sends the KVMs it checks nothing else.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            choice(
+                "Its other saved addresses",
+                detail: hasOthers ? choices.otherAddresses.map(\.labelWithTag).joined(separator: ", ") : "None saved",
+                isOn: $otherAddresses,
+                isEnabled: hasOthers
+            )
+            choice(
+                "This Mac's networks",
+                detail: choices.macRanges.isEmpty
+                    ? "Bonjour only: no Ethernet or Wi-Fi network"
+                    : choices.macRanges.joined(separator: ", ") + ", and Bonjour",
+                isOn: $macNetworks,
+                isEnabled: true
+            )
+            choice(
+                "Around its last address",
+                detail: choices.aroundLastRange.map { "\($0), over whatever route reaches it" } ?? (choices.aroundLastNote ?? ""),
+                isOn: $aroundLastAddress,
+                isEnabled: hasAround
+            )
+
+            HStack {
+                Spacer()
+                Button("Search") {
+                    shown = nil
+                    onSearch(options)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSearch)
+            }
+        }
+        .padding()
+        .frame(width: 330)
+    }
+
+    private func choice(_ title: String, detail: String, isOn: Binding<Bool>, isEnabled: Bool) -> some View {
+        Toggle(isOn: Binding(get: { isOn.wrappedValue && isEnabled }, set: { isOn.wrappedValue = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .disabled(!isEnabled)
+    }
+}

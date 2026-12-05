@@ -29,21 +29,27 @@ struct SettingsWindowTests {
         ] {
             #expect(!rows.contains(moved), "\(moved) is still in the panel")
         }
-        #expect(WebUISettingsPanel.PanelSection.system.rows == ["Color mode", "Language", "Timezone"])
-        #expect(WebUISettingsPanel.PanelSection.network.rows == ["Modify", "Wi-Fi", "Ethernet"])
+        #expect(WebUISettingsPanel.PanelSection.system.rows == ["Color mode", "Firmware", "Timezone"])
+        #expect(WebUISettingsPanel.PanelSection.network.rows == ["Hostname", "Ethernet", "Wi-Fi", "Hotspot"])
     }
 
     // MARK: - The window's tabs
 
     @Test func theTabsAreInOrderWithTheirSymbols() {
-        #expect(SettingsTab.allCases.map(\.title) == ["General", "Audio", "Capture", "Input", "Network"])
-        #expect(SettingsTab.allCases.map(\.systemImage) == ["gearshape", "speaker.wave.2", "camera", "computermouse", "network"])
+        #expect(SettingsTab.allCases.map(\.title) == ["General", "Audio", "Capture", "Input", "Snippets", "Network"])
+        #expect(SettingsTab.allCases.map(\.systemImage) == ["gearshape", "speaker.wave.2", "camera", "computermouse", "text.append", "network"])
     }
 
     /// The keys are the ones these settings were stored under before they moved, so every value
     /// carries over as it was.
     @Test func eachTabsControlsUseTheKeysTheSettingsAlwaysHad() {
-        #expect(SettingsTab.general.storedKeys == ["overlook.appAppearance", "overlook.connection.wakeDisplayOnConnect"])
+        #expect(SettingsTab.general.storedKeys == [
+            "overlook.appAppearance", "overlook.connection.wakeDisplayOnConnect",
+            "overlook.notifications.enabled", "overlook.notifications.pictureBack",
+            "overlook.notifications.disconnect", "overlook.notifications.typing",
+            "overlook.notifications.transfer", "overlook.notifications.timeLapse",
+            "overlook.sync.enabled",
+        ])
         #expect(SettingsTab.audio.storedKeys == [
             "overlook.audio.enabled", "overlook.audio.playbackScope", "overlook.audio.micEnabled",
             "overlook.audio.inputDeviceUID", "overlook.audio.outputDeviceUID",
@@ -53,7 +59,11 @@ struct SettingsWindowTests {
             "overlook.capture.screenshotsFolder", "overlook.capture.recordingsFolder",
             "overlook.capture.showsRegionOutline",
         ])
-        #expect(SettingsTab.input.storedKeys == ["overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput"])
+        #expect(SettingsTab.input.storedKeys == [
+            "overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput",
+            "overlook.input.trackpadScrollSpeed", "overlook.input.sendSystemShortcuts",
+        ])
+        #expect(SettingsTab.snippets.storedKeys == ["overlook.snippets.v1"])
         #expect(SettingsTab.network.storedKeys == ["overlook.network.mediaAddresses"])
     }
 
@@ -78,6 +88,8 @@ struct SettingsWindowTests {
         let input = InputPreferences(defaults: defaults)
         input.relativeSensitivity = 1.75
         input.useUnacceleratedRelativeInput = true
+        input.trackpadScrollSpeed = 2.5
+        input.sendsSystemShortcuts = true
 
         let network = NetworkPreferences(defaults: defaults)
         network.mediaAddresses = .all
@@ -90,6 +102,17 @@ struct SettingsWindowTests {
         #expect(defaults.string(forKey: "overlook.audio.playbackScope") == "allWindows")
         #expect(defaults.string(forKey: "overlook.network.mediaAddresses") == "all")
         #expect(defaults.double(forKey: "overlook.relativeMouseSensitivity") == 1.75)
+        #expect(defaults.double(forKey: "overlook.input.trackpadScrollSpeed") == 2.5)
+    }
+
+    @Test func theScrollingSectionsText() {
+        #expect(ScrollingSettingsText.header == "Scrolling")
+        #expect(ScrollingSettingsText.slider == "Trackpad scroll speed")
+        #expect([ScrollingSettingsText.slower, ScrollingSettingsText.faster] == ["Slower", "Faster"])
+        #expect(ScrollingSettingsText.value(1) == "1.00×")
+        #expect(ScrollingSettingsText.value(0.25) == "0.25×")
+        #expect(ScrollingSettingsText.value(4) == "4.00×")
+        #expect(ScrollingSettingsText.footer == "For trackpads and Magic Mouse. A mouse with a clicky wheel sends one step per click. Applies at once in every window.")
     }
 
     @Test func theWindowUsesTheAppsSharedSettingsObjects() {
@@ -99,6 +122,8 @@ struct SettingsWindowTests {
         #expect(view.input === InputPreferences.shared)
         #expect(view.network === NetworkPreferences.shared)
         #expect(view.connection === ConnectionPreferences.shared)
+        #expect(view.snippets === SnippetPreferences.shared)
+        #expect(view.notifications === NotificationPreferences.shared)
     }
 
     @Test func theTestHostHasNoSettingsWindowOpen() {
@@ -145,12 +170,13 @@ struct SettingsWindowTests {
 
     @Test func theShortcutListNamesEveryChordOverlookKeeps() {
         let keys = OverlookShortcut.all.map(\.keys)
-        #expect(keys.prefix(4) == ["⇧⌘C", "⇧⌘V", "⇧⌘S", "⇧⌘R"])
+        #expect(keys.prefix(5) == ["⇧⌘C", "⇧⌘V", "⌥⇧⌘V", "⇧⌘S", "⇧⌘R"])
         for chord in InputManager.InterceptedChord.allCases {
             #expect(keys.contains(chord.keysText))
         }
         #expect(OverlookShortcut.all.first?.action == "Toggle OCR selection")
         #expect(OverlookShortcut.all[1].action == "Paste the Mac clipboard to the target")
+        #expect(OverlookShortcut.all[2].action == "Paste the Mac clipboard to the target slowly")
         #expect(keys.last == "⌃⌥")
         #expect(Set(keys).count == keys.count)
         #expect(OverlookShortcut.all.contains(OverlookShortcut(keys: "⇧⌘T", action: "Copy text from an area of the screen")))

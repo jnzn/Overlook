@@ -12,17 +12,24 @@ import Combine
 
 // MARK: - Input
 
-/// Relative mouse mode on this Mac: the local sensitivity and whether raw counts are sent.
+/// Relative mouse mode on this Mac (the local sensitivity and whether raw counts are sent), the
+/// trackpad scroll speed, and whether macOS's own shortcuts go to the target.
 @MainActor
 final class InputPreferences: ObservableObject {
     enum Keys {
         static let relativeSensitivity = "overlook.relativeMouseSensitivity"
         static let unacceleratedInput = "overlook.relativeMouseUnacceleratedInput"
+        static let trackpadScrollSpeed = "overlook.input.trackpadScrollSpeed"
+        static let sendsSystemShortcuts = "overlook.input.sendSystemShortcuts"
     }
 
     /// The range and step the Settings slider offers.
     static let sensitivityRange: ClosedRange<Double> = 0.25...4.0
     static let sensitivityStep: Double = 0.05
+
+    /// The range and step of the Trackpad scroll speed slider.
+    static let trackpadScrollSpeedRange: ClosedRange<Double> = 0.25...4.0
+    static let trackpadScrollSpeedStep: Double = 0.25
 
     /// Multiplier applied to relative mouse movement. With accelerated input it sits on top of the
     /// view-to-remote scale; with unaccelerated input it is the only factor. Read on every captured
@@ -35,6 +42,21 @@ final class InputPreferences: ObservableObject {
     /// macOS-accelerated deltas, so the target applies its own pointer settings once.
     @Published var useUnacceleratedRelativeInput: Bool {
         didSet { defaults.set(useUnacceleratedRelativeInput, forKey: Keys.unacceleratedInput) }
+    }
+
+    /// How fast a trackpad or Magic Mouse scrolls the target: at 1× a wheel step goes out for
+    /// every 10 points scrolled, at 2× for every 5 (`ScrollAccumulator.stepSize(speed:)`). A
+    /// notched wheel is not affected. Read on every scroll event, so a change applies at once in
+    /// every window.
+    @Published var trackpadScrollSpeed: Double {
+        didSet { defaults.set(trackpadScrollSpeed, forKey: Keys.trackpadScrollSpeed) }
+    }
+
+    /// While keys are going to the target, ⌘Tab, ⌘Space, Mission Control, ⇧⌘3/4/5 and macOS's
+    /// other shortcuts go there too, through an event tap (`SystemShortcutTap`), which needs
+    /// Accessibility access. Off unless turned on.
+    @Published var sendsSystemShortcuts: Bool {
+        didSet { defaults.set(sendsSystemShortcuts, forKey: Keys.sendsSystemShortcuts) }
     }
 
     /// The app's, on this Mac's own defaults (the test host's suite when hosting the tests).
@@ -51,6 +73,9 @@ final class InputPreferences: ObservableObject {
         self.defaults = defaults
         relativeSensitivity = (defaults.object(forKey: Keys.relativeSensitivity) as? Double) ?? 1.0
         useUnacceleratedRelativeInput = defaults.bool(forKey: Keys.unacceleratedInput)
+        let speed = (defaults.object(forKey: Keys.trackpadScrollSpeed) as? Double) ?? 1.0
+        trackpadScrollSpeed = min(max(speed, Self.trackpadScrollSpeedRange.lowerBound), Self.trackpadScrollSpeedRange.upperBound)
+        sendsSystemShortcuts = defaults.bool(forKey: Keys.sendsSystemShortcuts)
     }
 }
 
@@ -181,6 +206,192 @@ final class ConnectionPreferences: ObservableObject {
     init(defaults: UserDefaults) {
         self.defaults = defaults
         wakeDisplayOnConnect = defaults.bool(forKey: Keys.wakeDisplayOnConnect)
+    }
+}
+
+// MARK: - Snippets
+
+/// Keyboard › Type Snippet's snippets: one list for every KVM, in Settings › Snippets' order. The
+/// list is stored under `overlook.snippets.v1`; a secret snippet's text is not, it is kept in the
+/// keychain (`SnippetSecretStore`) under the snippet's id.
+@MainActor
+final class SnippetPreferences: ObservableObject {
+    enum Keys {
+        static let snippets = "overlook.snippets.v1"
+    }
+
+    /// A snippet as stored in the defaults: a secret one without its text. `typesSlowly` came
+    /// later, so a snippet stored before it has none, which reads as off.
+    private struct Record: Codable {
+        var id: UUID
+        var name: String
+        var text: String?
+        var interpretsEscapes: Bool
+        var isSecret: Bool
+        var typesSlowly: Bool?
+    }
+
+    @Published private(set) var snippets: [Snippet]
+
+    /// The app's, on this Mac's own defaults and keychain (the test host's suite and a store in
+    /// memory when hosting the tests).
+    static let shared = SnippetPreferences(defaults: AppEnvironment.defaults, secrets: AppEnvironment.makeSnippetSecretStore())
+
+    let defaults: UserDefaults
+    private let secrets: SnippetSecretStore
+
+    init(defaults: UserDefaults, secrets: SnippetSecretStore) {
+        self.defaults = defaults
+        self.secrets = secrets
+        let records = defaults.data(forKey: Keys.snippets)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        snippets = records.map { record in
+            Snippet(
+                id: record.id,
+                name: record.name,
+                text: record.isSecret ? (secrets.text(for: record.id) ?? "") : (record.text ?? ""),
+                interpretsEscapes: record.interpretsEscapes,
+                isSecret: record.isSecret,
+                typesSlowly: record.typesSlowly ?? false
+            )
+        }
+    }
+
+    func snippet(id: UUID) -> Snippet? {
+        snippets.first { $0.id == id }
+    }
+
+    /// Adds an empty snippet at the end of the list and returns it.
+    @discardableResult
+    func add() -> Snippet {
+        let snippet = Snippet(name: "New Snippet")
+        snippets.append(snippet)
+        save()
+        return snippet
+    }
+
+    /// Replaces the snippet with the same id. A secret one's text goes to the keychain before the
+    /// list is saved without it; one that stops being secret has its text saved in the list before
+    /// the keychain item goes.
+    func update(_ snippet: Snippet) {
+        guard let index = snippets.firstIndex(where: { $0.id == snippet.id }) else { return }
+        let old = snippets[index]
+        guard old != snippet else { return }
+        if snippet.isSecret, !old.isSecret || old.text != snippet.text {
+            secrets.setText(snippet.text, for: snippet.id)
+        }
+        snippets[index] = snippet
+        save()
+        if old.isSecret, !snippet.isSecret {
+            secrets.deleteText(for: snippet.id)
+        }
+    }
+
+    func remove(id: UUID) {
+        guard let index = snippets.firstIndex(where: { $0.id == id }) else { return }
+        let removed = snippets.remove(at: index)
+        save()
+        if removed.isSecret {
+            secrets.deleteText(for: removed.id)
+        }
+    }
+
+    private func save() {
+        let records = snippets.map { snippet in
+            Record(
+                id: snippet.id,
+                name: snippet.name,
+                text: snippet.isSecret ? nil : snippet.text,
+                interpretsEscapes: snippet.interpretsEscapes,
+                isSecret: snippet.isSecret,
+                typesSlowly: snippet.typesSlowly
+            )
+        }
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        defaults.set(data, forKey: Keys.snippets)
+    }
+}
+
+// Sync between Macs (`SettingsSync`) reads and replaces the list a snippet at a time, each in the
+// form the list stores it (`Record`, as JSON), so a field added to a snippet later syncs with
+// nothing to change here. A secret snippet's text is never part of it.
+extension SnippetPreferences {
+    /// The field Sync between Macs adds to each snippet's record: its place in the list, from 0,
+    /// so the list keeps its order on every Mac. Not stored in the list itself.
+    static let syncPositionField = "position"
+
+    /// Each snippet as the list stores it, with its id (`UUID.uuidString`) and its place in the
+    /// list (`syncPositionField`): a secret one without its text.
+    func syncedSnippetRecords() -> [(id: String, value: JSONValue)] {
+        let records = defaults.data(forKey: Keys.snippets)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        return records.enumerated().compactMap { position, record in
+            var stored = record
+            if stored.isSecret {
+                stored.text = nil
+            }
+            guard case .object(var fields)? = Self.syncValue(of: stored) else { return nil }
+            fields[Self.syncPositionField] = .int(position)
+            return (id: record.id.uuidString, value: .object(fields))
+        }
+    }
+
+    /// Sync between Macs: makes the list `records`, in that order, and removes the snippets
+    /// `removedIDs` names. A record this build can't read leaves its snippet as it is, and a
+    /// snippet neither listed nor removed stays, after the others. The keychain follows: a secret
+    /// snippet that goes, or stops being secret, loses its keychain item; one that becomes secret
+    /// keeps the text it had on this Mac, moved to the keychain, as the other Mac's text never
+    /// travels.
+    func applySyncedSnippetRecords(_ records: [(id: String, value: JSONValue)], removing removedIDs: Set<String>) {
+        let current = defaults.data(forKey: Keys.snippets)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        let removing = Set(removedIDs.compactMap(UUID.init(uuidString:)))
+        var incoming: [UUID: Record] = [:]
+        var order: [UUID] = []
+        for (id, value) in records {
+            guard let uuid = UUID(uuidString: id), !removing.contains(uuid), incoming[uuid] == nil,
+                  let data = try? JSONEncoder().encode(value),
+                  var record = try? JSONDecoder().decode(Record.self, from: data),
+                  record.id == uuid else { continue }
+            if record.isSecret {
+                record.text = nil
+            }
+            incoming[uuid] = record
+            order.append(uuid)
+        }
+
+        var unlisted = current.filter { !removing.contains($0.id) }
+        var updated: [Record] = []
+        for id in order {
+            if let record = incoming[id] {
+                updated.append(record)
+                unlisted.removeAll { $0.id == id }
+            }
+        }
+        // Snippets not listed, or listed in a form this build can't read, stay, after the rest.
+        updated += unlisted
+        guard updated.map({ Self.syncValue(of: $0) }) != current.map({ Self.syncValue(of: $0) }),
+              let data = try? JSONEncoder().encode(updated) else { return }
+
+        for old in current {
+            let new = updated.first { $0.id == old.id }
+            if old.isSecret, new?.isSecret != true {
+                secrets.deleteText(for: old.id)
+            } else if !old.isSecret, new?.isSecret == true, let text = old.text, !text.isEmpty,
+                      secrets.text(for: old.id) == nil {
+                secrets.setText(text, for: old.id)
+            }
+        }
+        defaults.set(data, forKey: Keys.snippets)
+        // Read back as launch reads the list, secret texts from the keychain included.
+        snippets = SnippetPreferences(defaults: defaults, secrets: secrets).snippets
+    }
+
+    /// A stored snippet as JSON. Generic so it can take `Record`, which is private to the class.
+    private static func syncValue<Stored: Encodable>(of record: Stored) -> JSONValue? {
+        guard let data = try? JSONEncoder().encode(record),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        return value.syncNormalized
     }
 }
 

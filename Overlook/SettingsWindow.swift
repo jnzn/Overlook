@@ -16,6 +16,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case audio
     case capture
     case input
+    case snippets
     case network
 
     var id: String { rawValue }
@@ -26,6 +27,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .audio: return "Audio"
         case .capture: return "Capture"
         case .input: return "Input"
+        case .snippets: return "Snippets"
         case .network: return "Network"
         }
     }
@@ -36,6 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .audio: return "speaker.wave.2"
         case .capture: return "camera"
         case .input: return "computermouse"
+        case .snippets: return "text.append"
         case .network: return "network"
         }
     }
@@ -45,6 +48,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general:
             return [AppAppearance.key, ConnectionPreferences.Keys.wakeDisplayOnConnect]
+                + NotificationPreferences.Keys.all
+                + [SettingsSync.Keys.enabled]
         case .audio:
             return [
                 AudioPreferences.Keys.audioEnabled,
@@ -62,11 +67,27 @@ enum SettingsTab: String, CaseIterable, Identifiable {
                 CapturePreferences.Keys.showsRegionOutline,
             ]
         case .input:
-            return [InputPreferences.Keys.relativeSensitivity, InputPreferences.Keys.unacceleratedInput]
+            return [
+                InputPreferences.Keys.relativeSensitivity,
+                InputPreferences.Keys.unacceleratedInput,
+                InputPreferences.Keys.trackpadScrollSpeed,
+                InputPreferences.Keys.sendsSystemShortcuts,
+            ]
+        case .snippets:
+            return [SnippetPreferences.Keys.snippets]
         case .network:
             return [NetworkPreferences.Keys.mediaAddresses]
         }
     }
+}
+
+/// Which tab the Settings window shows. One for the app, so a menu item can open the window on
+/// the tab it is about (Keyboard › Type Snippet › Edit Snippets…).
+@MainActor
+final class SettingsTabSelection: ObservableObject {
+    static let shared = SettingsTabSelection()
+
+    @Published var tab: SettingsTab = .general
 }
 
 // MARK: - What the open windows are doing
@@ -134,10 +155,14 @@ struct OverlookSettingsView: View {
     let input: InputPreferences
     let network: NetworkPreferences
     let connection: ConnectionPreferences
+    let snippets: SnippetPreferences
+    let notifications: NotificationPreferences
+    /// Sync between Macs; nil while the app hosts the tests, which never sync.
+    let sync: SettingsSync?
     @StateObject private var sessions: SettingsSessionsModel
     @StateObject private var paneHeights = SettingsPaneHeights()
 
-    @State private var selectedTab: SettingsTab = .general
+    @ObservedObject private var selection = SettingsTabSelection.shared
 
     /// The app's shared settings objects unless a caller hands others.
     init(
@@ -146,18 +171,24 @@ struct OverlookSettingsView: View {
         capture: CapturePreferences? = nil,
         input: InputPreferences? = nil,
         network: NetworkPreferences? = nil,
-        connection: ConnectionPreferences? = nil
+        connection: ConnectionPreferences? = nil,
+        snippets: SnippetPreferences? = nil,
+        notifications: NotificationPreferences? = nil,
+        sync: SettingsSync? = nil
     ) {
         self.audio = audio ?? .shared
         self.capture = capture ?? .shared
         self.input = input ?? .shared
         self.network = network ?? .shared
         self.connection = connection ?? .shared
+        self.snippets = snippets ?? .shared
+        self.notifications = notifications ?? .shared
+        self.sync = sync
         _sessions = StateObject(wrappedValue: SettingsSessionsModel(registry: registry))
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: $selection.tab) {
             ForEach(SettingsTab.allCases) { tab in
                 pane(for: tab)
                     .tabItem { Label(tab.title, systemImage: tab.systemImage) }
@@ -171,13 +202,15 @@ struct OverlookSettingsView: View {
     private func pane(for tab: SettingsTab) -> some View {
         switch tab {
         case .general:
-            GeneralSettingsPane(connection: connection)
+            GeneralSettingsPane(connection: connection, notifications: notifications, sync: sync)
         case .audio:
             AudioSettingsPane(preferences: audio, sessions: sessions)
         case .capture:
             CaptureSettingsPane(preferences: capture)
         case .input:
             InputSettingsPane(preferences: input)
+        case .snippets:
+            SnippetsSettingsPane(preferences: snippets)
         case .network:
             NetworkSettingsPane(preferences: network, sessions: sessions)
         }
@@ -273,10 +306,12 @@ private struct SettingsCaption: View {
 
 private struct GeneralSettingsPane: View {
     @ObservedObject var connection: ConnectionPreferences
+    let notifications: NotificationPreferences
+    let sync: SettingsSync?
     @AppStorage(AppAppearance.key) private var appAppearance: String = AppAppearance.system.rawValue
 
     var body: some View {
-        SettingsPane(tab: .general, fallbackHeight: 180) {
+        SettingsPane(tab: .general, fallbackHeight: sync == nil ? 470 : 730) {
             Section {
                 Picker("App appearance", selection: $appAppearance) {
                     ForEach(AppAppearance.allCases) { appearance in
@@ -295,7 +330,102 @@ private struct GeneralSettingsPane: View {
             } footer: {
                 SettingsCaption("Sends one Shift key press after each connect. Off by default.")
             }
+
+            NotificationsSettingsSection(preferences: notifications)
+            if let sync {
+                SyncSettingsSection(sync: sync)
+            }
         }
+    }
+}
+
+/// Settings › General › Notifications: Send notifications, the line saying macOS blocks them when
+/// it does, and one switch per event, greyed out while Send notifications is off.
+private struct NotificationsSettingsSection: View {
+    @ObservedObject var preferences: NotificationPreferences
+    @StateObject private var permission = NotificationPermissionModel()
+
+    var body: some View {
+        Section {
+            Toggle(NotificationSettingsText.toggle, isOn: $preferences.isEnabled)
+            if permission.isBlocked {
+                HStack(spacing: 8) {
+                    Text(NotificationSettingsText.blocked)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(NotificationSettingsText.openSettings) {
+                        permission.openSystemSettings()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            ForEach(NotificationKind.allCases) { kind in
+                Toggle(kind.settingTitle, isOn: Binding(
+                    get: { preferences.isOn(kind) },
+                    set: { preferences.set(kind, isOn: $0) }
+                ))
+                .padding(.leading, 20)
+                .disabled(!preferences.isEnabled)
+            }
+        } header: {
+            Text(NotificationSettingsText.header)
+        } footer: {
+            SettingsCaption(NotificationSettingsText.footer)
+        }
+        // Coming back from System Settings, the Settings window becomes key again.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await permission.refresh() }
+        }
+        .task {
+            await permission.refresh()
+        }
+    }
+}
+
+/// Sync between Macs: the switch with what syncs under it, when the last sync was, Export… and
+/// Import…, and what stays on this Mac. An error is one red line under the group.
+private struct SyncSettingsSection: View {
+    @ObservedObject var sync: SettingsSync
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { sync.isEnabled }, set: { sync.setEnabled($0) })) {
+                Text(SettingsSyncText.toggle)
+                Text(SettingsSyncText.whatSyncs)
+            }
+            .disabled(!sync.isEnabled && !sync.isICloudDriveAvailable)
+
+            // Redrawn every 30 seconds, so "just now" moves on to "1 minute ago".
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(SettingsSyncText.lastSynced(sync.lastSynced, with: sync.otherMacName, now: context.date))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Button("Export…") { sync.chooseExportFile() }
+                Button("Import…") { sync.chooseImportFile() }
+                Spacer()
+            }
+            if let message = sync.importMessage {
+                Text(message)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(SettingsSyncText.header)
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let error = sync.displayedError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                SettingsCaption(SettingsSyncText.keychainCaption)
+            }
+        }
+        .onAppear { sync.refreshAvailability() }
     }
 }
 
@@ -480,7 +610,7 @@ struct OverlookShortcut: Identifiable, Equatable {
     static let all: [OverlookShortcut] = InputManager.InterceptedChord.allCases.map {
         OverlookShortcut(keys: $0.keysText, action: $0.actionTitle)
     } + [
-        OverlookShortcut(keys: "⌃⌥", action: "Release the captured pointer (relative mode)"),
+        OverlookShortcut(keys: "⌃⌥", action: "Release the captured pointer (relative mode; press and let go)"),
     ]
 }
 
@@ -490,9 +620,13 @@ extension InputManager.InterceptedChord {
         switch self {
         case .copyMode: return "⇧⌘C"
         case .paste: return "⇧⌘V"
+        case .pasteSlowly: return "⌥⇧⌘V"
         case .saveScreenshot: return "⇧⌘S"
         case .toggleRecording: return "⇧⌘R"
         case .copyTextFromArea: return "⇧⌘T"
+        case .toggleFullScreenControls: return "⌃⌥⌘B"
+        case .toggleViewOnly: return "⇧⌘M"
+        case .toggleCleanView: return "⌃⌘C"
         case .quit: return "⌘Q"
         }
     }
@@ -502,19 +636,49 @@ extension InputManager.InterceptedChord {
         switch self {
         case .copyMode: return "Toggle OCR selection"
         case .paste: return "Paste the Mac clipboard to the target"
+        case .pasteSlowly: return "Paste the Mac clipboard to the target slowly"
         case .saveScreenshot: return "Save a screenshot"
         case .toggleRecording: return "Start or stop a recording"
         case .copyTextFromArea: return "Copy text from an area of the screen"
+        case .toggleFullScreenControls: return "Show or hide the full-screen controls"
+        case .toggleViewOnly: return "Toggle view only"
+        case .toggleCleanView: return "Toggle clean view"
         case .quit: return "Quit Overlook"
         }
     }
 }
 
+/// The text of the "Scrolling" section in Settings › Input.
+enum ScrollingSettingsText {
+    static let header = "Scrolling"
+    static let slider = "Trackpad scroll speed"
+    static let slower = "Slower"
+    static let faster = "Faster"
+    static let footer = "For trackpads and Magic Mouse. A mouse with a clicky wheel sends one step per click. Applies at once in every window."
+
+    /// The speed as the slider shows it: "1.00×".
+    static func value(_ speed: Double) -> String {
+        String(format: "%.2f×", speed)
+    }
+}
+
+/// The text of the "macOS shortcuts" section in Settings › Input.
+enum SystemShortcutsSettingsText {
+    static let header = "macOS shortcuts"
+    static let toggle = "Send macOS shortcuts to the target"
+    static let accessRow = "Accessibility access"
+    static let allowed = "Allowed"
+    static let notAllowed = "Not allowed"
+    static let openSettings = "Open Accessibility Settings…"
+    static let footer = "While keys are going to the target, ⌘Tab, ⌘Space, Mission Control and ⇧⌘3/4/5 go to the target instead of this Mac. Overlook's own shortcuts below still stay here. Power, Touch ID and password fields can't be caught."
+}
+
 private struct InputSettingsPane: View {
     @ObservedObject var preferences: InputPreferences
+    @StateObject private var access = AccessibilityAccessModel()
 
     var body: some View {
-        SettingsPane(tab: .input, fallbackHeight: 550) {
+        SettingsPane(tab: .input, fallbackHeight: 770) {
             Section {
                 LabeledContent("Local sensitivity") {
                     HStack {
@@ -538,7 +702,59 @@ private struct InputSettingsPane: View {
             } header: {
                 Text("Relative mode on this Mac")
             } footer: {
-                SettingsCaption("Applies at once in every window. Click the video to capture the pointer; press ⌃⌥ to release it.")
+                SettingsCaption("Applies at once in every window. Click the video to capture the pointer; press and let go of ⌃⌥ to release it.")
+            }
+
+            Section {
+                LabeledContent(ScrollingSettingsText.slider) {
+                    HStack {
+                        Text(ScrollingSettingsText.slower)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(
+                            value: $preferences.trackpadScrollSpeed,
+                            in: InputPreferences.trackpadScrollSpeedRange,
+                            step: InputPreferences.trackpadScrollSpeedStep
+                        )
+                        .labelsHidden()
+                        .frame(width: 140)
+                        Text(ScrollingSettingsText.faster)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(ScrollingSettingsText.value(preferences.trackpadScrollSpeed))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                }
+            } header: {
+                Text(ScrollingSettingsText.header)
+            } footer: {
+                SettingsCaption(ScrollingSettingsText.footer)
+            }
+
+            Section {
+                Toggle(SystemShortcutsSettingsText.toggle, isOn: $preferences.sendsSystemShortcuts)
+                    .help("Needs Accessibility access. Applies at once in every window.")
+                LabeledContent(SystemShortcutsSettingsText.accessRow) {
+                    if access.isAllowed {
+                        Label(SystemShortcutsSettingsText.allowed, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(SystemShortcutsSettingsText.notAllowed)
+                                .foregroundStyle(.secondary)
+                            Button(SystemShortcutsSettingsText.openSettings) {
+                                access.request()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            } header: {
+                Text(SystemShortcutsSettingsText.header)
+            } footer: {
+                SettingsCaption(SystemShortcutsSettingsText.footer)
             }
 
             Section {
@@ -554,6 +770,13 @@ private struct InputSettingsPane: View {
             } footer: {
                 SettingsCaption("These stay with Overlook while keys are being sent to the target, so the target never receives them. Every other shortcut, ⌘C and ⌘V included, goes to the target then.")
             }
+        }
+        // Coming back from System Settings, the Settings window becomes key again.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            access.refresh()
+        }
+        .onAppear {
+            access.refresh()
         }
     }
 }

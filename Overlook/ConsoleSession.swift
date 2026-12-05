@@ -20,10 +20,20 @@ final class ConsoleSession: ObservableObject {
     /// scope, where a view's `@State` is out of reach. The key window hands its session's to the
     /// menu (`focusedSceneObject`).
     let panels: PanelPresentation
+    /// The Files panel's storage, transfers and operations; the session's, so a transfer carries
+    /// on while the panel is closed.
+    let files: KVMFilesModel
+    /// The Power menu's wake list and the KVM's default machine for this window's connection.
+    let power: TargetPowerModel
 
     /// This session's handle on the connection log, which tags every line with the session and
     /// its device. Each of its objects that logs is handed this one.
     let log: SessionLog
+    /// Sends this window's macOS notifications (`notify`); the app's, or none for a session made
+    /// under the test host unless a test hands one.
+    let notifier: OverlookNotifier?
+    /// How long the target has had no signal, for "The target's picture is back".
+    var noSignalTimer = NoSignalTimer()
 
     /// Asks this session's window to toggle OCR copy mode. OCR mode is that window's view state;
     /// the chord that toggles it, and the menu-bar item, reach it through here.
@@ -53,9 +63,32 @@ final class ConsoleSession: ObservableObject {
     /// The device a connect is signing in to, from the moment it starts until the device has
     /// accepted or refused it. After that `connection.connectedDevice` says where the session is.
     @Published private(set) var connectingAddress: DeviceAddress?
+    /// How many connects of this session have succeeded: one more each time `connect` signs in
+    /// and has started the stream. The stream's own automatic reconnects (a stall, the network
+    /// coming back) do not go through `connect` and leave it alone. The window offers to refit
+    /// the device's EDID once per connect (`RefitOfferModel`).
+    @Published private(set) var connectCount = 0
+    /// The refit offer this session's window shows after a connect.
+    let refitOffer = RefitOfferModel()
+    /// The video's phase and whether the connection is slow: the title's dot and note, the notice
+    /// over the video, the stats display and the menu-bar icon.
+    let connectionHealth = ConnectionHealthModel()
+    /// The window showing this session, as its `ContentView` sees it, and whether it is full
+    /// screen.
+    let windowState = ConsoleWindowState()
     /// The device a connect is signing in to, as the catalog listed it then, so that a connect to
     /// another of its addresses finds this window.
     private var connectingDevice: KVMDevice?
+    /// The window's search for its KVM at another address, when it stopped answering where it was
+    /// (`KVMDeviceManager.searchForMoved`).
+    @Published var kvmSearch: KVMSearchState = .idle
+    /// The connected device presented a certificate other than its pinned one during a
+    /// reconnect, and the session ended (`certificateChanged`). The window asks whether to trust
+    /// it, then clears this (`clearCertificateChange`).
+    @Published private(set) var certificateChange: CertificateChange?
+    /// The window was opened for a connect already chosen (from the menu bar), so it does not
+    /// open its Connections panel as it appears, as an empty window does.
+    var isOpenedToConnect = false
     /// Set as the window closes. A connect still signing in then is undone when it lands.
     private(set) var isClosed = false
     /// Whether a connect has started since the operator last disconnected, so the next teardown
@@ -74,6 +107,7 @@ final class ConsoleSession: ObservableObject {
     /// capture and connection settings are the app's shared objects when `defaults` is the app's, and objects of
     /// their own on a test's scratch suite otherwise; a test that wants two sessions on one
     /// settings object passes it. `ocrManager` is for tests as well: the app's reads with Vision.
+    /// So is `notifier`: the app's sessions share `OverlookNotifier.shared`.
     init(
         catalog: KVMDeviceManager,
         defaults: UserDefaults = AppEnvironment.defaults,
@@ -83,13 +117,16 @@ final class ConsoleSession: ObservableObject {
         capturePreferences: CapturePreferences? = nil,
         connectionPreferences: ConnectionPreferences? = nil,
         connectionLog: ConnectionLog? = nil,
-        ocrManager: OCRManager? = nil
+        ocrManager: OCRManager? = nil,
+        notifier: OverlookNotifier? = nil
     ) {
         // Made here rather than as the default argument, which is evaluated outside the main actor.
         self.link = link ?? LiveSessionLink()
         self.catalog = catalog
         let log = SessionLog(destination: connectionLog ?? .shared)
         self.log = log
+        // A test's session must never ask macOS for permission or post to Notification Center.
+        self.notifier = notifier ?? (AppEnvironment.isHostingTests ? nil : .shared)
         let connection = SessionConnection(catalog: catalog, log: log)
         let webRTCManager = WebRTCManager(audioPreferences: audioPreferences, log: log)
         self.connection = connection
@@ -109,6 +146,10 @@ final class ConsoleSession: ObservableObject {
             preferences: capturePreferences
         )
         panels = PanelPresentation(defaults: defaults)
+        files = KVMFilesModel { [weak connection] in connection?.glkvmClient }
+        files.follow(connection.$glkvmClient.eraseToAnyPublisher())
+        power = TargetPowerModel(defaults: defaults) { [weak connection] in connection?.glkvmClient }
+        power.follow(connection.$glkvmClient.eraseToAnyPublisher())
         // The newest decoded frame at full resolution, as a screenshot saves it — not the scaled,
         // throttled frames OCR mode keeps, which are only there while OCR mode is on.
         ocrSnippet = OCRSnippet(ocrManager: self.ocrManager, captureManager: captureManager) { [weak webRTCManager] in
@@ -121,6 +162,26 @@ final class ConsoleSession: ObservableObject {
         // not answer (`GLKVMVideoMode`).
         webRTCManager.readVideoMode = { [weak connection] in
             await connection?.glkvmClient?.readVideoMode()
+        }
+        // A stall asks the device whether the target's HDMI output is off before reconnecting,
+        // and polls it while it is (`TargetSignalWatch`).
+        webRTCManager.readTargetSource = { [weak connection] in
+            guard let client = connection?.glkvmClient else { throw TargetSourceReadError.noClient }
+            return try await client.getStreamerState().source
+        }
+        // Every reconnect of the video opens the HID socket first if it has died: kvmd runs the
+        // video streamer only while that socket is open (`InputManager.ensureHIDSocket`).
+        let hidInput = inputManager
+        webRTCManager.prepareReconnect = { [weak hidInput] in
+            _ = await hidInput?.ensureHIDSocket(timeout: ConsoleSession.hidSocketWaitBeforeVideo)
+        }
+        // A reconnect that fails on a changed certificate ends the session and asks about it,
+        // instead of retrying until it gives up.
+        webRTCManager.certificateMismatch = { [weak connection] in
+            connection?.certificateMismatch()
+        }
+        webRTCManager.onCertificateChanged = { [weak self] mismatch in
+            self?.certificateChanged(mismatch)
         }
 
         // Straight off the connection, not mirrored from `ContentView`: the menu-bar agent can
@@ -137,11 +198,79 @@ final class ConsoleSession: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Window › Window Size offers sizes of the stream's video.
+        let windowSize = windowState.windowSize
+        webRTCManager.$videoSize
+            .removeDuplicates()
+            .sink { [weak windowSize] size in
+                windowSize?.setVideoSize(size)
+            }
+            .store(in: &cancellables)
+
+        // The boot key the overlay and the Keyboard menu tap is the one remembered for the
+        // connected device.
+        let bootKeys = inputManager.bootKeys
+        connection.$connectedDevice
+            .sink { [weak bootKeys] device in
+                bootKeys?.setDevice(id: device?.id, isSaved: device?.isSaved ?? false)
+            }
+            .store(in: &cancellables)
+
+        // Pastes and snippets to a KVM set to always type slowly go slowly.
+        let typingInput = inputManager
+        connection.$connectedDevice
+            .sink { [weak typingInput] device in
+                typingInput?.setTypingDevice(id: device?.id, isSaved: device?.isSaved ?? false)
+            }
+            .store(in: &cancellables)
+
+        // The Power menu's default machine is the one remembered for the connected device, and
+        // its notices are the window's brief ones.
+        let targetPower = power
+        connection.$connectedDevice
+            .sink { [weak targetPower] device in
+                targetPower?.setDevice(id: device?.id, isSaved: device?.isSaved ?? false)
+            }
+            .store(in: &cancellables)
+        let powerNotices = captureManager
+        power.notify = { [weak powerNotices] title, detail, isError in
+            powerNotices?.showActionNotice(title: title, detail: detail, isError: isError)
+        }
+
         // The chords keyboard capture keeps for the app act on this session. They used to be
         // posted app-wide, which every window would have answered.
         inputManager.onLocalShortcut = { [weak self] shortcut in
             self?.perform(shortcut)
         }
+
+        // macOS notifications: the stream's drops, long pastes and snippets, and uploads come
+        // here, which names the KVM and decides with its window (`OverlookNotifier`).
+        let notify: (OverlookNotificationEvent) -> Void = { [weak self] event in
+            self?.notify(event)
+        }
+        webRTCManager.notify = notify
+        inputManager.notify = notify
+        files.notify = notify
+        captureManager.notify = notify
+        // The picture is back once frames flow again after a No Signal.
+        Publishers.CombineLatest3(
+            webRTCManager.$isTargetSignalLost,
+            webRTCManager.$isStreamStalled,
+            webRTCManager.$isConnected
+        )
+        .sink { [weak self] signalLost, stalled, connected in
+            self?.followTargetSignal(isSignalLost: signalLost, isPictureShowing: connected && !stalled && !signalLost)
+        }
+        .store(in: &cancellables)
+
+        // The full-screen controls bar: Escape and a click on the video take it down before
+        // either can reach the target, and a pointer captured in relative mode is let go as it
+        // comes up, so the bar can be clicked.
+        let controls = windowState.fullScreenControls
+        let input = inputManager
+        controls.onShow = { [weak input] in input?.unlockPointer() }
+        inputManager.onEscape = { [weak controls] in controls?.escape() ?? false }
+        inputManager.onVideoMouseDown = { [weak controls] in controls?.videoClicked() ?? false }
 
         // The snippet, Save Screenshot and Start Recording are there while a device is connected
         // and its video is on screen; losing either ends a snippet in progress.
@@ -157,6 +286,41 @@ final class ConsoleSession: ObservableObject {
         .sink { [weak snippet, weak capture] available in
             snippet?.isAvailable = available
             capture?.isVideoShowing = available
+        }
+        .store(in: &cancellables)
+
+        // The connection's health follows the stream, and the slow-connection check samples the
+        // telemetry once a second while video flows (not while the target has no signal: there
+        // are no frames to count then).
+        let health = connectionHealth
+        let telemetry = webRTCManager.telemetry
+        health.readTelemetry = { [weak telemetry] in telemetry?.snapshot }
+        Publishers.CombineLatest(
+            Publishers.CombineLatest3(
+                webRTCManager.$isConnected,
+                webRTCManager.$isConnecting,
+                webRTCManager.$hasEverConnectedToStream
+            ),
+            Publishers.CombineLatest3(
+                webRTCManager.$isStreamStalled,
+                webRTCManager.$isTargetSignalLost,
+                webRTCManager.$reconnectAttempt
+            )
+        )
+        .sink { [weak health] stream, trouble in
+            guard let health else { return }
+            let phase = StreamPhase.of(
+                isConnected: stream.0,
+                isConnecting: stream.1,
+                hasEverConnected: stream.2,
+                isStalled: trouble.0,
+                isTargetSignalLost: trouble.1,
+                reconnectAttempt: trouble.2
+            )
+            if phase != health.phase {
+                health.phase = phase
+            }
+            health.setMeasuring(phase == .live && stream.0 && !trouble.1)
         }
         .store(in: &cancellables)
 
@@ -189,6 +353,48 @@ final class ConsoleSession: ObservableObject {
             copyModeRequests.send()
         case .copyTextFromArea:
             toggleOCRSnippet()
+        case .toggleFullScreenControls:
+            windowState.fullScreenControls.toggle()
+        case .toggleViewOnly:
+            toggleViewOnly()
+        case .toggleCleanView:
+            windowState.toggleCleanView()
+        }
+    }
+
+    // MARK: - View only
+
+    /// Whether view only can be turned on or off now: on only while connected, off at any time.
+    var canToggleViewOnly: Bool {
+        inputManager.isViewOnly || connection.connectedDevice != nil
+    }
+
+    /// ⇧⌘M, View › View Only and the toolbar's eye.
+    func toggleViewOnly() {
+        setViewOnly(!inputManager.isViewOnly)
+    }
+
+    /// Turns this window's view only on or off. On, capture stops (`InputManager.setViewOnly`)
+    /// and nothing more goes to the target; the video, screenshots, recording, OCR selection and
+    /// Copy Text from Area carry on. Off, keyboard and mouse capture start again, or, while a
+    /// panel or a drag overlay has input paused, start again once it goes. Turning it on needs a
+    /// connected device.
+    func setViewOnly(_ viewOnly: Bool) {
+        guard viewOnly != inputManager.isViewOnly else { return }
+        if viewOnly {
+            guard connection.connectedDevice != nil else { return }
+            inputManager.setViewOnly(true)
+            log.notice(.lifecycle, "View only: nothing is sent to the target")
+            return
+        }
+        inputManager.setViewOnly(false)
+        log.notice(.lifecycle, "View only off: keys and the mouse go to the target again")
+        guard connection.connectedDevice != nil else { return }
+        if panels.isInputCapturePaused {
+            panels.pausedCaptureKeyboardWasEnabled = true
+            panels.pausedCaptureMouseWasEnabled = true
+        } else {
+            inputManager.startFullInputCapture()
         }
     }
 
@@ -272,6 +478,9 @@ final class ConsoleSession: ObservableObject {
         case connected(KVMDevice, streamError: Error?)
         /// The device turned down the saved token and password, or there was neither.
         case needsPassword
+        /// The device has two-factor sign-in on: a password (or the saved one) and the 6-digit
+        /// code are needed, or the ones given were turned down.
+        case needsTwoFactorCode
         /// The device presented a certificate other than the pinned one.
         case certificateChanged(host: String, port: Int, fingerprint: String)
         case failed(Error)
@@ -280,6 +489,20 @@ final class ConsoleSession: ObservableObject {
         case openElsewhere(ConsoleSession)
         /// The window closed while the connect was under way, and the connect was undone.
         case cancelled
+
+        /// For an outcome that asks for the password (or the password and code) again: the line
+        /// the prompt shows when the ones typed for this connect were turned down. Nil for the
+        /// first prompt, when nothing typed was tried, and for every other outcome.
+        func rejectionNote(typedPassword: Bool, typedCode: Bool) -> String? {
+            switch self {
+            case .needsPassword where typedPassword:
+                return "The password was not accepted."
+            case .needsTwoFactorCode where typedCode:
+                return "The password or the authenticator code was not accepted."
+            default:
+                return nil
+            }
+        }
     }
 
     /// The one connect path, used by the window and the menu-bar agent alike: sign in, start
@@ -290,6 +513,7 @@ final class ConsoleSession: ObservableObject {
         to device: KVMDevice,
         password: String? = nil,
         savePassword: Bool = false,
+        twoFactorCode: String? = nil,
         onSignedIn: (KVMDevice) -> Void = { _ in }
     ) async -> ConnectOutcome {
         // One window per device, across all of its addresses: the device's id changes once it is
@@ -299,6 +523,11 @@ final class ConsoleSession: ObservableObject {
         }
 
         sessionNotice = nil
+        // A new connection starts with input on. A Reconnect that signs in again keeps the device
+        // it was on, and its view only with it.
+        if connection.connectedDevice == nil {
+            inputManager.setViewOnly(false)
+        }
 
         // From here on this session's lines name this device, the hang-up of a previous one
         // included: the device it is talking to now is the one an operator would look for.
@@ -311,14 +540,23 @@ final class ConsoleSession: ObservableObject {
         hasConnectionToEnd = true
         let connected: KVMDevice
         do {
-            connected = try await link.signIn(self, to: device, password: password, savePassword: savePassword)
+            connected = try await link.signIn(self, to: device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode)
             connectingAddress = nil
             connectingDevice = nil
         } catch KVMError.authenticationFailed {
             signInDidNotLand()
             return .needsPassword
+        } catch KVMError.twoFactorRequired {
+            signInDidNotLand()
+            return .needsTwoFactorCode
         } catch KVMError.certificateChanged(let host, let port, let fingerprint) {
             signInDidNotLand()
+            // A sign-in again (the Reconnect button, after kvmd forgot the token) leaves the
+            // session connected to that address; nothing more goes to it until it is trusted.
+            if let connected = connection.connectedDevice,
+               DeviceTrustStore.key(host: connected.host, port: connected.port) == DeviceTrustStore.key(host: host, port: port) {
+                disconnect()
+            }
             return .certificateChanged(host: host, port: port, fingerprint: fingerprint)
         } catch {
             signInDidNotLand()
@@ -344,9 +582,73 @@ final class ConsoleSession: ObservableObject {
         do {
             try await link.startStream(self, to: connected)
         } catch {
+            connectCount += 1
             return .connected(connected, streamError: error)
         }
+        connectCount += 1
         return .connected(connected, streamError: nil)
+    }
+
+    // MARK: - Reconnecting
+
+    /// How long a reconnect waits for a new HID socket to open before it starts the video anyway.
+    /// The socket opens in well under a second once nginx and kvmd are up.
+    static let hidSocketWaitBeforeVideo: Duration = .seconds(3)
+
+    /// What the Reconnect button led to.
+    enum ReconnectOutcome {
+        /// The session is not connected; there is nothing to reconnect.
+        case notConnected
+        /// The device presented a certificate other than its pinned one. The session has ended
+        /// and `certificateChange` asks about it.
+        case certificateChanged
+        /// The device still takes the session's token. The HID socket, if it had died, and the
+        /// video were brought back up.
+        case restarted
+        /// The device turned the token down, so the session signed in again through `connect`;
+        /// this is how that ended.
+        case signedInAgain(ConnectOutcome)
+    }
+
+    /// The Reconnect button. kvmd keeps its tokens in memory, so once kvmd restarts it turns down
+    /// the token this session signed in with, and the HID socket and the video can only fail
+    /// until the session signs in again. The token is checked first. If the device turns it down
+    /// the session goes through `connect`, which signs back in with a saved password without
+    /// asking, or ends in `.needsPassword` for the window's prompt. Otherwise the video is
+    /// reconnected, HID socket first. A check that fails some other way (the device not
+    /// answering) reconnects as before, and the stream says what went wrong.
+    func reconnect(reason: String) async -> ReconnectOutcome {
+        guard let device = connection.connectedDevice else { return .notConnected }
+        if await link.isTokenRejected(self) {
+            log.notice(.lifecycle, "\(reason): the device turned down the session's token; signing in again")
+            return .signedInAgain(await connect(to: device))
+        }
+        // The token check could not get past the device's certificate: no reconnect can.
+        if let mismatch = connection.certificateMismatch() {
+            log.error(.lifecycle, "\(reason): \(DeviceTrustStore.key(host: mismatch.host, port: mismatch.port)) presented a certificate other than its pinned one")
+            certificateChanged(mismatch)
+            return .certificateChanged
+        }
+        await link.restartStream(self, to: device, reason: reason)
+        return .restarted
+    }
+
+    /// The device this session is connected to presented a certificate other than its pinned one.
+    /// Nothing more is sent to it: the session ends as the operator's Disconnect ends it, and the
+    /// window asks whether to trust the new certificate (`certificateChange`). Ignored once the
+    /// session has moved on to another device.
+    func certificateChanged(_ mismatch: DeviceTrustStore.Mismatch) {
+        guard let device = connection.connectedDevice,
+              DeviceTrustStore.key(host: device.host, port: device.port)
+                == DeviceTrustStore.key(host: mismatch.host, port: mismatch.port) else { return }
+        disconnect()
+        certificateChange = CertificateChange(device: device, host: mismatch.host, port: mismatch.port, fingerprint: mismatch.actual)
+        notify(.reconnectGaveUp(reason: CertificateChange.reason))
+    }
+
+    /// The window has shown the certificate question.
+    func clearCertificateChange() {
+        certificateChange = nil
     }
 
     /// A sign-in the device did not accept leaves the session as it was: still connected to
@@ -371,9 +673,14 @@ final class ConsoleSession: ObservableObject {
     /// device the console has gone, forget the device, and release whatever is still held on it.
     func disconnect() {
         logOperatorDisconnect()
+        // A No Signal the operator disconnected from does not end in "picture is back" next time.
+        noSignalTimer.reset()
         link.hangUp(self)
         connection.disconnectFromDevice()
         link.stopInput(self)
+        // View only belongs to the connection: the next one starts with input on. (Letting go of
+        // the client does this too; this covers a link that does not hand one over.)
+        inputManager.setViewOnly(false)
     }
 
     /// Whether this session shows, or is signing in to, the device at `address`: through that
@@ -478,13 +785,30 @@ final class ConsoleSession: ObservableObject {
         case close
         /// Connected, or connecting: the session disconnects as the window closes.
         case disconnectAndClose
-        /// A recording is running. Closing would end it, so the operator is asked first.
-        case confirmStopRecording(deviceName: String)
+        /// A recording or a time-lapse is running (`running` says which). Closing would end it, so
+        /// the operator is asked first.
+        case confirmStopRecording(deviceName: String, running: RunningCapture = .recording)
     }
 
-    static func closeDecision(device: KVMDevice?, isConnecting: Bool, isRecording: Bool) -> CloseDecision {
-        if isRecording {
-            return .confirmStopRecording(deviceName: device?.displayName ?? "Overlook")
+    /// What closing a window would stop.
+    enum RunningCapture: Equatable {
+        case recording
+        case timeLapse
+        case both
+
+        init?(isRecording: Bool, isTimeLapseRunning: Bool) {
+            switch (isRecording, isTimeLapseRunning) {
+            case (true, true): self = .both
+            case (true, false): self = .recording
+            case (false, true): self = .timeLapse
+            case (false, false): return nil
+            }
+        }
+    }
+
+    static func closeDecision(device: KVMDevice?, isConnecting: Bool, isRecording: Bool, isTimeLapseRunning: Bool = false) -> CloseDecision {
+        if let running = RunningCapture(isRecording: isRecording, isTimeLapseRunning: isTimeLapseRunning) {
+            return .confirmStopRecording(deviceName: device?.displayName ?? "Overlook", running: running)
         }
         if device != nil || isConnecting {
             return .disconnectAndClose
@@ -496,15 +820,17 @@ final class ConsoleSession: ObservableObject {
         Self.closeDecision(
             device: connection.connectedDevice,
             isConnecting: connectingAddress != nil,
-            isRecording: captureManager.isRecording
+            isRecording: captureManager.isRecording,
+            isTimeLapseRunning: captureManager.timeLapse != nil
         )
     }
 
-    /// The operator confirmed closing a window that is recording. The recording is finished first
-    /// — an MP4 that is never finalized has no index and will not play — and then the session
-    /// disconnects; the window closes after that.
+    /// The operator confirmed closing a window that is recording or making a time-lapse. Both are
+    /// finished first — an MP4 that is never finalized has no index and will not play — and then
+    /// the session disconnects; the window closes after that.
     func stopRecordingAndDisconnect() async {
         await captureManager.finishRecordingForTermination()
+        await captureManager.finishTimeLapseForTermination()
         disconnect()
     }
 
@@ -520,11 +846,12 @@ final class ConsoleSession: ObservableObject {
         attach(to: nil)
     }
 
-    /// The quit path for this session. A running recording is finalized first — an unfinished MP4
-    /// has no index and will not play — then held keys and buttons are released on the remote,
-    /// and the video session is hung up rather than left to time out on the device.
+    /// The quit path for this session. A running recording and time-lapse are finalized first — an
+    /// unfinished MP4 has no index and will not play — then held keys and buttons are released on
+    /// the remote, and the video session is hung up rather than left to time out on the device.
     func shutDownForTermination() async {
         await captureManager.finishRecordingForTermination()
+        await captureManager.finishTimeLapseForTermination()
         logOperatorDisconnect()
         await link.shutDown(self)
     }
@@ -540,12 +867,19 @@ final class ConsoleSession: ObservableObject {
 protocol ConsoleSessionLink {
     /// Checks the device is reachable, signs in, saves it, and points the session's connection at
     /// it. Throws `KVMError.authenticationFailed` when a password is needed.
-    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool) async throws -> KVMDevice
+    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool, twoFactorCode: String?) async throws -> KVMDevice
     /// Hands the signed-in client to keyboard and mouse, starts capturing them, and tells the
     /// device a console is attached.
     func startInput(_ session: ConsoleSession) async
     /// Brings up the video. A newer connect superseding this one is not an error.
     func startStream(_ session: ConsoleSession, to device: KVMDevice) async throws
+    /// Whether the device turns down the token the session signed in with: an auth rejection
+    /// (`SessionConnection.isAuthRejection`) of `api/auth/check`. False when it takes the token,
+    /// when it could not be asked, and when there is no client.
+    func isTokenRejected(_ session: ConsoleSession) async -> Bool
+    /// Reconnects the video of a signed-in session; the stream opens the HID socket first if it
+    /// has died (`WebRTCManager.prepareReconnect`).
+    func restartStream(_ session: ConsoleSession, to device: KVMDevice, reason: String) async
     /// Hangs up the stream and tells the device the console has gone. Runs while the connection
     /// still holds the device and its client.
     func hangUp(_ session: ConsoleSession)
@@ -558,16 +892,19 @@ protocol ConsoleSessionLink {
 /// The app's link: everything here is what `ContentView` and `MenuBarAgent` each used to do
 /// themselves, in the same order.
 struct LiveSessionLink: ConsoleSessionLink {
-    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool) async throws -> KVMDevice {
+    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool, twoFactorCode: String?) async throws -> KVMDevice {
         // A failure is logged by the session, with the address it tried; a password prompt or a
         // certificate question is the operator's next step, not a failure.
-        try await session.connection.connectToDevice(device, password: password, savePassword: savePassword)
+        try await session.connection.connectToDevice(device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode)
     }
 
     func startInput(_ session: ConsoleSession) async {
         guard let client = session.connection.glkvmClient else { return }
         session.inputManager.setGLKVMClient(client)
         session.inputManager.startFullInputCapture()
+        // Here rather than as the client changes, so only the app's own connects read the KVM's
+        // power features (tests sign in with links of their own).
+        session.power.start()
         try? await client.setHidConnected(true)
     }
 
@@ -585,6 +922,20 @@ struct LiveSessionLink: ConsoleSessionLink {
             throw error
         }
 #endif
+    }
+
+    func isTokenRejected(_ session: ConsoleSession) async -> Bool {
+        guard let client = session.connection.glkvmClient else { return false }
+        do {
+            try await client.authCheck()
+            return false
+        } catch {
+            return SessionConnection.isAuthRejection(error)
+        }
+    }
+
+    func restartStream(_ session: ConsoleSession, to device: KVMDevice, reason: String) async {
+        await session.webRTCManager.reconnect(to: device, reason: reason)
     }
 
     func hangUp(_ session: ConsoleSession) {
@@ -617,10 +968,16 @@ extension View {
             // re-evaluate when it ticks.
             .environmentObject(session.webRTCManager.telemetry)
             .environmentObject(session.inputManager)
+            .environmentObject(session.inputManager.bootKeys)
             .environmentObject(session.ocrManager)
             .environmentObject(session.captureManager)
             .environmentObject(session.ocrSnippet)
             .environmentObject(session.panels)
+            .environmentObject(session.files)
+            .environmentObject(session.power)
+            .environmentObject(session.refitOffer)
+            .environmentObject(session.connectionHealth)
+            .environmentObject(session.windowState)
             .environmentObject(session.webRTCManager.audioPreferences)
             // The log every window shares, and which session's lines are this window's.
             .environmentObject(session.log.store)
@@ -632,5 +989,45 @@ extension View {
             .focusedSceneObject(session.ocrSnippet)
             .focusedSceneObject(session)
             .focusedSceneObject(session.connection)
+            .focusedSceneObject(session.inputManager)
+            .focusedSceneObject(session.inputManager.bootKeys)
+            .focusedSceneObject(session.power)
+            .focusedSceneObject(session.windowState)
+            .focusedSceneObject(session.windowState.fullScreenControls)
+            .focusedSceneObject(session.windowState.windowSize)
+    }
+}
+
+/// Where a window's search for its KVM at another address has got to.
+/// A connected device's certificate stopped matching its pin during a reconnect: which device,
+/// and the certificate it presents now. The window's Certificate Changed alert asks about it.
+struct CertificateChange: Equatable {
+    let device: KVMDevice
+    let host: String
+    let port: Int
+    let fingerprint: String
+
+    /// Why the session ended, in its notification.
+    static let reason = "The KVM presented a different certificate. Overlook disconnected; its window asks whether to trust it."
+}
+
+enum KVMSearchState: Equatable {
+    case idle
+    case searching
+    /// Found there; the window is connecting to it.
+    case found(DeviceAddress)
+    case failed(String)
+
+    /// How long the video has to have been lost before the search is offered.
+    static let offerAfter: TimeInterval = 30
+
+    /// The line under the overlay's buttons, if any.
+    var message: String? {
+        switch self {
+        case .idle: return nil
+        case .searching: return "Searching this Mac's networks for the KVM's certificate…"
+        case .found(let address): return "Found at \(address.labelWithTag). Connecting…"
+        case .failed(let message): return message
+        }
     }
 }

@@ -17,33 +17,6 @@ import Combine
 import AppKit
 #endif
 
-struct InputEvent: Codable {
-    let type: String
-    let data: [String: JSONValue]
-    
-    enum CodingKeys: String, CodingKey {
-        case type
-        case data
-    }
-    
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(type, forKey: .type)
-        try container.encode(data, forKey: .data)
-    }
-    
-    init(type: String, data: [String: JSONValue]) {
-        self.type = type
-        self.data = data
-    }
-    
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        type = try container.decode(String.self, forKey: .type)
-        data = try container.decode([String: JSONValue].self, forKey: .data)
-    }
-}
-
 /// System-object properties that can make the audio units bind to the wrong device: the device
 /// list (a chosen device unplugged) and the two defaults (followed when no UID is set). File scope
 /// so `deinit`, which is not main-actor isolated, can use them.
@@ -313,9 +286,8 @@ struct StatsEntry {
 #if canImport(WebRTC)
 @MainActor
 class WebRTCManager: NSObject, ObservableObject {
-    @Published var videoView: RTCMTLNSVideoView?
+    @Published var videoView: VideoFrameView?
     @Published var isConnected = false
-    @Published var currentFrame: CVPixelBuffer?
     @Published var videoSize: CGSize?
     /// The app's audio settings, shared by every window's manager. Audio and Microphone both take
     /// effect on the next connect (the peer connections are built then); turning either off acts
@@ -363,6 +335,21 @@ class WebRTCManager: NSObject, ObservableObject {
     @Published var isStreamStalled = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
+    /// The automatic reconnect's attempt while its retry loop runs (`requestReconnect`), for the
+    /// window's notice; nil otherwise, including after the loop has given up.
+    @Published private(set) var reconnectAttempt: ReconnectAttempt?
+    /// True while the session is kept for a target whose HDMI output is off (rebooting, asleep,
+    /// powered down): WebRTC, Janus and the HID socket stay up, no stall reconnect runs, and the
+    /// overlay says "No Signal from Target". See `TargetSignalWatch`.
+    @Published private(set) var isTargetSignalLost = false
+    /// Reads the KVM's HDMI input (`api/streamer`). The session points it at its HTTP client; nil
+    /// reads nothing, and a stall then reconnects as it always did unless the device has pushed
+    /// that the source is offline.
+    var readTargetSource: TargetSourceReader?
+    /// Told when the stream drops on its own and the automatic reconnect starts, and when that
+    /// reconnect stops trying: never for the operator's disconnect or Reconnect. The session
+    /// sends them as notifications.
+    var notify: ((OverlookNotificationEvent) -> Void)?
 
     /// Periodic stream statistics (latency, kbps, fps, jitter, …). Deliberately a plain `let`, not
     /// `@Published`: the model publishes one equality-gated snapshot, so a stats tick invalidates
@@ -399,12 +386,14 @@ class WebRTCManager: NSObject, ObservableObject {
     private var videoTrack: VideoRendererHost?
     private var videoTrackRenderers: [RTCVideoRenderer] = []
     private var videoFrameRelay: VideoFrameRelay?
+    private var videoViewDrawer: VideoViewDrawer?
+    /// Whether the window showing this video can be seen; see `setVideoVisible`.
+    private var isVideoVisible = true
     private var localAudioTrack: RTCAudioTrack?
     private var localAudioSender: RTCRtpSender?
     /// What the current connect will actually send: the mic only when macOS granted it, so a
     /// refused microphone is not negotiated as a silent sendrecv track.
     private var negotiatedMicEnabled = false
-    private var dataChannel: RTCDataChannel?
     private var factory: RTCPeerConnectionFactory?
     private var customAudioDevice: WebRTCAudioDevice?
     private var connectionTimer: Timer?
@@ -441,7 +430,9 @@ class WebRTCManager: NSObject, ObservableObject {
 
     /// Frame arrivals for the current connection: last-frame time, frame rate, frames kept.
     private let frameMeter = VideoFrameMeter()
-    private var connectedIceTime: CFTimeInterval?
+    /// When ICE last connected; the first-frame timeout counts from it. Internal so a test can
+    /// stand in for ICE connecting.
+    var connectedIceTime: CFTimeInterval?
     private var streamHealthTimer: Timer?
 
     private let streamStallThresholdSeconds: CFTimeInterval = 3.0
@@ -458,8 +449,28 @@ class WebRTCManager: NSObject, ObservableObject {
     private var connectionGeneration = 0
     /// Stall-triggered reconnects since video last flowed. Bounded, because a device that is up
     /// but has nothing to send (no HDMI signal, say) would otherwise be torn down every few seconds.
-    private var consecutiveStallReconnects = 0
-    private static let maxConsecutiveStallReconnects = 2
+    /// Internal so a test can see what a stall spent.
+    private(set) var consecutiveStallReconnects = 0
+    static let maxConsecutiveStallReconnects = 2
+    /// What a stall is waiting on: an answer about the HDMI input, or the input coming back.
+    private var signalWatch = TargetSignalWatch()
+    /// The `api/streamer` read in flight, for a stall's decision or a poll while the target has no
+    /// signal; one at a time. Internal so a test can wait for it.
+    private(set) var targetSourceQueryTask: Task<Void, Never>?
+    /// Starts a stall's reconnect. Nil starts the retry loop (`requestReconnect`); a test sets it
+    /// to see what a stall asked for without connecting anywhere.
+    var startStallReconnect: ((String) -> Bool)?
+    /// Runs before each reconnect brings the video back up: `reconnect(to:reason:)` and every
+    /// attempt of the retry loop. The session points it at its HID socket, which has to be open
+    /// first: kvmd runs the video streamer only while a socket that asks for the stream is open
+    /// (`InputManager.ensureHIDSocket`). Kept as a hook so the stream knows nothing of input.
+    var prepareReconnect: (@MainActor () async -> Void)?
+    /// Whether the device's certificate no longer matches its pin: the session's check
+    /// (`SessionConnection.certificateMismatch`). A reconnect that fails while it says so stops
+    /// there, since no retry can succeed, and hands it to `onCertificateChanged`.
+    var certificateMismatch: (@MainActor () -> DeviceTrustStore.Mismatch?)?
+    /// The session ends itself and asks the operator about the new certificate.
+    var onCertificateChanged: (@MainActor (DeviceTrustStore.Mismatch) -> Void)?
 
     /// Internal so a test can stand in for a created Janus session.
     var janusSessionId: Int?
@@ -502,7 +513,6 @@ class WebRTCManager: NSObject, ObservableObject {
     /// one line per second.
     private var lastLoggedCandidatePath: String?
 
-    private var isFrameCaptureEnabled: Bool = false
     
     private var cancellables = Set<AnyCancellable>()
 
@@ -615,7 +625,7 @@ class WebRTCManager: NSObject, ObservableObject {
         self.factory = factory
 
         if videoView == nil {
-            videoView = RTCMTLNSVideoView(frame: .zero)
+            videoView = Self.makeVideoView()
         }
     }
 
@@ -822,7 +832,9 @@ class WebRTCManager: NSObject, ObservableObject {
                     guard self.lastConnectedDevice != nil else { return }
                     // Don't wait for a socket read to notice: a black-holed path can take
                     // minutes to surface an error.
-                    self.requestReconnect(reason: "Resumed from sleep", delayNanoseconds: 1_500_000_000)
+                    // Not reported as a lost connection: this Mac slept, and the stream is
+                    // expected back as it wakes.
+                    self.requestReconnect(reason: "Resumed from sleep", delayNanoseconds: 1_500_000_000, reportsLoss: false)
                 }
             }
         }
@@ -935,7 +947,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 .ice,
                 "\(mediaRoute.limitDescription): the KVM's \(leg) offer has no candidate on that network; "
                     + "keeping all of its candidates for this offer"
-                    + (used.isEmpty ? "" : " (\(used.joined(separator: ", ")))")
+                    + (used.isEmpty ? "" : " (\(used.map(LoggedAddress.redactedLabel).joined(separator: ", ")))")
             )
         } else if !result.dropped.isEmpty {
             let labels = result.dropped.map(\.label)
@@ -946,7 +958,7 @@ class WebRTCManager: NSObject, ObservableObject {
                 log.notice(
                     .ice,
                     "\(mediaRoute.limitDescription): dropped \(count) remote candidate\(count == 1 ? "" : "s") "
-                        + "(\(labels.joined(separator: ", ")))"
+                        + "(\(labels.map(LoggedAddress.redactedLabel).joined(separator: ", ")))"
                 )
             } else {
                 log.debug(.ice, "Dropped the same \(result.dropped.count) remote candidates from the \(leg) offer")
@@ -964,7 +976,7 @@ class WebRTCManager: NSObject, ObservableObject {
         guard let line = ICECandidateLine(candidate) else { return true }
         let keeps = mediaRoute.keepsRemote(line)
         if !keeps {
-            log.debug(.ice, "\(mediaRoute.limitDescription): dropped a trickled remote candidate (\(line.label))")
+            log.debug(.ice, "\(mediaRoute.limitDescription): dropped a trickled remote candidate (\(LoggedAddress.redactedLabel(line.label)))")
         }
         return keeps
     }
@@ -994,19 +1006,14 @@ class WebRTCManager: NSObject, ObservableObject {
         log.notice(
             .ice,
             "\(mediaRoute.limitDescription): not sending \(new.count) local address\(new.count == 1 ? "" : "es") "
-                + "to the KVM (\(new.joined(separator: ", ")))"
+                + "to the KVM (\(new.map(LoggedAddress.redacted).joined(separator: ", ")))"
         )
     }
 
-    /// Tears down the current connection and connects to `device`, carrying the frame-capture
-    /// setting across because teardown clears it.
+    /// Tears down the current connection and connects to `device`.
     private func replaceConnection(with device: KVMDevice) async throws {
-        let captureEnabled = isFrameCaptureEnabled
         tearDown(cancelReconnect: true)
         try await performConnect(to: device)
-        if captureEnabled {
-            setFrameCaptureEnabled(true)
-        }
     }
 
     private func performConnect(to device: KVMDevice) async throws {
@@ -1041,7 +1048,7 @@ class WebRTCManager: NSObject, ObservableObject {
 
         do {
             if videoView == nil {
-                videoView = RTCMTLNSVideoView(frame: .zero)
+                videoView = Self.makeVideoView()
             }
             
             // Create peer connection
@@ -1094,9 +1101,6 @@ class WebRTCManager: NSObject, ObservableObject {
                 isMicrophoneAccessDenied = false
             }
             negotiatedMicEnabled = micGranted
-            
-            // Setup data channel for input events
-            setupDataChannel()
             
             // Connect to signaling server
             do {
@@ -1186,24 +1190,47 @@ class WebRTCManager: NSObject, ObservableObject {
         consecutiveStallReconnects = 0
         hasLoggedNativeVideoMode = false
         noteReconnect(reason: reason)
+        if let prepareReconnect {
+            let generation = connectionGeneration
+            await prepareReconnect()
+            // A disconnect or another connect while the HID socket opened: theirs stands.
+            guard generation == connectionGeneration else { return }
+        }
         do {
             try await replaceConnection(with: device)
         } catch {
             if case WebRTCError.superseded = error { return }
             isConnecting = false
+            if handOverCertificateChange() { return }
             showConnectionLost(Self.failureReason(error, prefix: "Reconnect failed"))
         }
+    }
+
+    /// After a failed reconnect: when the device's certificate no longer matches its pin, logs it
+    /// and hands it to the session (after this call returns, so a retry loop has finished first).
+    /// True when it did.
+    private func handOverCertificateChange() -> Bool {
+        guard let mismatch = certificateMismatch?() else { return false }
+        log.error(
+            .lifecycle,
+            "Reconnect stopped: \(DeviceTrustStore.key(host: mismatch.host, port: mismatch.port)) presented a certificate other than its pinned one"
+        )
+        let handler = onCertificateChanged
+        Task { @MainActor in handler?(mismatch) }
+        return true
     }
 
     /// Reconnects to the last device after a signaling, ICE, or stream failure, retrying with
     /// backoff. One loop at a time; an operator connect or disconnect cancels it. With
     /// `skipIfRecovered` the loop stands down if the connection is back up when the first delay
-    /// ends (ICE `disconnected` is often transient).
+    /// ends (ICE `disconnected` is often transient). `reportsLoss` false keeps the drop from
+    /// being sent as a lost connection (`notify`); giving up is sent either way.
     @discardableResult
     private func requestReconnect(
         reason: String,
         delayNanoseconds: UInt64 = 500_000_000,
-        skipIfRecovered: Bool = false
+        skipIfRecovered: Bool = false,
+        reportsLoss: Bool = true
     ) -> Bool {
         guard reconnectTask == nil else {
             self.log.debug(.lifecycle, "Reconnect suppressed (\(reason)): a loop is already running")
@@ -1217,8 +1244,12 @@ class WebRTCManager: NSObject, ObservableObject {
         reconnectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             // Whoever cancelled this loop has already replaced the handle; don't wipe theirs.
-            defer { if !Task.isCancelled { self.reconnectTask = nil } }
-            let captureEnabled = self.isFrameCaptureEnabled
+            defer {
+                if !Task.isCancelled {
+                    self.reconnectTask = nil
+                    self.reconnectAttempt = nil
+                }
+            }
             let delays: [UInt64] = [delayNanoseconds, 1_000_000_000, 2_000_000_000, 4_000_000_000]
             for (index, delay) in delays.enumerated() {
                 try? await Task.sleep(nanoseconds: delay)
@@ -1229,19 +1260,24 @@ class WebRTCManager: NSObject, ObservableObject {
                     self.log.info(.lifecycle, "Reconnect stood down, connection recovered: \(reason)")
                     return
                 }
+                self.reconnectAttempt = ReconnectAttempt(number: index + 1, of: delays.count)
                 if index == 0 {
                     // Past the stand-down check: this is a real reconnect, so record it now.
                     self.lastDisconnectReason = reason
                     self.noteReconnect(reason: reason)
+                    if reportsLoss {
+                        self.notify?(.connectionLost(reason: reason))
+                    }
                 }
                 self.tearDown(cancelReconnect: false)
                 // Keep the "Connection Lost" overlay up between attempts instead of a blank surface.
                 self.showConnectionLost(reason)
+                if let prepareReconnect = self.prepareReconnect {
+                    await prepareReconnect()
+                    guard !Task.isCancelled else { return }
+                }
                 do {
                     try await self.performConnect(to: device)
-                    if captureEnabled {
-                        self.setFrameCaptureEnabled(true)
-                    }
                     self.log.notice(.lifecycle, "Reconnect succeeded on attempt \(index + 1)")
                     // A session whose first connect failed starts its clock here.
                     self.telemetry.update { if $0.sessionConnectedAt == nil { $0.sessionConnectedAt = Date() } }
@@ -1249,10 +1285,14 @@ class WebRTCManager: NSObject, ObservableObject {
                 } catch {
                     guard !Task.isCancelled else { return }
                     if case WebRTCError.superseded = error { return }
+                    // No retry gets past a certificate that no longer matches: the session ends
+                    // and asks the operator about it.
+                    if self.handOverCertificateChange() { return }
                     if error is NativeWebRTCVideoModeError {
                         // Retrying cannot help until the mode is changed in the web page; the
                         // overlay says so and keeps its Reconnect button.
                         self.showConnectionLost(NativeWebRTCVideoModeError.message)
+                        self.notify?(.reconnectGaveUp(reason: NativeWebRTCVideoModeError.message))
                         return
                     }
                     self.log.error(
@@ -1264,6 +1304,7 @@ class WebRTCManager: NSObject, ObservableObject {
             }
             self.log.error(.lifecycle, "Reconnect gave up after \(delays.count) attempts: \(reason)")
             // Every retry failed: the overlay stays, with its Reconnect button, for the operator.
+            self.notify?(.reconnectGaveUp(reason: self.lastDisconnectReason ?? reason))
         }
         return true
     }
@@ -1292,37 +1333,32 @@ class WebRTCManager: NSObject, ObservableObject {
                 .stream,
                 "Stall reconnect budget spent (\(Self.maxConsecutiveStallReconnects)); waiting for the operator"
             )
+            notify?(.reconnectGaveUp(reason: lastDisconnectReason))
             return
         }
-        if requestReconnect(reason: "Video stream stalled") {
+        if startReconnect(reason: "Video stream stalled") {
             consecutiveStallReconnects += 1
         }
     }
 
-    func setFrameCaptureEnabled(_ enabled: Bool) {
-        isFrameCaptureEnabled = enabled
-        frameMeter.setKeepsFrames(enabled)
-
-        if enabled == false {
-            currentFrame = nil
+    private func startReconnect(reason: String, reportsLoss: Bool = true) -> Bool {
+        if let startStallReconnect {
+            return startStallReconnect(reason)
         }
+        return requestReconnect(reason: reason, reportsLoss: reportsLoss)
+    }
+
+    /// The most recent decoded frame as a pixel buffer, for OCR: read when OCR needs it rather
+    /// than copied out of every frame. Nil before the first frame and after teardown.
+    func latestPixelBuffer() -> CVPixelBuffer? {
+        captureHub.latestFrame.flatMap { VideoFrameConversion.pixelBuffer(for: $0) }
+    }
+
+    /// The most recent decoded frame's size, or nil before the first frame.
+    var latestFrameSize: CGSize? {
+        captureHub.latestFrame.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
     }
     
-    private func setupDataChannel() {
-        guard let peerConnection = peerConnection else { return }
-        
-        let dataChannelConfig = RTCDataChannelConfiguration()
-        dataChannelConfig.isOrdered = true
-        dataChannelConfig.isNegotiated = false
-        dataChannelConfig.channelId = 0
-        
-        dataChannel = peerConnection.dataChannel(
-            forLabel: "input-events",
-            configuration: dataChannelConfig
-        )
-        dataChannel?.delegate = self
-    }
-
     func setPreferLowLatencyPlayout(_ enabled: Bool) {
         preferLowLatencyPlayout = enabled
         applyPlayoutDelayHintIfPossible()
@@ -1346,7 +1382,7 @@ class WebRTCManager: NSObject, ObservableObject {
         let url = normalizedWebSocketURL(rawURL)
         self.log.info(.signaling, "Signaling connect: \(url.absoluteString)")
 
-        let config = URLSessionConfiguration.default
+        let config = GLKVMClient.deviceSessionConfiguration(from: .default)
         // Same host:port as the HTTP API, so the certificate pinned there applies here too.
         let session = URLSession(configuration: config, delegate: DeviceTrustSessionDelegate(log: log), delegateQueue: nil)
         signalingSession = session
@@ -1496,15 +1532,17 @@ class WebRTCManager: NSObject, ObservableObject {
     /// any modal run-loop tracking: an open menu, a window drag or resize, a scroll tracking
     /// loop. A minute of that is enough for Janus to reap the session at the far end. Every
     /// timer that keeps a connection alive belongs in `.common`.
+    /// `tolerance` is how late macOS may fire it, to group its wake-up with others: none for the
+    /// keepalive, which the far end times, a little for the once-a-second stats and health ticks.
     private static func scheduleCommonModeTimer(
         interval: TimeInterval,
+        tolerance: TimeInterval = 0,
         _ body: @escaping @MainActor () -> Void
     ) -> Timer {
         let timer = Timer(timeInterval: interval, repeats: true) { _ in
             MainActor.assumeIsolated { body() }
         }
-        // Keepalives and stall detection are correctness, not animation: no slack.
-        timer.tolerance = 0
+        timer.tolerance = tolerance
         RunLoop.main.add(timer, forMode: .common)
         return timer
     }
@@ -1958,7 +1996,7 @@ class WebRTCManager: NSObject, ObservableObject {
     
     private func startStatsPolling() {
         connectionTimer?.invalidate()
-        connectionTimer = Self.scheduleCommonModeTimer(interval: 1.0) { [weak self] in
+        connectionTimer = Self.scheduleCommonModeTimer(interval: 1.0, tolerance: 0.1) { [weak self] in
             Task { @MainActor in
                 await self?.measureStreamStats()
             }
@@ -1967,69 +2005,225 @@ class WebRTCManager: NSObject, ObservableObject {
 
     private func startStreamHealthMonitoring() {
         streamHealthTimer?.invalidate()
-        streamHealthTimer = Self.scheduleCommonModeTimer(interval: 1.0) { [weak self] in
+        streamHealthTimer = Self.scheduleCommonModeTimer(interval: 1.0, tolerance: 0.1) { [weak self] in
             guard let self else { return }
             Task { @MainActor in
-                let now = CACurrentMediaTime()
-
-                // Every write here is compare-before-write: this ticks once a second for the
-                // life of a connection, and an unchanged value must not publish.
-                if self.isConnected == false {
-                    self.setIsStreamStalled(false)
-                    self.setLastVideoFrameAgeSeconds(nil)
-                    return
-                }
-
-                let lastFrame = self.lastVideoFrameTimestamp
-                let age = lastFrame.map { now - $0 }
-
-                if let age {
-                    self.setLastVideoFrameAgeSeconds(max(0, Int(age.rounded())))
-                } else {
-                    self.setLastVideoFrameAgeSeconds(nil)
-                }
-
-                if let age, age > self.streamStallThresholdSeconds {
-                    if self.isStreamStalled == false {
-                        self.log.warning(
-                            .stream,
-                            "Video stalled: no frame for \(String(format: "%.1f", age))s "
-                                + "(threshold \(String(format: "%.1f", self.streamStallThresholdSeconds))s)"
-                        )
-                        self.setIsStreamStalled(true)
-                        self.setLastDisconnectReason("Video stream stalled")
-                        self.reconnectAfterStall()
-                    }
-                    return
-                }
-
-                if let age, age <= self.streamStallThresholdSeconds {
-                    // Video is flowing; a later stall starts with a fresh retry budget.
-                    self.consecutiveStallReconnects = 0
-                }
-
-                if lastFrame == nil,
-                   let connectedAt = self.connectedIceTime,
-                   now - connectedAt > self.initialFrameTimeoutSeconds {
-                    if self.isStreamStalled == false {
-                        self.log.warning(
-                            .stream,
-                            "No first frame \(String(format: "%.1f", now - connectedAt))s after ICE connected"
-                        )
-                        self.setIsStreamStalled(true)
-                        self.setLastDisconnectReason("Video stream stalled")
-                        self.reconnectAfterStall()
-                    }
-                    return
-                }
-
-                if self.isStreamStalled {
-                    self.log.notice(.stream, "Video recovered")
-                    self.setIsStreamStalled(false)
-                    self.setLastDisconnectReason(nil)
-                }
+                self.streamHealthTick(now: CACurrentMediaTime(), lastFrame: self.lastVideoFrameTimestamp)
             }
         }
+    }
+
+    /// One tick of the stream health check, once a second for the life of a connection: the age
+    /// of the last frame, and what to do about video that has stopped. `lastFrame` is when the
+    /// last frame arrived (`lastVideoFrameTimestamp`). Internal so a test can run ticks of its own.
+    func streamHealthTick(now: CFTimeInterval, lastFrame: CFTimeInterval?) {
+        // Every write here is compare-before-write: this ticks once a second for the life of a
+        // connection, and an unchanged value must not publish.
+        if isConnected == false {
+            setIsStreamStalled(false)
+            setLastVideoFrameAgeSeconds(nil)
+            return
+        }
+
+        let age = lastFrame.map { now - $0 }
+        setLastVideoFrameAgeSeconds(age.map { max(0, Int($0.rounded())) })
+        let framesFlowing = age.map { $0 <= streamStallThresholdSeconds } ?? false
+
+        // A stall already being handled — waiting to hear about the HDMI input, or for it to come
+        // back — is not a new stall.
+        if signalWatch.isHandlingStall {
+            watchTargetSignal(now: now, framesFlowing: framesFlowing)
+            return
+        }
+
+        if let age, age > streamStallThresholdSeconds {
+            if isStreamStalled == false {
+                log.warning(
+                    .stream,
+                    "Video stalled: no frame for \(String(format: "%.1f", age))s "
+                        + "(threshold \(String(format: "%.1f", streamStallThresholdSeconds))s)"
+                )
+                handleStall()
+            }
+            return
+        }
+
+        if framesFlowing {
+            // Video is flowing; a later stall starts with a fresh retry budget.
+            consecutiveStallReconnects = 0
+        }
+
+        if lastFrame == nil,
+           let connectedAt = connectedIceTime,
+           now - connectedAt > initialFrameTimeoutSeconds {
+            if isStreamStalled == false {
+                log.warning(
+                    .stream,
+                    "No first frame \(String(format: "%.1f", now - connectedAt))s after ICE connected"
+                )
+                handleStall()
+            }
+            return
+        }
+
+        if isStreamStalled {
+            log.notice(.stream, "Video recovered")
+            setIsStreamStalled(false)
+            setLastDisconnectReason(nil)
+        }
+    }
+
+    // MARK: - Target without signal
+
+    /// Video has stopped. Before reconnecting, find out whether the target's HDMI output is off:
+    /// a reboot drops it for seconds while signaling and the HID socket stay up, and a reconnect
+    /// then only spends the stall budget. The device's last push decides at once when it says the
+    /// source is offline; otherwise `api/streamer` is asked, for at most two seconds.
+    private func handleStall() {
+        switch signalWatch.stallDetected(pushedOnline: telemetry.snapshot.hdmiOnline) {
+        case .waitForSignal:
+            enterNoSignal(reportedBy: "the KVM's last push")
+        case .query:
+            guard let reader = readTargetSource else {
+                _ = signalWatch.queryAnswered(online: nil)
+                log.warning(.stream, "Video stopped with the target's HDMI state unknown; reconnecting")
+                reconnectStalledStream()
+                return
+            }
+            let generation = connectionGeneration
+            targetSourceQueryTask?.cancel()
+            targetSourceQueryTask = Task { @MainActor [weak self] in
+                let result = await TargetSourceQuery.read(reader)
+                guard let self, !Task.isCancelled, generation == self.connectionGeneration else { return }
+                self.targetSourceQueryTask = nil
+                self.decideStall(after: result)
+            }
+        default:
+            reconnectStalledStream()
+        }
+    }
+
+    /// The device's answer to a stall's question about the HDMI input.
+    private func decideStall(after result: TargetSourceQuery) {
+        switch signalWatch.queryAnswered(online: result.online) {
+        case .waitForSignal:
+            enterNoSignal(reportedBy: "api/streamer")
+        case .reconnect:
+            let state: String
+            switch result {
+            case .answered(let source) where source.online == true:
+                state = "the target's HDMI source online\(source.resolution.map { " at \($0)" } ?? "")"
+            case .answered:
+                state = "the target's HDMI state unknown (api/streamer did not say)"
+            case .failed(let reason):
+                state = "the target's HDMI state unknown (api/streamer: \(reason))"
+            }
+            log.warning(.stream, "Video stopped with \(state); reconnecting")
+            reconnectStalledStream()
+        default:
+            // Video came back while the device was being asked.
+            break
+        }
+    }
+
+    /// The stall reconnect, as it has always been: "Connection Lost", and a retry under the budget.
+    private func reconnectStalledStream() {
+        setIsStreamStalled(true)
+        setLastDisconnectReason("Video stream stalled")
+        reconnectAfterStall()
+    }
+
+    /// The target has no signal: keep WebRTC, Janus and the HID socket up, reconnect nothing, and
+    /// wait for the source to come back. Janus and ICE failures still reconnect as usual.
+    private func enterNoSignal(reportedBy origin: String) {
+        log.warning(
+            .stream,
+            "Video stopped: target HDMI signal lost (source offline) — keeping the session (reported by \(origin))"
+        )
+        setIsTargetSignalLost(true)
+        setIsStreamStalled(true)
+        setLastDisconnectReason(nil)
+    }
+
+    /// One health tick while a stall is handled here.
+    private func watchTargetSignal(now: CFTimeInterval, framesFlowing: Bool) {
+        let wasSignalLost = signalWatch.isSignalLost
+        switch signalWatch.tick(now: now, framesFlowing: framesFlowing) {
+        case .recovered:
+            targetSourceQueryTask?.cancel()
+            targetSourceQueryTask = nil
+            log.notice(.stream, wasSignalLost ? "Video recovered after target signal returned" : "Video recovered")
+            consecutiveStallReconnects = 0
+            setIsTargetSignalLost(false)
+            setIsStreamStalled(false)
+            setLastDisconnectReason(nil)
+        case .restartVideo:
+            let reason = "Target signal returned; restarting video"
+            log.warning(
+                .stream,
+                "No video \(String(format: "%.0f", TargetSignalWatch.returnGraceSeconds))s after the target's signal "
+                    + "returned; restarting video (not counted against the stall budget)"
+            )
+            targetSourceQueryTask?.cancel()
+            targetSourceQueryTask = nil
+            setIsTargetSignalLost(false)
+            setIsStreamStalled(true)
+            setLastDisconnectReason(reason)
+            // The target's signal is back; restarting the video is not a lost connection.
+            _ = startReconnect(reason: reason, reportsLoss: false)
+        default:
+            if signalWatch.isSignalLost {
+                pollTargetSource()
+            }
+        }
+    }
+
+    /// Asks `api/streamer` about the HDMI input while the target has no signal, about once a
+    /// second: pushes alone are not relied on to say the source came back.
+    private func pollTargetSource() {
+        guard targetSourceQueryTask == nil, let reader = readTargetSource else { return }
+        let generation = connectionGeneration
+        targetSourceQueryTask = Task { @MainActor [weak self] in
+            let result = await TargetSourceQuery.read(reader)
+            guard let self, !Task.isCancelled, generation == self.connectionGeneration else { return }
+            self.targetSourceQueryTask = nil
+            switch result {
+            case .answered(let source):
+                if let online = source.online {
+                    self.noteTargetSourceReport(online: online, origin: "polled", resolution: source.resolution)
+                }
+            case .failed(let reason):
+                self.log.debug(.stream, "Target HDMI poll failed: \(reason)")
+            }
+        }
+    }
+
+    /// The HDMI input's state as the device reported it: pushed over the HID socket (the input
+    /// manager passes on each change), or polled here. Changes something only while the target
+    /// has no signal.
+    func noteTargetSourceReport(
+        online: Bool,
+        origin: String,
+        resolution: String? = nil,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        switch signalWatch.sourceReported(online: online, now: now) {
+        case .signalReturned:
+            log.notice(
+                .stream,
+                "Target HDMI signal returned (\(origin)\(resolution.map { ", \($0)" } ?? "")); "
+                    + "waiting up to \(String(format: "%.0f", TargetSignalWatch.returnGraceSeconds))s for video"
+            )
+        case .signalLostAgain:
+            log.warning(.stream, "Target HDMI signal lost again (\(origin)); keeping the session")
+        default:
+            break
+        }
+    }
+
+    private func setIsTargetSignalLost(_ value: Bool) {
+        guard isTargetSignalLost != value else { return }
+        isTargetSignalLost = value
     }
 
     private func setLastVideoFrameAgeSeconds(_ value: Int?) {
@@ -2141,7 +2335,7 @@ class WebRTCManager: NSObject, ObservableObject {
         // that "never went down": a Tailscale direct↔DERP transition, a Wi-Fi/Ethernet switch,
         // or a NAT rebinding all show up here first, seconds before anything else notices.
         if let path = video.networkPath {
-            let described = "\(path) → \(video.networkRemoteAddress ?? "?")"
+            let described = "\(path) → \(video.networkRemoteAddress.map(LoggedAddress.redactedLabel) ?? "?")"
             if let previous = lastLoggedCandidatePath, previous != described {
                 self.log.notice(.ice, "Candidate pair changed: \(previous) ⇒ \(described)")
             } else if lastLoggedCandidatePath == nil {
@@ -2228,6 +2422,7 @@ class WebRTCManager: NSObject, ObservableObject {
         var totalProcessingDelaySeconds: Double?
         var framesDecoded: Double?
         var packetsLost: Int?
+        var packetsReceived: Int?
         var framesDropped: Int?
         var pliCount: Int?
         var nackCount: Int?
@@ -2267,6 +2462,9 @@ class WebRTCManager: NSObject, ObservableObject {
             }
             if let n = numberValue(statistic.values["packetsLost"]) {
                 packetsLost = n.intValue
+            }
+            if let n = numberValue(statistic.values["packetsReceived"]) {
+                packetsReceived = n.intValue
             }
             if let n = numberValue(statistic.values["framesDropped"]) {
                 framesDropped = n.intValue
@@ -2403,6 +2601,7 @@ class WebRTCManager: NSObject, ObservableObject {
             decodeMs: decodeMs,
             processingDelayMs: processingDelayMs,
             packetsLost: packetsLost,
+            packetsReceived: packetsReceived,
             framesDropped: framesDropped,
             pliCount: pliCount,
             nackCount: nackCount,
@@ -2530,17 +2729,6 @@ class WebRTCManager: NSObject, ObservableObject {
         )
     }
     
-    func sendInputEvent(_ event: InputEvent) {
-        guard let data = try? JSONEncoder().encode(event),
-              let dataChannel = dataChannel,
-              dataChannel.readyState == .open else {
-            return
-        }
-        
-        let buffer = RTCDataBuffer(data: data, isBinary: true)
-        dataChannel.sendData(buffer)
-    }
-    
     func disconnect() {
         // Nothing may auto-reconnect after an operator disconnect. The session logs the
         // disconnect itself: this runs again when a window closes over a session that quitting
@@ -2567,6 +2755,7 @@ class WebRTCManager: NSObject, ObservableObject {
         if cancelReconnect {
             reconnectTask?.cancel()
             reconnectTask = nil
+            reconnectAttempt = nil
         }
 
         connectionTimer?.invalidate()
@@ -2574,6 +2763,12 @@ class WebRTCManager: NSObject, ObservableObject {
 
         streamHealthTimer?.invalidate()
         streamHealthTimer = nil
+        // A stall's question about the HDMI input belongs to this connection; the next one asks
+        // its own.
+        signalWatch.reset()
+        targetSourceQueryTask?.cancel()
+        targetSourceQueryTask = nil
+        isTargetSignalLost = false
 
         lastLoggedCandidatePath = nil
         lastJanusAckAt = nil
@@ -2597,9 +2792,6 @@ class WebRTCManager: NSObject, ObservableObject {
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
         
-        dataChannel?.close()
-        dataChannel = nil
-        
         // Their closing ICE callbacks are handled after the references below are cleared, and
         // still have to be told apart.
         peerRoles.retireAll()
@@ -2621,8 +2813,6 @@ class WebRTCManager: NSObject, ObservableObject {
         lastVideoFrameAgeSeconds = nil
         connectedIceTime = nil
         videoSize = nil
-        isFrameCaptureEnabled = false
-        frameMeter.setKeepsFrames(false)
         // The video view is gone too; a screenshot now would show a stream that no longer exists.
         captureHub.clearLatestFrame()
         telemetry.clearStreamStats()
@@ -2652,8 +2842,11 @@ class WebRTCManager: NSObject, ObservableObject {
         )
         var renderers: [RTCVideoRenderer] = []
         if let videoView {
-            track.add(videoView)
-            renderers.append(videoView)
+            let drawer = VideoViewDrawer(videoView: videoView)
+            drawer.setSuspended(!isVideoVisible)
+            track.add(drawer)
+            renderers.append(drawer)
+            videoViewDrawer = drawer
         }
         track.add(relay)
         renderers.append(relay)
@@ -2662,12 +2855,29 @@ class WebRTCManager: NSObject, ObservableObject {
         videoFrameRelay = relay
     }
 
+    /// The window showing this video can be seen, or cannot (minimized, on another Space, or
+    /// covered). While it cannot, frames are not drawn; the stream, audio, recording, OCR and
+    /// stall detection carry on, as they use the frames, not the view.
+    func setVideoVisible(_ visible: Bool) {
+        guard visible != isVideoVisible else { return }
+        isVideoVisible = visible
+        videoViewDrawer?.setSuspended(!visible)
+        log.debug(.stream, visible ? "Window visible: drawing video" : "Window not visible: video not drawn")
+    }
+
+    /// A video view that draws each frame once, when it arrives (`VideoViewDrawer`).
+    static func makeVideoView() -> VideoFrameView {
+        VideoFrameView(frame: .zero)
+    }
+
     /// Takes every renderer this manager added off the current video track and lets go of it.
     /// The relay is retired first, so a frame it is handing on right now finishes before this
     /// returns, and nothing after it gets through.
     private func detachVideoTrack() {
         videoFrameRelay?.retire()
         videoFrameRelay = nil
+        videoViewDrawer?.retire()
+        videoViewDrawer = nil
         if let videoTrack {
             for renderer in videoTrackRenderers {
                 videoTrack.remove(renderer)
@@ -2689,13 +2899,6 @@ class WebRTCManager: NSObject, ObservableObject {
             Task { @MainActor in
                 guard generation == self.connectionGeneration else { return }
                 self.telemetry.update { $0.videoFps = fps }
-            }
-        }
-        if tick.keepsFrame, let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
-            let pixelBuffer = cvBuffer.pixelBuffer
-            Task { @MainActor in
-                guard generation == self.connectionGeneration, self.isFrameCaptureEnabled else { return }
-                self.currentFrame = pixelBuffer
             }
         }
     }
@@ -2898,38 +3101,6 @@ extension WebRTCManager: @preconcurrency RTCPeerConnectionDelegate {
     }
 }
 
-// MARK: - RTCDataChannelDelegate
-extension WebRTCManager: @preconcurrency RTCDataChannelDelegate {
-    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        Task { @MainActor in
-            self.log.debug(.signaling, "Data channel state: \(dataChannel.readyState.rawValue)")
-        }
-    }
-    
-    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard buffer.isBinary,
-              let message = try? JSONDecoder().decode(InputMessage.self, from: buffer.data) else {
-            return
-        }
-        
-        Task { @MainActor in
-            await handleDataChannelMessage(message)
-        }
-    }
-    
-    private func handleDataChannelMessage(_ message: InputMessage) async {
-        // The data channel used to carry a ping/pong latency probe; nothing on the device answers
-        // it. Input round trips are measured on the HID WebSocket instead (InputManager).
-        switch message.type {
-        case "video-frame":
-            // Handle video frame metadata if needed
-            break
-        default:
-            break
-        }
-    }
- }
-
 // MARK: - Supporting Types
 enum WebRTCError: Error {
     case factoryNotInitialized
@@ -2939,11 +3110,6 @@ enum WebRTCError: Error {
     case peerConnectionFailed
     /// A newer connect or teardown replaced this attempt while it was in flight.
     case superseded
-}
-
-struct InputMessage: Codable {
-    let type: String
-    let timestamp: TimeInterval?
 }
 
 #else
@@ -2956,7 +3122,7 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published var isStreamStalled = false
     @Published var lastDisconnectReason: String?
     @Published var lastVideoFrameAgeSeconds: Int?
-    @Published var currentFrame: CVPixelBuffer?
+    @Published private(set) var reconnectAttempt: ReconnectAttempt?
     let audioPreferences: AudioPreferences
     var audioEnabled: Bool { audioPreferences.audioEnabled }
     var micEnabled: Bool { audioPreferences.micEnabled }
@@ -2968,6 +3134,15 @@ final class WebRTCManager: NSObject, ObservableObject {
 
     let networkPreferences: NetworkPreferences
     @Published private(set) var mediaAddressesInEffect: MediaAddresses?
+    @Published private(set) var isTargetSignalLost = false
+    var readTargetSource: TargetSourceReader?
+    var prepareReconnect: (@MainActor () async -> Void)?
+    var certificateMismatch: (@MainActor () -> DeviceTrustStore.Mismatch?)?
+    var onCertificateChanged: (@MainActor (DeviceTrustStore.Mismatch) -> Void)?
+    var notify: ((OverlookNotificationEvent) -> Void)?
+
+    func noteTargetSourceReport(online: Bool, origin: String, resolution: String? = nil, now: CFTimeInterval = 0) {
+    }
 
     init(
         audioPreferences: AudioPreferences? = nil,
@@ -2999,18 +3174,21 @@ final class WebRTCManager: NSObject, ObservableObject {
         disconnect()
     }
     
-    func sendInputEvent(_ event: InputEvent) {
-    }
+    func latestPixelBuffer() -> CVPixelBuffer? { nil }
+
+    func setVideoVisible(_ visible: Bool) {}
+
+    var latestFrameSize: CGSize? { nil }
     
     func disconnect() {
         isConnected = false
         isConnecting = false
         hasEverConnectedToStream = false
         isStreamStalled = false
+        isTargetSignalLost = false
         lastDisconnectReason = nil
         lastVideoFrameAgeSeconds = nil
         telemetry.clearStreamStats()
-        currentFrame = nil
     }
 }
 

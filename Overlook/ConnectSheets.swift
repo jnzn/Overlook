@@ -77,38 +77,65 @@ struct PasswordPromptSheet: View {
     @Binding var isPresented: Bool
     @Binding var password: String
     @Binding var savePassword: Bool
+    /// The device has two-factor sign-in on: a 6-digit authenticator code is asked for too.
+    var asksForCode = false
+    /// A password is saved for the device: with a code to ask for, the password field may stay
+    /// empty and the saved one is used.
+    var hasSavedPassword = false
 
     let onCancel: () -> Void
-    let onConnect: (String) -> Void
+    /// The password (empty: use the saved one) and, when asked for, the code.
+    let onConnect: (String, String?) -> Void
 
+    @State private var code = ""
     @State private var hasSubmitted = false
 
+    private var passwordIsOptional: Bool { asksForCode && hasSavedPassword }
+
     private var canConnect: Bool {
-        !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasPassword = !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasPassword || passwordIsOptional else { return false }
+        return !asksForCode || SessionConnection.validCode(code) != nil
     }
 
     private func submit() {
         guard canConnect, !hasSubmitted else { return }
         hasSubmitted = true
         let submittedPassword = password
+        let submittedCode = asksForCode ? SessionConnection.validCode(code) : nil
         password = ""
-        onConnect(submittedPassword)
+        code = ""
+        onConnect(submittedPassword, submittedCode)
         isPresented = false
     }
 
     private func cancel() {
         password = ""
+        code = ""
         onCancel()
         isPresented = false
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Password Required")
+            Text(asksForCode ? "Password and Code Required" : "Password Required")
                 .font(.headline)
 
-            SecureField("Password", text: $password)
+            if asksForCode {
+                Text("This KVM has two-factor sign-in on. Enter the 6-digit code from your authenticator app.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            SecureField(passwordIsOptional ? "Password (blank uses the saved one)" : "Password", text: $password)
                 .textFieldStyle(.roundedBorder)
+
+            if asksForCode {
+                TextField("6-digit code", text: $code)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.body.monospacedDigit())
+            }
 
             Toggle("Save password for this device", isOn: $savePassword)
 
@@ -132,6 +159,7 @@ struct PasswordPromptSheet: View {
         }
         .onDisappear {
             password = ""
+            code = ""
         }
     }
 }

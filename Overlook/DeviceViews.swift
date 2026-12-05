@@ -79,16 +79,23 @@ struct DeviceMenuTitle: Equatable {
 /// name's baseline. The placeholder, and a device shown by its address alone, are drawn as before.
 final class DevicePopUpCell: NSPopUpButtonCell {
     /// The rows after the placeholder, as the button holds them.
-    var titles: [DeviceMenuTitle] = []
+    var titles: [DeviceMenuTitle] = [] {
+        didSet {
+            titlesByItemIndex = Dictionary(uniqueKeysWithValues: titles.enumerated().map { ($0.offset + 1, $0.element) })
+        }
+    }
+
+    /// The rows by the index of their menu item, for a menu whose rows are not one run after a
+    /// placeholder (the EDID picker's). Items without an entry are drawn as plain titles.
+    var titlesByItemIndex: [Int: DeviceMenuTitle] = [:]
 
     /// Room at the right of the closed pop-up for its arrows; the address ends just left of them.
     static let arrowsWidth: CGFloat = 26
 
     /// The selected row when it has an address to put on the right.
     private var selectedRow: DeviceMenuTitle? {
-        let index = indexOfSelectedItem - 1
-        guard titles.indices.contains(index), titles[index].address != nil else { return nil }
-        return titles[index]
+        guard let row = titlesByItemIndex[indexOfSelectedItem], row.address != nil else { return nil }
+        return row
     }
 
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
@@ -256,19 +263,24 @@ final class DeviceEditModel: ObservableObject {
     @Published var newPort = ""
     /// Why the last address typed was refused.
     @Published private(set) var problem: String?
+    /// "Always type slowly to this KVM": every paste and snippet to it goes with `slow=true`.
+    /// Kept on this Mac (`SlowTypingPreferences`), not on the KVM; Save writes it.
+    @Published var alwaysTypesSlowly: Bool
 
     let device: KVMDevice
     /// The saved device other than this one that has an address, if any.
     private let owner: (DeviceAddress) -> KVMDevice?
 
     static let namePrompt = "Leave empty to show the address"
+    static let typeSlowlyTitle = "Always type slowly to this KVM"
 
-    init(device: KVMDevice, owner: @escaping (DeviceAddress) -> KVMDevice? = { _ in nil }) {
+    init(device: KVMDevice, alwaysTypesSlowly: Bool = false, owner: @escaping (DeviceAddress) -> KVMDevice? = { _ in nil }) {
         self.device = device
         self.owner = owner
         name = device.nickname ?? ""
         addresses = device.addresses
         selection = nil
+        self.alwaysTypesSlowly = alwaysTypesSlowly
     }
 
     /// `−` removes the selected address, never the last one.
@@ -282,6 +294,19 @@ final class DeviceEditModel: ObservableObject {
     /// What Save writes: the nickname (nil shows the address) and the addresses in order.
     var result: (nickname: String?, addresses: [DeviceAddress]) {
         (DeviceNaming.cleanNickname(name), addresses)
+    }
+
+    /// The `overlook://` link that connects to this KVM, by the name as typed (its address while
+    /// the name is empty); nil for a device that is not saved, which a link cannot reach.
+    var link: String? {
+        guard device.isSaved else { return nil }
+        return OverlookLink.connectLink(name: OverlookLink.linkName(nickname: name, device: device))
+    }
+
+    func copyLink(to pasteboard: NSPasteboard = .general) {
+        guard let link else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(link, forType: .string)
     }
 
     func beginAddingAddress() {
@@ -437,6 +462,39 @@ struct DeviceEditSheet: View {
                     Text(problem)
                         .font(.caption)
                         .foregroundStyle(.red)
+                }
+            }
+
+            Toggle(DeviceEditModel.typeSlowlyTitle, isOn: $model.alwaysTypesSlowly)
+                .toggleStyle(.checkbox)
+                .help("Every paste and snippet to this KVM is typed more slowly, for BIOS and boot screens that drop keys typed at full speed. Kept on this Mac.")
+
+            // Opens Overlook and connects to this KVM, from Shortcuts, a script or a browser.
+            if let link = model.link {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Link")
+                        .font(.subheadline)
+
+                    HStack {
+                        Text(link)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color(nsColor: .textBackgroundColor))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color(nsColor: .separatorColor))
+                            )
+
+                        Button("Copy Link") { model.copyLink() }
+                    }
                 }
             }
 

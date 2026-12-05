@@ -34,6 +34,51 @@ struct OCRManagerTests {
         }
     }
 
+    // MARK: - Region passes on an unchanged screen
+
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
+    }
+
+    @Test func anUnchangedFrameReusesTheLastRegions() async throws {
+        let runs = Counter()
+        let ocr = OCRManager(regionDetector: { _ in
+            runs.add()
+            return [TextRegion(text: "ls", boundingBox: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), confidence: 1)]
+        })
+
+        let first = try await ocr.detectTextRegions(in: try SnippetFrames.frame(width: 64, height: 64, whiteRows: 10))
+        let second = try await ocr.detectTextRegions(in: try SnippetFrames.frame(width: 64, height: 64, whiteRows: 10))
+
+        #expect(runs.count == 1)
+        #expect(second.map(\.text) == first.map(\.text))
+        #expect(ocr.recognizedRegions.map(\.text) == ["ls"])
+    }
+
+    @Test func aChangedFrameIsReadAgain() async throws {
+        let runs = Counter()
+        let ocr = OCRManager(regionDetector: { _ in runs.add(); return [] })
+
+        _ = try await ocr.detectTextRegions(in: try SnippetFrames.frame(width: 64, height: 64, whiteRows: 10))
+        _ = try await ocr.detectTextRegions(in: try SnippetFrames.frame(width: 64, height: 64, whiteRows: 11))
+
+        #expect(runs.count == 2)
+    }
+
+    @Test func oneChangedPixelChangesTheChecksum() throws {
+        let frame = try SnippetFrames.frame(width: 64, height: 64, whiteRows: 10)
+        let before = try #require(FrameChecksum.of(frame))
+        CVPixelBufferLockBaseAddress(frame, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(frame)).assumingMemoryBound(to: UInt8.self)
+        base[40 * CVPixelBufferGetBytesPerRow(frame) + 33 * 4] ^= 0x01
+        CVPixelBufferUnlockBaseAddress(frame, [])
+
+        #expect(FrameChecksum.of(frame) != before)
+    }
+
     @Test func textFoundIsReturnedAndProcessingEnds() async throws {
         let ocr = OCRManager(lineReader: { _ in ["Hello", "world"] })
         let text = try await ocr.recognizeText(at: CGPoint(x: 0.5, y: 0.5), in: try Self.frame())

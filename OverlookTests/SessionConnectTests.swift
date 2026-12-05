@@ -61,6 +61,20 @@ struct SessionConnectTests {
         #expect(link.steps.first == .signIn(host: "192.0.2.51", password: "hunter2"))
     }
 
+    @Test func aDeviceWantingACodeAsksForOne() async {
+        let link = RecordingSessionLink()
+        link.signInError = KVMError.twoFactorRequired
+        let session = makeSession(link)
+
+        let outcome = await session.connect(to: Fixtures.device())
+
+        guard case .needsTwoFactorCode = outcome else {
+            Issue.record("Expected a code prompt, got \(outcome)")
+            return
+        }
+        #expect(session.connection.connectedDevice == nil)
+    }
+
     @Test func aRefusedSignInAsksForAPasswordAndStartsNothing() async {
         let link = RecordingSessionLink()
         link.signInError = KVMError.authenticationFailed
@@ -76,6 +90,39 @@ struct SessionConnectTests {
         #expect(signedIn == false)
         #expect(link.steps == [.signIn(host: "192.0.2.10", password: nil)])
         #expect(session.connection.connectedDevice == nil)
+    }
+
+    @Test func aTypedPasswordTurnedDownSaysSoWhenThePromptReopens() async {
+        let link = RecordingSessionLink()
+        link.signInError = KVMError.authenticationFailed
+        let session = makeSession(link)
+
+        let outcome = await session.connect(to: Fixtures.device(), password: "wrong", savePassword: true)
+
+        guard case .needsPassword = outcome else {
+            Issue.record("Expected a password prompt, got \(outcome)")
+            return
+        }
+        #expect(outcome.rejectionNote(typedPassword: true, typedCode: false) == "The password was not accepted.")
+        // The first prompt, with nothing typed yet, has no note.
+        #expect(outcome.rejectionNote(typedPassword: false, typedCode: false) == nil)
+    }
+
+    @Test func aTypedCodeTurnedDownSaysSoWhenThePromptReopens() async {
+        let link = RecordingSessionLink()
+        link.signInError = KVMError.twoFactorRequired
+        let session = makeSession(link)
+
+        let outcome = await session.connect(to: Fixtures.device(), password: "hunter2", twoFactorCode: "654321")
+
+        guard case .needsTwoFactorCode = outcome else {
+            Issue.record("Expected a code prompt, got \(outcome)")
+            return
+        }
+        #expect(outcome.rejectionNote(typedPassword: true, typedCode: true) == "The password or the authenticator code was not accepted.")
+        // A password typed without a code (Quick Connect to a two-factor KVM) is the first ask for one.
+        #expect(outcome.rejectionNote(typedPassword: true, typedCode: false) == nil)
+        #expect(ConsoleSession.ConnectOutcome.cancelled.rejectionNote(typedPassword: true, typedCode: true) == nil)
     }
 
     @Test func aChangedCertificateIsReportedWithItsFingerprint() async {
@@ -153,6 +200,204 @@ struct SessionConnectTests {
         await session.shutDownForTermination()
 
         #expect(link.steps.last == .shutDown)
+    }
+
+    // MARK: - Reconnecting
+
+    @Test func aReconnectWithATokenTheDeviceTakesRestartsTheStream() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.54"))
+        let connectCount = session.connectCount
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .restarted = outcome else {
+            Issue.record("Expected a restart, got \(outcome)")
+            return
+        }
+        #expect(Array(link.steps.suffix(2)) == [.checkToken, .restartStream(host: "192.0.2.54", reason: "Reconnect button")])
+        #expect(session.connectCount == connectCount)
+    }
+
+    @Test func aReconnectWithAForgottenTokenGoesThroughTheConnectPath() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.55"))
+        let before = link.steps.count
+        // kvmd restarted and forgot the token; a saved password signs back in.
+        link.rejectsToken = true
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .signedInAgain(.connected(let device, nil)) = outcome else {
+            Issue.record("Expected a new sign-in, got \(outcome)")
+            return
+        }
+        #expect(device.host == "192.0.2.55")
+        #expect(Array(link.steps.dropFirst(before)) == [
+            .checkToken,
+            .signIn(host: "192.0.2.55", password: nil),
+            .startInput,
+            .startStream(host: "192.0.2.55"),
+        ])
+    }
+
+    @Test func aReconnectWithAForgottenTokenAndNoSavedPasswordAsksForOne() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.56"))
+        link.rejectsToken = true
+        link.signInError = KVMError.authenticationFailed
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .signedInAgain(.needsPassword) = outcome else {
+            Issue.record("Expected a password prompt, got \(outcome)")
+            return
+        }
+        #expect(link.steps.last == .signIn(host: "192.0.2.56", password: nil))
+        // The session stays as it was until the password is given.
+        #expect(session.connection.connectedDevice?.host == "192.0.2.56")
+    }
+
+    /// The device at `host` now presents another certificate than the pinned one, as a request
+    /// through the session's client would have found.
+    private func certificateChanges(at host: String) throws {
+        let trust = catalog.trustStore
+        trust.adoptPin(TestCertificates.kvmFingerprint, host: host, port: 443)
+        _ = trust.evaluate(try TestCertificates.presented(TestCertificates.other), host: host, port: 443)
+    }
+
+    @Test func aReconnectThatMeetsAChangedCertificateEndsTheSessionAndAsks() async throws {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.57"))
+        try certificateChanges(at: "192.0.2.57")
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .certificateChanged = outcome else {
+            Issue.record("Expected a certificate change, got \(outcome)")
+            return
+        }
+        // Nothing more goes to the device: no stream restart, and the session ends as Disconnect does.
+        #expect(Array(link.steps.suffix(3)) == [.checkToken, .hangUp, .stopInput])
+        #expect(session.connection.connectedDevice == nil)
+        #expect(session.certificateChange?.host == "192.0.2.57")
+        #expect(session.certificateChange?.fingerprint == TestCertificates.otherFingerprint)
+        #expect(session.certificateChange?.device.host == "192.0.2.57")
+
+        session.clearCertificateChange()
+        #expect(session.certificateChange == nil)
+    }
+
+    @Test func theStreamsRetriesHandAChangedCertificateToTheSession() async throws {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.58"))
+        #expect(session.webRTCManager.certificateMismatch?() == nil)
+        try certificateChanges(at: "192.0.2.58")
+
+        let mismatch = try #require(session.webRTCManager.certificateMismatch?())
+        #expect(mismatch.actual == TestCertificates.otherFingerprint)
+        session.webRTCManager.onCertificateChanged?(mismatch)
+
+        #expect(session.connection.connectedDevice == nil)
+        #expect(session.certificateChange?.fingerprint == TestCertificates.otherFingerprint)
+    }
+
+    @Test func aChangedCertificateAtAnotherAddressLeavesTheSessionAlone() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.59"))
+
+        session.certificateChanged(DeviceTrustStore.Mismatch(host: "192.0.2.60", port: 443, expected: "aa", actual: "bb"))
+
+        #expect(session.connection.connectedDevice?.host == "192.0.2.59")
+        #expect(session.certificateChange == nil)
+    }
+
+    @Test func aSignInAgainThatMeetsAChangedCertificateEndsTheSession() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+        _ = await session.connect(to: Fixtures.device(host: "192.0.2.61"))
+        link.rejectsToken = true
+        link.signInError = KVMError.certificateChanged(host: "192.0.2.61", port: 443, fingerprint: "ff")
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .signedInAgain(.certificateChanged(let host, _, let fingerprint)) = outcome else {
+            Issue.record("Expected a certificate change, got \(outcome)")
+            return
+        }
+        #expect(host == "192.0.2.61")
+        #expect(fingerprint == "ff")
+        // Not left connected while the window asks: it says Disconnected and means it.
+        #expect(session.connection.connectedDevice == nil)
+        #expect(Array(link.steps.suffix(2)) == [.hangUp, .stopInput])
+    }
+
+    @Test func aReconnectWithNothingConnectedDoesNothing() async {
+        let link = RecordingSessionLink()
+        let session = makeSession(link)
+
+        let outcome = await session.reconnect(reason: "Reconnect button")
+
+        guard case .notConnected = outcome else {
+            Issue.record("Expected nothing to reconnect, got \(outcome)")
+            return
+        }
+        #expect(link.steps.isEmpty)
+    }
+}
+
+/// How the app's link asks whether the device has forgotten the session's token: `api/auth/check`,
+/// with only an auth rejection counting (`SessionConnection.isAuthRejection`). The device is a stub.
+@MainActor
+@Suite("Reconnect token check")
+struct ReconnectTokenCheckTests {
+    let scratch = ScratchDefaults()
+
+    private func isRejected(answering response: StubDevice.Response?) async throws -> Bool {
+        let stub = StubDevice { _ in
+            guard let response else { throw URLError(.timedOut) }
+            return response
+        }
+        let session = ConsoleSession(
+            catalog: Fixtures.catalog(scratch),
+            defaults: scratch.defaults,
+            link: RecordingSessionLink(),
+            connectionLog: .inMemory()
+        )
+        session.connection.glkvmClient = try stub.makeClient()
+        let rejected = await LiveSessionLink().isTokenRejected(session)
+        #expect(stub.requests(to: "/api/auth/check").count == 1)
+        return rejected
+    }
+
+    @Test func aRejectionCounts() async throws {
+        #expect(try await isRejected(answering: ConnectPasswordTests.unauthorized))
+        #expect(try await isRejected(answering: StubDevice.Response(status: 403, body: Data())))
+    }
+
+    @Test func anAcceptedTokenDoesNot() async throws {
+        #expect(try await isRejected(answering: .ok()) == false)
+    }
+
+    @Test func aDeviceThatCannotAnswerDoesNot() async throws {
+        #expect(try await isRejected(answering: StubDevice.Response(status: 502, body: Data())) == false)
+        #expect(try await isRejected(answering: nil) == false)
+    }
+
+    @Test func noClientDoesNot() async {
+        let session = ConsoleSession(
+            catalog: Fixtures.catalog(scratch),
+            defaults: scratch.defaults,
+            link: RecordingSessionLink(),
+            connectionLog: .inMemory()
+        )
+        #expect(await LiveSessionLink().isTokenRejected(session) == false)
     }
 }
 
@@ -262,6 +507,167 @@ struct ConnectPasswordTests {
         #expect(credentials.deletedPasswords.isEmpty)
         #expect(credentials.savedPasswords.isEmpty)
         #expect(credentials.passwords[key] == "right")
+    }
+
+    // MARK: - Two-factor sign-in
+
+    /// A device with two-factor sign-in on, whose token has expired: it signs in only with
+    /// `password` followed by `code` in `passwd`, as its own login page sends them.
+    nonisolated static func device(twoFactorPassword password: String, code: String) -> StubDevice {
+        StubDevice { request in
+            switch request.path {
+            case "/api/auth/check":
+                return Self.unauthorized
+            case "/api/2fa/is_enabled":
+                return .ok(.object(["enabled": .bool(true)]))
+            case "/api/auth/login":
+                guard request.bodyText.contains("\r\n\(password)\(code)\r\n") else { return Self.unauthorized }
+                return .ok(.object(["token": .string("fresh-token")]))
+            default:
+                return .ok()
+            }
+        }
+    }
+
+    @Test func withTwoFactorOnAPasswordAloneAsksForTheCode() async {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+
+        await #expect(throws: KVMError.twoFactorRequired) {
+            try await makeConnection(to: stub).connectToDevice(Fixtures.device(host: stub.host), password: "hunter2")
+        }
+        #expect(stub.requests(to: "/api/auth/login").isEmpty)
+    }
+
+    @Test func thePasswordAndCodeSignInAndOnlyThePasswordIsSaved() async throws {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+
+        let connected = try await makeConnection(to: stub).connectToDevice(
+            Fixtures.device(host: stub.host),
+            password: "hunter2",
+            savePassword: true,
+            twoFactorCode: "123 456"
+        )
+
+        #expect(connected.authToken == "fresh-token")
+        #expect(credentials.passwords[key] == "hunter2")
+    }
+
+    @Test func aSavedPasswordAndATypedCodeSignIn() async throws {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+        credentials.passwords[FakeCredentialStore.key(host: stub.host, port: 443)] = "hunter2"
+
+        let connected = try await makeConnection(to: stub).connectToDevice(Fixtures.device(host: stub.host), twoFactorCode: "123456")
+
+        #expect(connected.authToken == "fresh-token")
+    }
+
+    @Test func aWrongCodeAsksAgainAndKeepsTheSavedPassword() async {
+        let stub = Self.device(twoFactorPassword: "hunter2", code: "123456")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+        credentials.passwords[key] = "hunter2"
+
+        await #expect(throws: KVMError.twoFactorRequired) {
+            try await makeConnection(to: stub).connectToDevice(Fixtures.device(host: stub.host), twoFactorCode: "654321")
+        }
+        #expect(credentials.deletedPasswords.isEmpty)
+        #expect(credentials.passwords[key] == "hunter2")
+    }
+
+    @Test func aCodeIsSixDigits() {
+        #expect(SessionConnection.validCode("123456") == "123456")
+        #expect(SessionConnection.validCode(" 123 456 ") == "123456")
+        #expect(SessionConnection.validCode("12345") == nil)
+        #expect(SessionConnection.validCode("12345a") == nil)
+        #expect(SessionConnection.validCode("１２３４５６") == nil)
+        #expect(SessionConnection.validCode(nil) == nil)
+    }
+
+    // MARK: - A token the device still takes
+
+    /// A device that still takes `old-token`, and signs in with `password` alone. `loginFails`
+    /// stands for a device that cannot answer the sign-in.
+    nonisolated static func device(takingTokenAndPassword password: String, loginFails: Bool = false) -> StubDevice {
+        StubDevice { request in
+            switch request.path {
+            case "/api/auth/login":
+                if loginFails { return StubDevice.Response(status: 502, body: Data()) }
+                guard request.bodyText.contains("\r\n\(password)\r\n") else { return Self.unauthorized }
+                return .ok(.object(["token": .string("fresh-token")]))
+            default:
+                return .ok()
+            }
+        }
+    }
+
+    private func connect(
+        to stub: StubDevice,
+        password: String?,
+        savePassword: Bool
+    ) async throws -> KVMDevice {
+        try await makeConnection(to: stub).connectToDevice(
+            Fixtures.device(host: stub.host, authToken: "old-token"),
+            password: password,
+            savePassword: savePassword
+        )
+    }
+
+    @Test func aTypedPasswordIsCheckedAndSavedWhenTheTokenIsStillGood() async throws {
+        let stub = Self.device(takingTokenAndPassword: "hunter2")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+
+        let connected = try await connect(to: stub, password: "hunter2", savePassword: true)
+
+        #expect(stub.requests(to: "/api/auth/check").count == 1)
+        #expect(stub.requests(to: "/api/auth/login").count == 1)
+        #expect(credentials.savedPasswords == [key])
+        #expect(credentials.passwords[key] == "hunter2")
+        // The new token is the one kept, with the device.
+        #expect(connected.authToken == "fresh-token")
+        #expect(credentials.token(host: stub.host, port: 443) == "fresh-token")
+    }
+
+    @Test func aWrongTypedPasswordIsReportedEvenWhenTheTokenIsStillGood() async {
+        let stub = Self.device(takingTokenAndPassword: "right")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+        credentials.passwords[key] = "right"
+        let connection = makeConnection(to: stub)
+
+        await #expect(throws: KVMError.authenticationFailed) {
+            try await connection.connectToDevice(
+                Fixtures.device(host: stub.host, authToken: "old-token"),
+                password: "wrong",
+                savePassword: true
+            )
+        }
+
+        #expect(credentials.savedPasswords.isEmpty)
+        #expect(credentials.deletedPasswords.isEmpty)
+        #expect(credentials.passwords[key] == "right")
+        #expect(connection.connectedDevice == nil)
+    }
+
+    @Test func aTypedPasswordThatCannotBeCheckedIsNotSavedAndTheTokenIsKept() async throws {
+        let stub = Self.device(takingTokenAndPassword: "hunter2", loginFails: true)
+
+        let connected = try await connect(to: stub, password: "hunter2", savePassword: true)
+
+        #expect(stub.requests(to: "/api/auth/login").count == 1)
+        #expect(credentials.savedPasswords.isEmpty)
+        #expect(connected.authToken == "old-token")
+    }
+
+    @Test func noTypedPasswordOrSaveOffLeavesAGoodTokenAlone() async throws {
+        let cases: [(password: String?, save: Bool)] = [(nil, true), ("", true), ("hunter2", false)]
+        for (password, save) in cases {
+            let stub = Self.device(takingTokenAndPassword: "hunter2")
+
+            let connected = try await connect(to: stub, password: password, savePassword: save)
+
+            #expect(stub.requests(to: "/api/auth/login").isEmpty)
+            #expect(connected.authToken == "old-token")
+        }
+        #expect(credentials.savedPasswords.isEmpty)
     }
 
     @Test func anUnreachableDeviceIsNotAskedAnything() async {

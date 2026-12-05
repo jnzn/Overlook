@@ -86,10 +86,11 @@ struct KVMDeviceUpdate: Equatable {
 final class KVMDeviceManager: NSObject, ObservableObject {
     @Published var availableDevices: [KVMDevice] = []
     @Published var isScanning = false
+    /// How far the running scan has got, for the Connections panel; nil when no scan is running.
+    @Published private(set) var scanProgress: ScanProgress?
     /// The networks the running scan sweeps, in CIDR form (`192.168.0.0/24`), as its start is
     /// logged. Empty when no scan is running, or when the Mac has no network to sweep.
-    @Published private(set) var scanRanges: [String] = []
-    @Published var scanProgress: Double = 0.0
+    var scanRanges: [String] { scanProgress?.networks.map(\.cidr) ?? [] }
     @Published var autoScanEnabled: Bool = false
 
     /// Announces removed and forgotten devices. The catalog does not know which sessions exist,
@@ -103,12 +104,25 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     let deviceUpdates = PassthroughSubject<KVMDeviceUpdate, Never>()
     
     private var networkMonitor: NWPathMonitor?
-    private var scanTimer: Timer?
 
     // The running scan and its generation. Results are only published when the generation still
     // matches, so a cancelled scan never overwrites the device list after the fact.
     private var scanTask: Task<Void, Never>?
+    /// Takes the sweep's reports into `scanProgress`, in the order the sweep made them.
+    private var scanReportTask: Task<Void, Never>?
+    /// The running scan's progress as of its latest report. `scanProgress` follows it at most
+    /// every `scanProgressInterval`: the sweep reports dozens of addresses a second, and every
+    /// window's view is worked out again on each change.
+    private var liveScanProgress: ScanProgress?
+    private var scanProgressPublish: Task<Void, Never>?
+    private static let scanProgressInterval: Duration = .milliseconds(100)
     private var scanGeneration = 0
+
+    /// What one of a scan's sources returned.
+    private enum ScanSourceResult: Sendable {
+        case bonjour([KVMDevice])
+        case sweep([KVMDevice])
+    }
 
     /// One record per host:port, written by versions before devices had several addresses.
     /// Read once to migrate, then left as it is, so going back to an earlier build still finds
@@ -190,33 +204,60 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         scanGeneration += 1
         let generation = scanGeneration
         isScanning = true
-        scanProgress = 0.0
         let pinnedDevices = availableDevices.filter { $0.id.hasPrefix("manual-") || $0.isSaved }
         availableDevices = pinnedDevices
 
         let interfaces = discovery.interfaces()
         let sweepHosts = LocalSweep.hosts(for: interfaces)
-        scanRanges = LocalSweep.ranges(for: interfaces).map(\.cidr)
+        liveScanProgress = ScanProgress(
+            ranges: LocalSweep.ranges(for: interfaces),
+            sweptAddresses: sweepHosts,
+            bonjourBrowses: Self.bonjourServiceTypes.count
+        )
+        scanProgress = liveScanProgress
         logScanStart(interfaces: interfaces)
         let started = Date()
         let discovery = discovery
         let scanLog = scanLog
 
+        // The sweep reports each address and HTTP check as it goes; they reach the panel in order.
+        let (reports, reporter) = AsyncStream.makeStream(of: DiscoverySweep.Report.self)
+        scanReportTask = Task { @MainActor [weak self] in
+            for await report in reports {
+                guard let self, self.scanGeneration == generation else { return }
+                self.noteSweepReport(report, pinned: pinnedDevices)
+            }
+        }
+
         // Bonjour and the sweep side by side. Cancelling this task cancels each of
         // them: the Bonjour browsers stop, the sweep starts no new connect or probe, and probes in
         // flight are cancelled with their requests.
         scanTask = Task { [weak self] in
-            await withTaskGroup(of: [KVMDevice].self) { group in
+            await withTaskGroup(of: ScanSourceResult.self) { group in
                 for type in Self.bonjourServiceTypes {
-                    group.addTask { await discovery.bonjour(type: type) }
+                    group.addTask { .bonjour(await discovery.bonjour(type: type)) }
                 }
-                group.addTask { await discovery.sweep(hosts: sweepHosts) }
+                group.addTask {
+                    let found = await discovery.sweep(hosts: sweepHosts) { reporter.yield($0) }
+                    reporter.finish()
+                    return .sweep(found)
+                }
 
                 var allDevices: [KVMDevice] = []
-                for await devices in group {
+                for await result in group {
                     if Task.isCancelled {
                         group.cancelAll()
                         return
+                    }
+                    let devices: [KVMDevice]
+                    let isBonjour: Bool
+                    switch result {
+                    case .bonjour(let found):
+                        devices = found
+                        isBonjour = true
+                    case .sweep(let found):
+                        devices = found
+                        isBonjour = false
                     }
                     allDevices.append(contentsOf: devices)
 
@@ -224,6 +265,10 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                     await MainActor.run {
                         guard let self, self.scanGeneration == generation else { return }
                         self.availableDevices = Self.scanListing(pinned: pinnedDevices, found: found)
+                        // The sweep's finds come in its reports, one at a time.
+                        if isBonjour {
+                            self.noteBonjourBrowseEnded(found: devices, pinned: pinnedDevices)
+                        }
                     }
                 }
 
@@ -235,13 +280,43 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 }
             }
         }
+    }
 
-        // Update progress
-        scanTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.scanProgress < 0.9 else { return }
-                self.scanProgress += 0.05
+    /// One of the sweep's reports, into the scan's progress. A KVM it found is listed as saved
+    /// when a device in `pinned` has its address.
+    private func noteSweepReport(_ report: DiscoverySweep.Report, pinned: [KVMDevice]) {
+        switch report {
+        case .addressDone(let address):
+            liveScanProgress?.addressDone(address)
+        case .checkQueued:
+            liveScanProgress?.checkQueued()
+        case .checkDone(let device):
+            liveScanProgress?.checkDone()
+            if let device {
+                liveScanProgress?.noteFound(device, listedAs: DiscoveredMerge.listedAs(device, among: pinned))
             }
+        }
+        scheduleScanProgressPublish()
+    }
+
+    /// A Bonjour browse has ended with the KVMs in `found`.
+    private func noteBonjourBrowseEnded(found: [KVMDevice], pinned: [KVMDevice]) {
+        liveScanProgress?.bonjourBrowseEnded()
+        for device in found {
+            liveScanProgress?.noteFound(device, listedAs: DiscoveredMerge.listedAs(device, among: pinned))
+        }
+        scheduleScanProgressPublish()
+    }
+
+    /// Publishes `liveScanProgress` once `scanProgressInterval` has passed, unless a publish is
+    /// already waiting, which will take this change with it.
+    private func scheduleScanProgressPublish() {
+        guard scanProgressPublish == nil else { return }
+        scanProgressPublish = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.scanProgressInterval)
+            guard let self, !Task.isCancelled else { return }
+            self.scanProgressPublish = nil
+            self.scanProgress = self.liveScanProgress
         }
     }
 
@@ -301,11 +376,13 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     private func finishScan() {
         scanTask = nil
+        scanReportTask?.cancel()
+        scanReportTask = nil
+        scanProgressPublish?.cancel()
+        scanProgressPublish = nil
         isScanning = false
-        scanRanges = []
-        scanProgress = 1.0
-        scanTimer?.invalidate()
-        scanTimer = nil
+        liveScanProgress = nil
+        scanProgress = nil
     }
 
     /// The services of `type` that resolve to an address and answer there as a GLKVM, the same
@@ -589,7 +666,11 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     /// The /24 sweep, in `DiscoverySweep`'s two stages: a TCP connect to every swept host's
     /// ports, then HTTP probes on the ports that accepted.
-    nonisolated static func scanKnownPorts(hosts: [String], session: URLSession) async -> [KVMDevice] {
+    nonisolated static func scanKnownPorts(
+        hosts: [String],
+        session: URLSession,
+        report: @escaping @Sendable (DiscoverySweep.Report) -> Void
+    ) async -> [KVMDevice] {
         guard !hosts.isEmpty else { return [] }
         let started = Date()
         let targets = DiscoverySweep.targets(hosts: hosts, ports: Self.sweptPorts)
@@ -600,7 +681,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             },
             probe: { target in
                 await DiscoveryHTTPProbe(session: session).identify(host: target.host, port: target.port)
-            }
+            },
+            report: report
         )
         guard !Task.isCancelled else { return outcome.found }
         let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
@@ -788,6 +870,22 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         deviceRemovals.send(.forgotten(id: forgottenID, addresses: addresses))
     }
 
+    /// After a factory reset: the KVM has a new password and a new certificate, so the device's
+    /// token, saved password and certificate pin are deleted at each of its addresses. The saved
+    /// device itself, its name and addresses, stays.
+    func forgetSignInAndCertificate(of device: KVMDevice) {
+        let addresses = savedDevice(containing: device.address)?.addresses ?? device.addresses
+        for address in Set(addresses + [device.address]) {
+            credentials.deleteToken(host: address.host, port: address.port)
+            credentials.deletePassword(host: address.host, port: address.port)
+            trustStore.reset(host: address.host, port: address.port)
+        }
+        for index in availableDevices.indices where availableDevices[index].id == device.id {
+            availableDevices[index].authToken = ""
+        }
+        clog.notice(.device, "Forgot the sign-in and certificate of \(device.displayName) after its factory reset")
+    }
+
     /// The listed entry at `address`: the one using it, else the one that has it among its
     /// addresses.
     func device(at address: DeviceAddress) -> KVMDevice? {
@@ -887,8 +985,9 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     /// The Edit sheet's Save: the nickname (nil shows the address) and the address list, in
     /// order. A device that is not saved yet is saved by this. An address new to the device gets
-    /// the device's token under its own host:port, unless that already has one. Nothing stored
-    /// for a removed address is deleted.
+    /// the device's certificate pin and token under its own host:port, unless it already has its
+    /// own. A removed address loses its token and saved password, unless another saved device
+    /// still has it (`forgetCredentials`).
     @discardableResult
     func saveEdits(of device: KVMDevice, nickname: String?, addresses: [DeviceAddress]) -> KVMDevice? {
         var unique: [DeviceAddress] = []
@@ -927,7 +1026,10 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         let token = device.authToken.isEmpty
             ? resolveToken(for: [device.address] + previousAddresses)
             : device.authToken
-        copyToken(token, to: unique.filter { !previousAddresses.contains($0) })
+        let added = unique.filter { !previousAddresses.contains($0) }
+        carryPin(from: [device.address] + previousAddresses, to: added)
+        copyToken(token, to: added)
+        forgetCredentials(of: previousAddresses.filter { !unique.contains($0) }, keepingThoseIn: current)
 
         let entry = makeDevice(from: record, token: token)
         let replaced = device.id == entry.id ? [] : [device.id]
@@ -946,6 +1048,32 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
         return ""
+    }
+
+    /// Deletes the token and saved password stored under each of `addresses` that no device in
+    /// `devices` still has. They used to stay: if another KVM later answered at that address and
+    /// its changed certificate was accepted, this device's token and password went to it. The
+    /// certificate pin is kept, so that KVM's certificate is reported as a change rather than
+    /// trusted. A session connected through a removed address keeps the token it holds.
+    private func forgetCredentials(of addresses: [DeviceAddress], keepingThoseIn devices: [StoredDevice]) {
+        for address in addresses where !devices.contains(where: { $0.addresses.contains(address) }) {
+            credentials.deleteToken(host: address.host, port: address.port)
+            credentials.deletePassword(host: address.host, port: address.port)
+        }
+    }
+
+    /// Gives each of `addresses` that has no pin of its own the certificate pin of the first of
+    /// `sources` that has one. The device's token is copied to a new address and its saved
+    /// password is tried there; without this, the first connection to that address would accept
+    /// whatever certificate it was shown and send them both to it. With it, a certificate other
+    /// than the device's is a mismatch, and nothing is sent.
+    private func carryPin(from sources: [DeviceAddress], to addresses: [DeviceAddress]) {
+        guard let pin = sources.lazy.compactMap({ self.trustStore.pinnedFingerprint(host: $0.host, port: $0.port) }).first else {
+            return
+        }
+        for address in addresses where trustStore.adoptPin(pin, host: address.host, port: address.port) {
+            clog.info(.device, "\(DeviceTrustStore.key(host: address.host, port: address.port)) is held to the device's pinned certificate \(DeviceTrustStore.display(pin))")
+        }
     }
 
     /// Gives each of `addresses` that has no token of its own a copy of `token`.
@@ -967,6 +1095,154 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             }
         }
         return nil
+    }
+
+    // MARK: - Finding a device that moved
+
+    /// What a search for a saved device found.
+    enum MovedDeviceSearch: Equatable {
+        /// It answers at `address`, presenting the certificate pinned for it (`pin`).
+        case found(DeviceAddress, pin: String)
+        /// Not at any of `searched`, each a line such as "192.168.0.0/24 (this Mac's network)".
+        case notFound(searched: [String])
+        /// No certificate is on record for it (one the system trusts is never pinned), so no
+        /// host can be told to be it.
+        case noCertificateOnRecord
+        /// Every choice was off or had nothing to search.
+        case nothingToSearch
+    }
+
+    /// Where a search for a moved device may look, as the operator ticked them.
+    struct MovedDeviceSearchOptions: Equatable, Sendable {
+        /// The device's other saved addresses (a Tailscale name, say), each checked directly.
+        var otherAddresses = true
+        /// Bonjour and the sweep of this Mac's Ethernet and Wi-Fi networks, as Scan does.
+        var macNetworks = true
+        /// The /24 around the address the device was last reached at, over whatever route
+        /// reaches it (a Tailscale subnet route, a VPN), when it is a LAN address outside this
+        /// Mac's networks.
+        var aroundLastAddress = true
+    }
+
+    /// What each search choice would cover for `device`, last reached at `lastAddress`, for the
+    /// Search for KVM panel.
+    struct MovedDeviceSearchChoices: Equatable {
+        var otherAddresses: [DeviceAddress]
+        /// This Mac's swept ranges, in CIDR form; Bonjour is asked as well.
+        var macRanges: [String]
+        /// The /24 around the last address, or nil when it is not a LAN address or is one of
+        /// `macRanges` already.
+        var aroundLastRange: String?
+        /// Why `aroundLastRange` is nil, for the panel.
+        var aroundLastNote: String?
+    }
+
+    func searchChoices(for device: KVMDevice, lastAddress: DeviceAddress) -> MovedDeviceSearchChoices {
+        let macRanges = LocalSweep.ranges(for: discovery.interfaces()).map(\.cidr)
+        let around = LocalSweep.range(around: lastAddress.host)
+        let aroundRange = around.flatMap { macRanges.contains($0.cidr) ? nil : $0.cidr }
+        let note: String?
+        if let around, macRanges.contains(around.cidr) {
+            note = "\(around.cidr) is this Mac's network"
+        } else if around == nil {
+            note = "\(lastAddress.host) isn't a local network address"
+        } else {
+            note = nil
+        }
+        return MovedDeviceSearchChoices(
+            otherAddresses: device.addresses.filter { $0 != lastAddress },
+            macRanges: macRanges,
+            aroundLastRange: aroundRange,
+            aroundLastNote: note
+        )
+    }
+
+    /// Looks for `device`, last reached at `lastAddress` (its address in use when nil), by its
+    /// pinned certificate, where `options` allow: its other saved addresses first, then the
+    /// GLKVMs Bonjour and a sweep find on this Mac's networks and around its last address. Each
+    /// host is sent nothing but the TLS handshake. Used when a device stops answering, as after
+    /// a firmware update that brings it back with a new DHCP lease.
+    func searchForMoved(
+        _ device: KVMDevice,
+        lastAddress: DeviceAddress? = nil,
+        options: MovedDeviceSearchOptions = MovedDeviceSearchOptions()
+    ) async -> MovedDeviceSearch {
+        let pins = Set(device.addresses.compactMap { trustStore.pinnedFingerprint(host: $0.host, port: $0.port) })
+        guard !pins.isEmpty else { return .noCertificateOnRecord }
+        let last = lastAddress ?? device.address
+        let choices = searchChoices(for: device, lastAddress: last)
+        let discovery = discovery
+        var searched: [String] = []
+        clog.notice(.device, "Searching for \(device.displayName) by its certificate")
+
+        if options.otherAddresses, !choices.otherAddresses.isEmpty {
+            for address in choices.otherAddresses {
+                if let print = await discovery.certificateFingerprint(host: address.host, port: address.port),
+                   pins.contains(print) {
+                    clog.notice(.device, "\(device.displayName) answers at its other address \(address.labelWithTag)")
+                    return .found(address, pin: print)
+                }
+            }
+            searched.append(choices.otherAddresses.count == 1
+                ? "its other address, \(choices.otherAddresses[0].labelWithTag)"
+                : "its other addresses")
+        }
+
+        var hosts: [String] = []
+        if options.macNetworks {
+            hosts += LocalSweep.hosts(for: discovery.interfaces())
+            searched += choices.macRanges.map { "\($0) (this Mac's network)" }
+            searched.append("Bonjour on this Mac's network")
+        }
+        if options.aroundLastAddress, let range = choices.aroundLastRange,
+           let around = LocalSweep.range(around: last.host) {
+            let already = Set(hosts)
+            hosts += around.hosts.filter { $0 != last.host && !already.contains($0) }
+            searched.append("\(range) (around its last address)")
+        }
+        guard options.macNetworks || !hosts.isEmpty else {
+            return searched.isEmpty ? .nothingToSearch : .notFound(searched: searched)
+        }
+
+        let asksBonjour = options.macNetworks
+        let sweepHosts = hosts
+        let found: [KVMDevice] = await withTaskGroup(of: [KVMDevice].self) { group in
+            if asksBonjour {
+                for type in Self.bonjourServiceTypes {
+                    group.addTask { await discovery.bonjour(type: type) }
+                }
+            }
+            if !sweepHosts.isEmpty {
+                group.addTask { await discovery.sweep(hosts: sweepHosts) { _ in } }
+            }
+            var all: [KVMDevice] = []
+            for await devices in group { all.append(contentsOf: devices) }
+            return all
+        }
+        var checked = Set<DeviceAddress>()
+        for candidate in found where !device.addresses.contains(candidate.address) {
+            guard checked.insert(candidate.address).inserted, !Task.isCancelled else { continue }
+            if let print = await discovery.certificateFingerprint(host: candidate.host, port: candidate.port),
+               pins.contains(print) {
+                clog.notice(.device, "Found \(device.displayName) at \(DeviceTrustStore.key(host: candidate.host, port: candidate.port)): its certificate matches")
+                return .found(candidate.address, pin: print)
+            }
+        }
+        clog.notice(.device, "Did not find \(device.displayName) in \(searched.joined(separator: "; ")): none of \(checked.count) KVM(s) found presents its certificate")
+        return .notFound(searched: searched)
+    }
+
+    /// `address`, where a search found the device presenting `pin`, becomes its last-used
+    /// address: held to that pin (replacing a stale pin another device left there), given the
+    /// device's token, and its saved password is tried there as under any of its addresses. The
+    /// old addresses stay; Edit removes them.
+    @discardableResult
+    func relocate(_ device: KVMDevice, to address: DeviceAddress, pin: String) -> KVMDevice? {
+        if trustStore.pinnedFingerprint(host: address.host, port: address.port) != pin {
+            trustStore.reset(host: address.host, port: address.port)
+            _ = trustStore.adoptPin(pin, host: address.host, port: address.port)
+        }
+        return link(address, of: device, to: device)
     }
 
     // MARK: - Linking a new address to a saved device
@@ -1211,8 +1487,86 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     
     deinit {
         scanTask?.cancel()
+        scanReportTask?.cancel()
+        scanProgressPublish?.cancel()
         networkMonitor?.cancel()
-        scanTimer?.invalidate()
+    }
+}
+
+// MARK: - Sync between Macs
+
+extension KVMDeviceManager {
+    /// Each saved device as `savedDevicesKey` stores it, by id, for Sync between Macs
+    /// (`SettingsSync`). The capabilities, a set, are put in order, so the same device always
+    /// reads the same.
+    func syncedDeviceRecords() -> [String: JSONValue] {
+        var records: [String: JSONValue] = [:]
+        for device in readStoredDevices() {
+            if let value = Self.syncValue(of: device) {
+                records[device.id] = value
+            }
+        }
+        return records
+    }
+
+    /// Sync between Macs: stores each of `records` (a saved device's stored record, by id) in
+    /// place of the device with that id, or as a new one, and drops the devices `removedIDs`
+    /// names. A record this build can't read leaves its device as it is. The list follows, and
+    /// so does any window connected to a changed device, as after the Edit sheet; a token or
+    /// saved password under an address no saved device has any more is deleted, as when an
+    /// address is removed by hand. Pins sync on their own.
+    func applySyncedDeviceRecords(_ records: [String: JSONValue], removing removedIDs: Set<String>) {
+        let current = readStoredDevices()
+        var incoming: [String: StoredDevice] = [:]
+        for (id, value) in records where !removedIDs.contains(id) {
+            guard let data = try? JSONEncoder().encode(value),
+                  let device = try? JSONDecoder().decode(StoredDevice.self, from: data),
+                  device.id == id else { continue }
+            incoming[id] = device
+        }
+
+        var updated: [StoredDevice] = []
+        var changed: [StoredDevice] = []
+        var replaced: [StoredDevice] = []
+        for device in current where !removedIDs.contains(device.id) {
+            guard let replacement = incoming.removeValue(forKey: device.id) else {
+                updated.append(device)
+                continue
+            }
+            updated.append(replacement)
+            if Self.syncValue(of: replacement) != Self.syncValue(of: device) {
+                changed.append(replacement)
+                replaced.append(device)
+            }
+        }
+        for id in incoming.keys.sorted() {
+            guard let device = incoming[id] else { continue }
+            updated.append(device)
+            changed.append(device)
+        }
+        let removed = current.filter { removedIDs.contains($0.id) }
+        guard !changed.isEmpty || !removed.isEmpty else { return }
+
+        writeStoredDevices(updated)
+        forgetCredentials(of: (removed + replaced).flatMap(\.addresses), keepingThoseIn: updated)
+        let removedEntries = Set(removed.map(\.id))
+        availableDevices.removeAll { removedEntries.contains($0.id) }
+        for device in changed {
+            let entry = makeDevice(from: device)
+            list(entry, replacing: [])
+            deviceUpdates.send(KVMDeviceUpdate(device: entry, replacedIDs: []))
+        }
+    }
+
+    /// A stored record as JSON. Generic so it can take `StoredDevice`, which is private to the
+    /// class.
+    private static func syncValue<Record: Encodable>(of device: Record) -> JSONValue? {
+        guard let data = try? JSONEncoder().encode(device),
+              case .object(var object)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        if case .array(let capabilities)? = object["capabilities"] {
+            object["capabilities"] = .array(capabilities.sorted { ($0.stringValue ?? "") < ($1.stringValue ?? "") })
+        }
+        return JSONValue.object(object).syncNormalized
     }
 }
 
@@ -1224,8 +1578,16 @@ protocol ScanDiscovery: Sendable {
     func interfaces() -> [IPv4Interface]
     /// The GLKVMs among the Bonjour services of `type` (one of `bonjourServiceTypes`).
     func bonjour(type: String) async -> [KVMDevice]
-    /// The GLKVMs among `hosts`, swept on `sweptPorts`.
-    func sweep(hosts: [String]) async -> [KVMDevice]
+    /// The GLKVMs among `hosts`, swept on `sweptPorts`, telling `report` of each address and
+    /// HTTP check as it goes (`DiscoverySweep.run`).
+    func sweep(hosts: [String], report: @escaping @Sendable (DiscoverySweep.Report) -> Void) async -> [KVMDevice]
+    /// The SHA-256 fingerprint of the certificate `host:port` presents, in `DeviceTrustStore`'s
+    /// form, or nil when it presents none. Only the TLS handshake: nothing is sent to the host.
+    func certificateFingerprint(host: String, port: Int) async -> String?
+}
+
+extension ScanDiscovery {
+    func certificateFingerprint(host: String, port: Int) async -> String? { nil }
 }
 
 /// The network: Bonjour and the /24 sweep, each probed with `DiscoveryHTTPProbe`.
@@ -1274,8 +1636,43 @@ struct LiveScanDiscovery: ScanDiscovery {
         await KVMDeviceManager.discoverBonjour(type: type, session: Self.probeSession)
     }
 
-    func sweep(hosts: [String]) async -> [KVMDevice] {
-        await KVMDeviceManager.scanKnownPorts(hosts: hosts, session: Self.probeSession)
+    func sweep(hosts: [String], report: @escaping @Sendable (DiscoverySweep.Report) -> Void) async -> [KVMDevice] {
+        await KVMDeviceManager.scanKnownPorts(hosts: hosts, session: Self.probeSession, report: report)
+    }
+
+    func certificateFingerprint(host: String, port: Int) async -> String? {
+        guard let url = URL(string: "https://\(host):\(port)/") else { return nil }
+        let catcher = CertificateCatcher()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 4
+        let session = URLSession(configuration: config, delegate: catcher, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        // The handshake is cancelled once the certificate is read, so the request is never sent.
+        _ = try? await session.data(from: url)
+        return catcher.fingerprint
+    }
+
+    /// Reads the leaf certificate's fingerprint from a server-trust challenge and cancels it.
+    private final class CertificateCatcher: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var caught: String?
+        var fingerprint: String? { lock.withLock { caught } }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               let trust = challenge.protectionSpace.serverTrust,
+               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first {
+                let print = DeviceTrustStore.fingerprint(of: leaf)
+                lock.withLock { caught = print }
+            }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
     }
 }
 
@@ -1463,6 +1860,9 @@ enum KVMError: Error, LocalizedError, Equatable, CustomStringConvertible {
     case deviceNotFound
     case connectionFailed
     case authenticationFailed
+    /// The device has two-factor sign-in on: a password and a 6-digit authenticator code are
+    /// needed (or the ones given were turned down).
+    case twoFactorRequired
     case unsupportedCapability
     case networkUnavailable
     /// The device presented a certificate other than the one pinned on first connection.
@@ -1476,6 +1876,8 @@ enum KVMError: Error, LocalizedError, Equatable, CustomStringConvertible {
             return "Failed to connect to KVM device"
         case .authenticationFailed:
             return "Authentication failed"
+        case .twoFactorRequired:
+            return "The password or the authenticator code was not accepted"
         case .unsupportedCapability:
             return "Device does not support this capability"
         case .networkUnavailable:

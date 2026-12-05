@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 @testable import Overlook
 
@@ -169,6 +170,8 @@ final class RecordingSessionLink: ConsoleSessionLink {
         case signIn(host: String, password: String?)
         case startInput
         case startStream(host: String)
+        case checkToken
+        case restartStream(host: String, reason: String)
         case hangUp
         case stopInput
         case shutDown
@@ -191,6 +194,10 @@ final class RecordingSessionLink: ConsoleSessionLink {
     var signInError: Error?
     /// Thrown from `startStream`.
     var streamError: Error?
+    /// What `isTokenRejected` answers: whether the device has forgotten the session's token.
+    var rejectsToken = false
+    /// The client a sign-in gives the session; one for the device's own address when nil.
+    var client: (() throws -> GLKVMClient)?
     /// Runs inside `signIn`, before it returns or throws: while the connect is under way.
     var duringSignIn: (@MainActor (ConsoleSession) async -> Void)?
 
@@ -206,7 +213,7 @@ final class RecordingSessionLink: ConsoleSessionLink {
         ))
     }
 
-    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool) async throws -> KVMDevice {
+    func signIn(_ session: ConsoleSession, to device: KVMDevice, password: String?, savePassword: Bool, twoFactorCode: String?) async throws -> KVMDevice {
         record(.signIn(host: device.host, password: password), session)
         await duringSignIn?(session)
         if let signInError { throw signInError }
@@ -218,7 +225,7 @@ final class RecordingSessionLink: ConsoleSessionLink {
             saved.id = "saved-\(device.host)-\(device.port)"
         }
         session.connection.connectedDevice = saved
-        session.connection.glkvmClient = try GLKVMClient(device: saved)
+        session.connection.glkvmClient = try client?() ?? GLKVMClient(device: saved)
         return saved
     }
 
@@ -229,6 +236,15 @@ final class RecordingSessionLink: ConsoleSessionLink {
     func startStream(_ session: ConsoleSession, to device: KVMDevice) async throws {
         record(.startStream(host: device.host), session)
         if let streamError { throw streamError }
+    }
+
+    func isTokenRejected(_ session: ConsoleSession) async -> Bool {
+        record(.checkToken, session)
+        return rejectsToken
+    }
+
+    func restartStream(_ session: ConsoleSession, to device: KVMDevice, reason: String) async {
+        record(.restartStream(host: device.host, reason: reason), session)
     }
 
     func hangUp(_ session: ConsoleSession) {
@@ -270,6 +286,8 @@ final class StubDevice: @unchecked Sendable {
     struct Response: Sendable {
         var status = 200
         var body: Data
+        /// Sent besides `Content-Type: application/json`.
+        var headers: [String: String] = [:]
 
         /// kvmd's success envelope: `{"ok": true, "result": …}`.
         static func ok(_ result: JSONValue = .object([:])) -> Response {
@@ -423,7 +441,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             url: url,
             statusCode: response.status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": "application/json"].merging(response.headers) { _, extra in extra }
         )!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.body)
@@ -655,4 +673,156 @@ enum TestKeyboardLayouts {
         isASCIICapable: false,
         plain: table(["ё1234567890-=", "йцукенгшщзхъ\\", "фывапролджэ", "ячсмитьбю."])
     )
+}
+
+// MARK: - EDID decoding
+
+/// What an EDID's base block says about the monitor: the manufacturer code, the name and the
+/// preferred timing. Catalog labels are built from these facts, and the EDID generator's tests
+/// read its output back with it.
+struct DecodedEDID: Equatable {
+    /// The three-letter PNP manufacturer code from bytes 8–9 (e.g. "AOC").
+    let manufacturer: String
+    /// The monitor name descriptor (tag 0xFC), trimmed, or nil when the EDID has none.
+    let name: String?
+    /// The preferred timing: the first detailed timing descriptor.
+    let width: Int
+    let height: Int
+    let refreshHz: Double
+    let interlaced: Bool
+    /// The preferred timing's pixel clock in kHz, and its total pixels per line and lines per frame.
+    let pixelClockKHz: Int
+    let hTotal: Int
+    let vTotal: Int
+
+    /// Decodes `bytes` (at least the 128-byte base block), or nil when there is no detailed timing.
+    init?(_ bytes: [UInt8]) {
+        guard bytes.count >= 128 else { return nil }
+        let code = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
+        manufacturer = String([10, 5, 0].map { shift in
+            Character(UnicodeScalar(UInt8((code >> shift) & 0x1f) + 64))
+        })
+
+        var timing: (width: Int, height: Int, refresh: Double, interlaced: Bool, clock: Int, hTotal: Int, vTotal: Int)?
+        var name: String?
+        for offset in [54, 72, 90, 108] {
+            let d = Array(bytes[offset..<(offset + 18)]) // swiftlint:disable:this identifier_name
+            let pixelClock = Int(d[0]) | Int(d[1]) << 8 // in 10 kHz units; 0 means a text/other descriptor
+            if pixelClock != 0 {
+                guard timing == nil else { continue }
+                let hActive = Int(d[2]) | Int(d[4] & 0xf0) << 4
+                let hBlank = Int(d[3]) | Int(d[4] & 0x0f) << 8
+                let vActive = Int(d[5]) | Int(d[7] & 0xf0) << 4
+                let vBlank = Int(d[6]) | Int(d[7] & 0x0f) << 8
+                let refresh = Double(pixelClock) * 10_000 / Double((hActive + hBlank) * (vActive + vBlank))
+                timing = (hActive, vActive, refresh, d[17] & 0x80 != 0, pixelClock * 10, hActive + hBlank, vActive + vBlank)
+            } else if d[3] == 0xfc, name == nil {
+                let text = d[5..<18].prefix { $0 != 0x0a }
+                name = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard let timing else { return nil }
+        self.name = name
+        width = timing.width
+        height = timing.height
+        refreshHz = timing.refresh
+        interlaced = timing.interlaced
+        pixelClockKHz = timing.clock
+        hTotal = timing.hTotal
+        vTotal = timing.vTotal
+    }
+}
+
+/// The bytes of a hex blob in the catalog's format: two-digit hex bytes separated by whitespace.
+func edidBytes(_ blob: String) -> [UInt8] {
+    blob.split(whereSeparator: { $0.isWhitespace }).compactMap { UInt8($0, radix: 16) }
+}
+
+// MARK: - Synthetic frames
+
+/// Small pixel buffers with a known pattern, for the recorder, the cropper and screenshots: each
+/// luma (or BGRA) value says where in the frame it came from, so a crop can be checked by reading
+/// its first pixel.
+enum SyntheticFrames {
+    /// The luma at (x, y): distinct along a row and down a column for small frames.
+    static func luma(x: Int, y: Int) -> UInt8 {
+        UInt8(truncatingIfNeeded: x &+ 3 &* y)
+    }
+
+    /// The Cb/Cr pair at chroma position (x, y), one per 2 × 2 luma block.
+    static func chroma(x: Int, y: Int) -> (cb: UInt8, cr: UInt8) {
+        (UInt8(truncatingIfNeeded: 5 &* x &+ y), UInt8(truncatingIfNeeded: x &+ 7 &* y))
+    }
+
+    /// The BGRA pixel at (x, y): blue is x, green is y (each mod 256), red 0x40, opaque.
+    static func bgra(x: Int, y: Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8) {
+        (UInt8(truncatingIfNeeded: x), UInt8(truncatingIfNeeded: y), 0x40, 0xff)
+    }
+
+    /// A `width` × `height` buffer in `format` (NV12 in either range, or 32BGRA) filled with the
+    /// pattern; nil for another format or if it can't be made.
+    static func pixelBuffer(
+        width: Int,
+        height: Int,
+        format: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    ) -> CVPixelBuffer? {
+        var created: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attributes as CFDictionary, &created) == kCVReturnSuccess,
+              let buffer = created else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+
+        switch format {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            guard let lumaBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+                  let chromaBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+            let lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            for y in 0..<height {
+                let row = (lumaBase + y * lumaStride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<width {
+                    row[x] = luma(x: x, y: y)
+                }
+            }
+            let chromaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+            for y in 0..<CVPixelBufferGetHeightOfPlane(buffer, 1) {
+                let row = (chromaBase + y * chromaStride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<CVPixelBufferGetWidthOfPlane(buffer, 1) {
+                    let pair = chroma(x: x, y: y)
+                    row[2 * x] = pair.cb
+                    row[2 * x + 1] = pair.cr
+                }
+            }
+        case kCVPixelFormatType_32BGRA:
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            for y in 0..<height {
+                let row = (base + y * stride).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<width {
+                    let pixel = bgra(x: x, y: y)
+                    row[4 * x] = pixel.b
+                    row[4 * x + 1] = pixel.g
+                    row[4 * x + 2] = pixel.r
+                    row[4 * x + 3] = pixel.a
+                }
+            }
+        default:
+            return nil
+        }
+        return buffer
+    }
+
+    /// The byte at (x, y) of `plane` (0 for a packed buffer), or nil outside it.
+    static func byte(in buffer: CVPixelBuffer, plane: Int, x: Int, y: Int) -> UInt8? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, plane) : CVPixelBufferGetBaseAddress(buffer) else {
+            return nil
+        }
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) : CVPixelBufferGetBytesPerRow(buffer)
+        let rows = planar ? CVPixelBufferGetHeightOfPlane(buffer, plane) : CVPixelBufferGetHeight(buffer)
+        guard x >= 0, y >= 0, y < rows, x < stride else { return nil }
+        return base.load(fromByteOffset: y * stride + x, as: UInt8.self)
+    }
 }

@@ -190,8 +190,10 @@ final class OCRSnippet: ObservableObject {
 // MARK: - From the view to the video
 
 /// Where a drag on the video lands in the video. The video is letterboxed into the view (black
-/// bars on the sides or top and bottom), so a point in the view is first clamped to the part the
-/// video fills and then measured against it. Shared by the capture region and the OCR snippet.
+/// bars on the sides or top and bottom), or placed at exact scale with black all round for a
+/// Fit this Mac size (`VideoPlacement`), so a point in the view is first clamped to the part the
+/// video fills and then measured against it. Shared by the capture region, the OCR snippet and
+/// the mouse (`InputManager.videoContentRect`).
 enum VideoSelectionGeometry {
     /// The rect a `videoSize` picture fills inside a view of `viewSize`, keeping its aspect ratio
     /// and centred. Both sizes must be non-zero.
@@ -210,20 +212,39 @@ enum VideoSelectionGeometry {
         }
     }
 
-    /// The letterboxed rect; the whole view until the stream's size is known, and `.zero` for an
-    /// empty view.
-    static func contentRect(viewSize: CGSize, videoSize: CGSize?) -> CGRect {
+    /// The rect a `videoSize` picture covers at `pointsPerPixel` view points per video pixel,
+    /// centred in `viewSize`, its origin on a whole device pixel at `backingScale` (the odd pixel
+    /// of black goes right and down).
+    static func exactRect(viewSize: CGSize, videoSize: CGSize, pointsPerPixel: CGFloat, backingScale: CGFloat) -> CGRect {
+        let width = videoSize.width * pointsPerPixel
+        let height = videoSize.height * pointsPerPixel
+        let scale = max(backingScale, 1)
+        let x = ((viewSize.width - width) / 2 * scale).rounded(.down) / scale
+        let y = ((viewSize.height - height) / 2 * scale).rounded(.down) / scale
+        return CGRect(x: max(0, x), y: max(0, y), width: width, height: height)
+    }
+
+    /// The rect the video fills: letterboxed, or at exact scale for `.exact`; the whole view
+    /// until the stream's size is known, and `.zero` for an empty view.
+    static func contentRect(viewSize: CGSize, videoSize: CGSize?, placement: VideoPlacement = .fit) -> CGRect {
         guard viewSize.width > 0, viewSize.height > 0 else { return .zero }
         guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
             return CGRect(origin: .zero, size: viewSize)
         }
-        return letterboxedRect(viewSize: viewSize, videoSize: videoSize)
+        switch placement {
+        case .fit:
+            return letterboxedRect(viewSize: viewSize, videoSize: videoSize)
+        case let .exact(pointsPerPixel, backingScale):
+            return exactRect(viewSize: viewSize, videoSize: videoSize, pointsPerPixel: pointsPerPixel, backingScale: backingScale)
+        }
     }
 
     /// The rubber band from `start` to `current`, in view points, clamped to the video so the
     /// black bars cannot be selected. Nil for an empty view.
-    static func selectionRect(from start: CGPoint, to current: CGPoint, viewSize: CGSize, videoSize: CGSize?) -> CGRect? {
-        let content = contentRect(viewSize: viewSize, videoSize: videoSize)
+    static func selectionRect(
+        from start: CGPoint, to current: CGPoint, viewSize: CGSize, videoSize: CGSize?, placement: VideoPlacement = .fit
+    ) -> CGRect? {
+        let content = contentRect(viewSize: viewSize, videoSize: videoSize, placement: placement)
         guard content.width > 0, content.height > 0 else { return nil }
         func clamp(_ point: CGPoint) -> CGPoint {
             CGPoint(
@@ -237,8 +258,8 @@ enum VideoSelectionGeometry {
     }
 
     /// View points → frame fractions (origin top-left, the frame's own orientation).
-    static func normalizedRegion(forViewRect rect: CGRect, viewSize: CGSize, videoSize: CGSize?) -> CGRect {
-        let content = contentRect(viewSize: viewSize, videoSize: videoSize)
+    static func normalizedRegion(forViewRect rect: CGRect, viewSize: CGSize, videoSize: CGSize?, placement: VideoPlacement = .fit) -> CGRect {
+        let content = contentRect(viewSize: viewSize, videoSize: videoSize, placement: placement)
         guard content.width > 0, content.height > 0 else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
         return CGRect(
             x: (rect.minX - content.minX) / content.width,
@@ -249,8 +270,8 @@ enum VideoSelectionGeometry {
     }
 
     /// View points → video pixels (origin top-left), unrounded.
-    static func videoPixelRect(forViewRect rect: CGRect, viewSize: CGSize, videoSize: CGSize) -> CGRect {
-        let region = normalizedRegion(forViewRect: rect, viewSize: viewSize, videoSize: videoSize)
+    static func videoPixelRect(forViewRect rect: CGRect, viewSize: CGSize, videoSize: CGSize, placement: VideoPlacement = .fit) -> CGRect {
+        let region = normalizedRegion(forViewRect: rect, viewSize: viewSize, videoSize: videoSize, placement: placement)
         return CGRect(
             x: region.minX * videoSize.width,
             y: region.minY * videoSize.height,

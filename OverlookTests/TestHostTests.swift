@@ -35,6 +35,8 @@ struct TestHostTests {
         #expect(app.kvmDeviceManager.credentials is InMemoryDeviceCredentials)
         #expect(app.kvmDeviceManager.trustStore === DeviceTrustStore.shared)
         #expect(app.menuBarAgent == nil)
+        // Nothing reads or writes the sync file in iCloud Drive.
+        #expect(app.settingsSync == nil)
         // The window it opened is not a console: no session was made for it.
         #expect(app.sessionRegistry.allSessions.isEmpty)
     }

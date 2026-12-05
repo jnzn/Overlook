@@ -18,6 +18,8 @@ final class SessionRegistry: ObservableObject {
 
     /// The device catalog every session shares.
     let catalog: KVMDeviceManager
+    /// The latest picture of each connected KVM's screen, for the menu-bar popover.
+    let thumbnails: ScreenThumbnailStore
 
     /// Opens one more console window. The app delegate has no way to open a SwiftUI window
     /// itself, so a window hands over its `openWindow` action when it appears.
@@ -37,6 +39,8 @@ final class SessionRegistry: ObservableObject {
     ) {
         self.catalog = catalog
         self.sessionFactory = makeSession
+        thumbnails = ScreenThumbnailStore(catalog: catalog)
+        thumbnails.attach(to: self)
     }
 
     /// Every session quitting has to shut down: the open windows' and any still waiting for theirs.
@@ -110,6 +114,16 @@ final class SessionRegistry: ObservableObject {
     /// than `excluding`.
     func session(showing device: KVMDevice, excluding: ConsoleSession? = nil) -> ConsoleSession? {
         allSessions.first { $0 !== excluding && $0.isShowing(device) }
+    }
+
+    /// The open window's session connected to `device` through any of its addresses; not one
+    /// still signing in to it. The menu-bar popover marks the device connected, whichever window
+    /// is in front.
+    func session(connectedTo device: KVMDevice) -> ConsoleSession? {
+        sessions.first { session in
+            guard let connected = session.connection.connectedDevice else { return false }
+            return connected.id == device.id || device.includes(connected.address) || connected.includes(device.address)
+        }
     }
 
     /// Where a connect from the menu-bar agent goes.

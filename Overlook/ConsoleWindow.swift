@@ -35,7 +35,8 @@ struct ConsoleWindowRoot: View {
     }
 }
 
-/// The question a window that is recording asks before it closes, and the keys that answer it.
+/// The question a window that is recording or making a time-lapse asks before it closes, and the
+/// keys that answer it.
 ///
 /// Return and Escape both cancel, so no stray key stops a recording; stopping takes a click. A
 /// button has one key equivalent, so Cancel's is Return, which also makes it the default button,
@@ -55,18 +56,41 @@ enum StopRecordingQuestion {
         let answer: Answer
     }
 
-    /// In the order they are added to the alert, which puts the first rightmost.
-    static let buttons = [
-        Button(title: "Cancel", keyEquivalent: "\r", answer: .cancel),
-        Button(title: "Stop recording and close", keyEquivalent: "", answer: .stopRecordingAndClose),
-    ]
+    typealias Running = ConsoleSession.RunningCapture
 
-    static func messageText(deviceName: String) -> String {
-        "\(deviceName) is recording"
+    /// In the order they are added to the alert, which puts the first rightmost.
+    static let buttons = buttons(for: .recording)
+
+    static func buttons(for running: Running) -> [Button] {
+        let stopTitle: String
+        switch running {
+        case .recording: stopTitle = "Stop recording and close"
+        case .timeLapse: stopTitle = "Stop time-lapse and close"
+        case .both: stopTitle = "Stop both and close"
+        }
+        return [
+            Button(title: "Cancel", keyEquivalent: "\r", answer: .cancel),
+            Button(title: stopTitle, keyEquivalent: "", answer: .stopRecordingAndClose),
+        ]
     }
 
-    static func informativeText(deviceName: String) -> String {
-        "Closing this window stops the recording and disconnects from \(deviceName). The recording so far is saved."
+    static func messageText(deviceName: String, running: Running = .recording) -> String {
+        switch running {
+        case .recording: return "\(deviceName) is recording"
+        case .timeLapse: return "\(deviceName) is making a time-lapse"
+        case .both: return "\(deviceName) is recording and making a time-lapse"
+        }
+    }
+
+    static func informativeText(deviceName: String, running: Running = .recording) -> String {
+        switch running {
+        case .recording:
+            return "Closing this window stops the recording and disconnects from \(deviceName). The recording so far is saved."
+        case .timeLapse:
+            return "Closing this window stops the time-lapse and disconnects from \(deviceName). The pictures so far are saved."
+        case .both:
+            return "Closing this window stops the recording and the time-lapse and disconnects from \(deviceName). What they have so far is saved."
+        }
     }
 
     /// The answer a key pressed on the alert gives beyond its buttons' own key equivalents.
@@ -194,20 +218,21 @@ private struct ConsoleWindowAttachment: NSViewRepresentable {
                 // (`ConsoleSession.windowWillClose`), so a close that skips this still gets it.
                 // SwiftUI's own delegate is asked after this, by the interposer.
                 return true
-            case .confirmStopRecording(let deviceName):
-                askToStopRecording(deviceName: deviceName, in: sender)
+            case .confirmStopRecording(let deviceName, let running):
+                askToStopRecording(deviceName: deviceName, running: running, in: sender)
                 return false
             }
         }
 
-        private func askToStopRecording(deviceName: String, in window: NSWindow) {
+        private func askToStopRecording(deviceName: String, running: StopRecordingQuestion.Running, in window: NSWindow) {
             guard window.attachedSheet == nil else { return }
 
             let alert = NSAlert()
-            alert.messageText = StopRecordingQuestion.messageText(deviceName: deviceName)
-            alert.informativeText = StopRecordingQuestion.informativeText(deviceName: deviceName)
+            alert.messageText = StopRecordingQuestion.messageText(deviceName: deviceName, running: running)
+            alert.informativeText = StopRecordingQuestion.informativeText(deviceName: deviceName, running: running)
+            let questionButtons = StopRecordingQuestion.buttons(for: running)
             var buttonsByAnswer: [StopRecordingQuestion.Answer: NSButton] = [:]
-            for question in StopRecordingQuestion.buttons {
+            for question in questionButtons {
                 let button = alert.addButton(withTitle: question.title)
                 // Set rather than left to NSAlert: its "Cancel" title rule gives that button Escape
                 // in place of the Return a first button would get, leaving no default button at all.
@@ -235,8 +260,8 @@ private struct ConsoleWindowAttachment: NSViewRepresentable {
                     self.questionKeyMonitor = nil
                 }
                 let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                guard StopRecordingQuestion.buttons.indices.contains(index),
-                      StopRecordingQuestion.buttons[index].answer == .stopRecordingAndClose,
+                guard questionButtons.indices.contains(index),
+                      questionButtons[index].answer == .stopRecordingAndClose,
                       let window
                 else { return }
                 self.isFinishingRecording = true

@@ -339,6 +339,6 @@ struct DeviceCatalogTests {
         catalog.cancelScan()
 
         #expect(catalog.isScanning == false)
-        #expect(catalog.scanProgress == 1.0)
+        #expect(catalog.scanProgress == nil)
     }
 }

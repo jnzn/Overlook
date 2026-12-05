@@ -39,6 +39,72 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var config: GLKVMSystemConfig?
     @Published var keymaps: GLKVMHidKeymapsState?
     @Published var streamerState: GLKVMStreamerState?
+    @Published var isCheckingFirmware = false
+    // System and network, each nil until read (or when the KVM doesn't answer for it).
+    @Published var systemTime: GLKVMSystemTime?
+    @Published var timezones: [String] = []
+    @Published var hostname: String?
+    @Published var networkConfig: GLKVMNetworkConfig?
+    /// Why the Ethernet settings weren't read, from the KVM's refusal: "Ethernet service not
+    /// found" on a KVM using Wi-Fi.
+    @Published var networkConfigUnavailable: String?
+    /// Nil on a model without Wi-Fi.
+    @Published var wifi: GLKVMWiFiStatus?
+    /// The networks the last scan found; empty until the operator scans.
+    @Published var wifiNetworks: [GLKVMWiFiNetwork] = []
+    @Published var hasScannedWiFi = false
+    @Published var savedWiFiNetworks: [String] = []
+    @Published var isScanningWiFi = false
+    /// A join, forget or on/off is under way.
+    @Published var isChangingWiFi = false
+    /// What a join is doing, while it runs.
+    @Published var wifiProgress: String?
+    /// The last Wi-Fi scan, change or reply that failed, in words.
+    @Published var wifiError: String?
+    /// The network a join went to when the window lost the KVM and couldn't read its new
+    /// address: Search for KVM is offered.
+    @Published var wifiLostOnJoin: String?
+    @Published var isApplyingNetwork = false
+    @Published var isResettingKVM = false
+    /// The window moves its saved device to `address` after a static-address change: held to
+    /// the device's pin, and connected to there when `connect` is true (the session was on the
+    /// old address).
+    var moveToAddress: ((DeviceAddress, _ connect: Bool) -> Void)?
+    /// The window after a factory reset: disconnect, and forget the device's sign-in and pin.
+    var kvmWasReset: (() -> Void)?
+
+    /// `networkConfigUnavailable` for a KVM that refused its Ethernet settings because it isn't
+    /// using Ethernet.
+    nonisolated static let ethernetNotInUse = "Not in use"
+
+    /// The KVM said it isn't using Ethernet, so Wi-Fi is its only way in.
+    var isEthernetUnused: Bool {
+        networkConfig == nil && networkConfigUnavailable == Self.ethernetNotInUse
+    }
+
+    /// Clears what the Wi-Fi rows found and said, for a fresh load.
+    func resetWiFiSetup() {
+        wifiNetworks = []
+        hasScannedWiFi = false
+        savedWiFiNetworks = []
+        wifiError = nil
+        wifiLostOnJoin = nil
+    }
+
+    /// Where a firmware update started from this panel has got to.
+    @Published var firmwareUpdate: FirmwareUpdatePhase = .idle
+    /// The update itself. Held here, not by the panel's view, so it carries on while the panel is
+    /// closed.
+    var firmwareUpdateTask: Task<Void, Never>?
+    /// The window's Reconnect button, set by the window: once the KVM is back from its restart,
+    /// the update reconnects the session the way that button does, signing in again with a saved
+    /// password or asking for one.
+    var reconnectSession: (() -> Void)?
+    /// The window's Search for KVM, offered when the KVM has not answered for the time its own
+    /// upgrading page allows: it may have come back at another address.
+    var searchForKVM: ((KVMDeviceManager.MovedDeviceSearchOptions) -> Void)?
+    /// What each search choice covers, for the Search for KVM panel.
+    var searchChoices: (() -> KVMDeviceManager.MovedDeviceSearchChoices?)?
 
     // In-flight indicators.
     @Published var isLoading = false
@@ -65,6 +131,9 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var selectedEdidOption: String = "CUSTOMIZE"
     @Published var customEdidDraft: String = ""
     @Published var isProgrammaticEdidSelectionUpdate: Bool = false
+    /// The device's EDID when it is one of Overlook's own that fits neither Fit this Mac entry on
+    /// this screen in this mode: the picker shows it as a disabled "Fitted for another screen" row.
+    @Published var fittedElsewhere: FittedEDID?
 
     // Video quality.
     @Published var selectedVideoQualityPreset: Int = 1
@@ -99,4 +168,26 @@ final class WebUISettingsPanelModel: ObservableObject {
     @Published var streamerQualityText: String = ""
     @Published var streamerH264BitrateText: String = ""
     @Published var streamerH264GopText: String = ""
+}
+
+/// The steps of a firmware update: the KVM downloads the release from GL.iNet, checks and
+/// installs it, and restarts; then the session reconnects.
+enum FirmwareUpdatePhase: Equatable {
+    case idle
+    /// `fraction` is nil until the KVM reports the download's size.
+    case downloading(fraction: Double?)
+    case installing
+    /// The KVM is installing and restarting, since `startedAt`.
+    case restarting(startedAt: Date)
+    case reconnecting
+    case finished(String)
+    case failed(String)
+
+    /// Between the operator's Update and the end of the reconnect.
+    var isBusy: Bool {
+        switch self {
+        case .downloading, .installing, .restarting, .reconnecting: return true
+        case .idle, .finished, .failed: return false
+        }
+    }
 }

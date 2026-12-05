@@ -1,5 +1,8 @@
 import Foundation
 import QuartzCore
+import CoreVideo
+import AppKit
+import simd
 import Testing
 @testable import Overlook
 
@@ -19,6 +22,11 @@ final class FakeVideoTrack: VideoRendererHost {
         added.lazy.compactMap { $0 as? VideoFrameRelay }.first
     }
 
+    /// The manager's video view drawer among the renderers added.
+    var drawer: VideoViewDrawer? {
+        added.lazy.compactMap { $0 as? VideoViewDrawer }.first
+    }
+
     func add(_ renderer: RTCVideoRenderer) {
         added.append(renderer)
     }
@@ -30,6 +38,14 @@ final class FakeVideoTrack: VideoRendererHost {
 
 private func makeFrame() -> RTCVideoFrame {
     RTCVideoFrame(buffer: RTCI420Buffer(width: 2, height: 2), rotation: ._0, timeStampNs: 0)
+}
+
+/// Waits until the work already queued on the main queue has run.
+@MainActor
+private func runQueuedMainWork() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
 }
 
 /// What the manager hangs on a connection's video track, and what a late frame from an old
@@ -48,14 +64,146 @@ struct VideoTrackTeardownTests {
         )
     }
 
-    @Test func aTrackGetsTheVideoViewAndTheManagersRelay() throws {
+    @Test func aTrackGetsADrawerForTheVideoViewAndTheManagersRelay() throws {
         let track = FakeVideoTrack()
         manager.attachVideoTrack(track)
 
         #expect(track.current.count == 2)
         #expect(track.relay != nil)
         let view = try #require(manager.videoView)
-        #expect(track.current.contains { $0 === view })
+        let drawer = try #require(track.drawer)
+        #expect(drawer.videoView === view)
+    }
+
+    @Test func aFrameInAWindowIsDrawnToTheScreenOnceAtItsOwnSize() async throws {
+        try #require(VideoFrameView.isMetalAvailable)
+        let view = try #require(manager.videoView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = view
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(RTCVideoFrame(buffer: RTCI420Buffer(width: 64, height: 36), rotation: ._0, timeStampNs: 0))
+        await runQueuedMainWork()
+
+        #expect(view.drawnFrames == 1)
+        #expect(view.metalLayer?.drawableSize == CGSize(width: 64, height: 36))
+    }
+
+    @Test func aViewInNoWindowDrawsNothingUntilItIsPutInOne() async throws {
+        try #require(VideoFrameView.isMetalAvailable)
+        let view = try #require(manager.videoView)
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 1)
+        #expect(view.drawnFrames == 0)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = view
+        #expect(view.drawnFrames == 1)
+    }
+
+    @Test func aFrameIsDrawnOnce() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+
+        #expect(drawer.drawCount == 1)
+    }
+
+    @Test func framesFasterThanTheMainThreadAreOneDraw() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        for _ in 0..<5 { drawer.renderFrame(makeFrame()) }
+        await runQueuedMainWork()
+
+        #expect(drawer.drawCount == 1)
+    }
+
+    @Test func aHiddenWindowDrawsNothingThenTheLatestFrameOnceShown() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        manager.setVideoVisible(false)
+        for _ in 0..<3 { drawer.renderFrame(makeFrame()) }
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 0)
+
+        manager.setVideoVisible(true)
+        #expect(drawer.drawCount == 1)
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 2)
+    }
+
+    @Test func aDrawScheduledBeforeHidingIsDropped() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        manager.setVideoVisible(false)
+        await runQueuedMainWork()
+
+        #expect(drawer.drawCount == 0)
+    }
+
+    @Test func aTrackAttachedWhileHiddenStartsHidden() async throws {
+        manager.setVideoVisible(false)
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        drawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+        #expect(drawer.drawCount == 0)
+
+        manager.setVideoVisible(true)
+        #expect(drawer.drawCount == 1)
+    }
+
+    @Test func showingWithNoFrameYetDrawsNothing() async throws {
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        let drawer = try #require(track.drawer)
+
+        manager.setVideoVisible(false)
+        manager.setVideoVisible(true)
+
+        #expect(drawer.drawCount == 0)
+    }
+
+    @Test func aRetiredDrawerDrawsNothing() async throws {
+        let old = FakeVideoTrack()
+        manager.attachVideoTrack(old)
+        let oldDrawer = try #require(old.drawer)
+        manager.attachVideoTrack(FakeVideoTrack())  // the next connection's track
+
+        oldDrawer.renderFrame(makeFrame())
+        await runQueuedMainWork()
+
+        #expect(oldDrawer.drawCount == 0)
     }
 
     @Test func replacingTheTrackTakesEveryRendererOffTheOldOne() {
@@ -70,6 +218,24 @@ struct VideoTrackTeardownTests {
         #expect(old.removed.count == addedToOld.count)
         #expect(new.current.count == 2)
         #expect(new.relay !== old.relay)
+    }
+
+    @Test func ocrReadsTheLatestFrameWhenItNeedsIt() throws {
+        // OCR used to have a copy of the frame published 12 times a second; it now reads the one
+        // the capture hub keeps, and only when it runs.
+        let track = FakeVideoTrack()
+        manager.attachVideoTrack(track)
+        #expect(manager.latestPixelBuffer() == nil)
+        #expect(manager.latestFrameSize == nil)
+
+        try #require(track.relay).renderFrame(makeFrame())
+
+        let buffer = try #require(manager.latestPixelBuffer())
+        #expect(CVPixelBufferGetWidth(buffer) == 2)
+        #expect(manager.latestFrameSize == CGSize(width: 2, height: 2))
+
+        manager.disconnect()
+        #expect(manager.latestPixelBuffer() == nil)
     }
 
     @Test func aTeardownTakesEveryRendererOffTheTrack() {
@@ -173,19 +339,71 @@ struct VideoFrameMeterTests {
         #expect(published.allSatisfy { (28...32).contains($0) })
     }
 
-    @Test func framesAreKeptOnlyWhenAskedAndAtMostTwelveASecond() {
-        let meter = VideoFrameMeter()
-        meter.reset(generation: 1)
-        #expect(meter.record(at: 1, generation: 1)?.keepsFrame == false)
+}
 
-        meter.setKeepsFrames(true)
-        var kept = 0
-        for index in 0..<60 {
-            if meter.record(at: 2 + Double(index) / 60, generation: 1)?.keepsFrame == true { kept += 1 }
-        }
-        #expect((11...13).contains(kept))
+/// What the video view draws: the decoder's NV12 buffer with its crop and turn, and the colour
+/// conversion it asks for.
+@Suite("Video frame drawing")
+struct VideoFrameDrawingTests {
+    private func nv12(width: Int, height: Int, fullRange: Bool = false) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let format = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        #expect(CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attributes, &buffer) == kCVReturnSuccess)
+        return try #require(buffer)
+    }
 
-        meter.reset(generation: 2)  // the setting outlives a reconnect
-        #expect(meter.record(at: 5, generation: 2)?.keepsFrame == true)
+    @Test func aDecodersBufferIsDrawnAsItIsWithItsCrop() throws {
+        let buffer = try nv12(width: 1920, height: 1088)
+        let cropped = RTCCVPixelBuffer(pixelBuffer: buffer, adaptedWidth: 1920, adaptedHeight: 1080, cropWidth: 1920, cropHeight: 1080, cropX: 0, cropY: 0)
+        let frame = try #require(DrawableVideoFrame(RTCVideoFrame(buffer: cropped, rotation: ._0, timeStampNs: 0)))
+
+        #expect(frame.pixelBuffer === buffer)
+        #expect(frame.crop == CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        #expect(frame.displaySize == CGSize(width: 1920, height: 1080))
+    }
+
+    @Test func aQuarterTurnSwapsTheSize() throws {
+        let buffer = try nv12(width: 640, height: 480)
+        let frame = try #require(DrawableVideoFrame(RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer), rotation: ._90, timeStampNs: 0)))
+        #expect(frame.quarterTurns == 1)
+        #expect(frame.displaySize == CGSize(width: 480, height: 640))
+    }
+
+    @Test func anI420FrameIsCopiedIntoNV12() throws {
+        let frame = try #require(DrawableVideoFrame(RTCVideoFrame(buffer: RTCI420Buffer(width: 4, height: 2), rotation: ._0, timeStampNs: 0)))
+        #expect(DrawableVideoFrame.isNV12(frame.pixelBuffer))
+        #expect(frame.displaySize == CGSize(width: 4, height: 2))
+    }
+
+    @Test func videoRangeBlackAndWhiteAreBlackAndWhite() {
+        let conversion = YCbCrConversion(matrix: .bt709, fullRange: false)
+        let black = conversion.rgb(y: 16 / 255, cb: 128 / 255, cr: 128 / 255)
+        let white = conversion.rgb(y: 235 / 255, cb: 128 / 255, cr: 128 / 255)
+        #expect(simd_reduce_max(simd_abs(black)) < 0.01)
+        #expect(simd_reduce_min(white) > 0.99)
+    }
+
+    @Test func fullRangeIsNotExpanded() {
+        let conversion = YCbCrConversion(matrix: .bt709, fullRange: true)
+        let grey = conversion.rgb(y: 0.5, cb: 128 / 255, cr: 128 / 255)
+        #expect(abs(grey.x - 0.5) < 0.01 && abs(grey.y - 0.5) < 0.01 && abs(grey.z - 0.5) < 0.01)
+    }
+
+    @Test func bt709AndBt601RedDiffer() {
+        // BT.709 red, video range: Y 63, Cb 102, Cr 240.
+        let red709 = YCbCrConversion(matrix: .bt709, fullRange: false).rgb(y: 63 / 255, cb: 102 / 255, cr: 240 / 255)
+        #expect(red709.x > 0.98 && red709.y < 0.02 && red709.z < 0.02)
+        let red601 = YCbCrConversion(matrix: .bt601, fullRange: false).rgb(y: 63 / 255, cb: 102 / 255, cr: 240 / 255)
+        // Read as BT.601, the same samples come out a duller red.
+        #expect(red601.x < 0.95)
+    }
+
+    @Test func anUntaggedBufferIsBT709AtHDAndBT601Below() throws {
+        #expect(YCbCrConversion(for: try nv12(width: 1280, height: 720)) == YCbCrConversion(matrix: .bt709, fullRange: false))
+        #expect(YCbCrConversion(for: try nv12(width: 640, height: 480)) == YCbCrConversion(matrix: .bt601, fullRange: false))
+        let tagged = try nv12(width: 640, height: 480, fullRange: true)
+        CVBufferSetAttachment(tagged, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        #expect(YCbCrConversion(for: tagged) == YCbCrConversion(matrix: .bt709, fullRange: true))
     }
 }

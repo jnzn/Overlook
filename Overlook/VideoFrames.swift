@@ -3,9 +3,12 @@ import QuartzCore
 #if canImport(WebRTC)
 @preconcurrency import WebRTC
 #endif
+#if canImport(AppKit)
+import AppKit
+#endif
 
-/// When a connection's frames arrive: the last one's time (what freeze detection reads), the frame
-/// rate the stats panel shows, and when a frame was last kept for OCR.
+/// When a connection's frames arrive: the last one's time (what freeze detection reads) and the
+/// frame rate the stats panel shows.
 ///
 /// Frames are counted on libwebrtc's decoder thread and the counts are read and reset on the main
 /// actor, hence the lock. The counts belong to one connection, named by its generation: a frame
@@ -17,12 +20,9 @@ final class VideoFrameMeter: @unchecked Sendable {
     struct Tick: Equatable {
         /// A frame rate to publish, about every half second.
         var fps: Int?
-        /// Whether to keep this frame for OCR (at most 12 a second, and only while asked for).
-        var keepsFrame: Bool
     }
 
     static let fpsPublishInterval: CFTimeInterval = 0.5
-    static let keptFrameInterval: CFTimeInterval = 1.0 / 12.0
 
     private let lock = NSLock()
     private var generation = 0
@@ -30,8 +30,6 @@ final class VideoFrameMeter: @unchecked Sendable {
     private var fpsWindowStart: CFTimeInterval = 0
     private var fpsFrameCount = 0
     private var lastFpsPublish: CFTimeInterval = 0
-    private var keepsFrames = false
-    private var lastKeptFrame: CFTimeInterval = 0
 
     /// When the current connection's last frame arrived, or nil before its first.
     var lastFrameTime: CFTimeInterval? {
@@ -47,13 +45,7 @@ final class VideoFrameMeter: @unchecked Sendable {
             fpsWindowStart = 0
             fpsFrameCount = 0
             lastFpsPublish = 0
-            lastKeptFrame = 0
         }
-    }
-
-    /// Whether frames are kept for OCR. Left alone by `reset`: the setting outlives a reconnect.
-    func setKeepsFrames(_ keeps: Bool) {
-        lock.withLock { keepsFrames = keeps }
     }
 
     /// Counts a frame from `generation`'s track that arrived at `now`; nil, and nothing counted,
@@ -68,7 +60,7 @@ final class VideoFrameMeter: @unchecked Sendable {
             }
             fpsFrameCount += 1
 
-            var tick = Tick(fps: nil, keepsFrame: false)
+            var tick = Tick(fps: nil)
             if now - lastFpsPublish >= Self.fpsPublishInterval {
                 let elapsed = now - fpsWindowStart
                 if elapsed > 0 {
@@ -77,10 +69,6 @@ final class VideoFrameMeter: @unchecked Sendable {
                 fpsWindowStart = now
                 fpsFrameCount = 0
                 lastFpsPublish = now
-            }
-            if keepsFrames, now - lastKeptFrame >= Self.keptFrameInterval {
-                lastKeptFrame = now
-                tick.keepsFrame = true
             }
             return tick
         }
@@ -135,6 +123,81 @@ final class VideoFrameRelay: NSObject, RTCVideoRenderer, @unchecked Sendable {
 
     func retire() {
         lock.withLock { isRetired = true }
+    }
+}
+
+/// Hands each of one connection's frames to the video view, which draws it once, on the main
+/// thread (`VideoFrameView`). Frames that come faster than the main thread takes them are one
+/// draw, of the latest. The frame is only held here on libwebrtc's decoder thread; turning it
+/// into something drawable waits for the draw, so a frame that is never drawn (the window can't
+/// be seen) costs nothing.
+///
+/// Like `VideoFrameRelay`, one is made for each connection's track and retired when the track is
+/// let go of: once `retire()` returns, nothing from that track reaches the view.
+final class VideoViewDrawer: NSObject, RTCVideoRenderer, @unchecked Sendable {
+    let videoView: VideoFrameView
+    private let lock = NSLock()
+    private var isRetired = false
+    private var isDrawPending = false
+    /// The window cannot be seen (minimized, on another Space, or covered): frames are kept but
+    /// not drawn.
+    private var isSuspended = false
+    private var latestFrame: RTCVideoFrame?
+    /// Draws done for frames, on the main thread. For tests.
+    @MainActor private(set) var drawCount = 0
+
+    init(videoView: VideoFrameView) {
+        self.videoView = videoView
+        super.init()
+    }
+
+    /// libwebrtc's decoder thread.
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame else { return }
+        let schedulesDraw = lock.withLock { () -> Bool in
+            guard !isRetired else { return false }
+            latestFrame = frame
+            guard !isSuspended, !isDrawPending else { return false }
+            isDrawPending = true
+            return true
+        }
+        guard schedulesDraw else { return }
+        DispatchQueue.main.async { [self] in
+            MainActor.assumeIsolated { drawLatestFrame() }
+        }
+    }
+
+    @MainActor private func drawLatestFrame() {
+        let frame = lock.withLock { () -> RTCVideoFrame? in
+            isDrawPending = false
+            return isRetired || isSuspended ? nil : latestFrame
+        }
+        guard let frame else { return }
+        drawCount += 1
+        if let drawable = DrawableVideoFrame(frame) {
+            videoView.display(drawable)
+        }
+    }
+
+    /// Stops drawing while the window cannot be seen, and draws the latest frame at once when it
+    /// can again. Decoding, and everything else that uses the frames, carries on.
+    @MainActor func setSuspended(_ suspended: Bool) {
+        let drawsNow = lock.withLock { () -> Bool in
+            guard isSuspended != suspended else { return false }
+            isSuspended = suspended
+            return !suspended && latestFrame != nil && !isRetired && !isDrawPending
+        }
+        if drawsNow { drawLatestFrame() }
+    }
+
+    /// The view takes the picture's size from each frame.
+    func setSize(_ size: CGSize) {}
+
+    func retire() {
+        lock.withLock {
+            isRetired = true
+            latestFrame = nil
+        }
     }
 }
 #endif

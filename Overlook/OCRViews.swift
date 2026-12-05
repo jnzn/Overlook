@@ -6,6 +6,8 @@ struct OCRSelectionOverlay: View {
     let selectionRectInView: CGRect?
     let viewSize: CGSize
     let videoSize: CGSize?
+    /// Where the video is drawn: the regions are placed over it.
+    var placement: VideoPlacement = .fit
 
     var body: some View {
         let contentRect = videoContentRect(viewSize: viewSize, videoSize: videoSize)
@@ -37,23 +39,7 @@ struct OCRSelectionOverlay: View {
         guard viewSize.width > 0, viewSize.height > 0 else {
             return CGRect(origin: .zero, size: viewSize)
         }
-
-        guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
-            return CGRect(origin: .zero, size: viewSize)
-        }
-
-        let viewAspect = viewSize.width / viewSize.height
-        let videoAspect = videoSize.width / videoSize.height
-
-        if viewAspect > videoAspect {
-            let contentWidth = viewSize.height * videoAspect
-            let xOffset = (viewSize.width - contentWidth) / 2.0
-            return CGRect(x: xOffset, y: 0, width: contentWidth, height: viewSize.height)
-        } else {
-            let contentHeight = viewSize.width / videoAspect
-            let yOffset = (viewSize.height - contentHeight) / 2.0
-            return CGRect(x: 0, y: yOffset, width: viewSize.width, height: contentHeight)
-        }
+        return VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: videoSize, placement: placement)
     }
 
     private func regionRectInView(_ normalizedVisionRect: CGRect, contentRect: CGRect) -> CGRect {

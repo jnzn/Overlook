@@ -13,6 +13,7 @@ struct WebUISettingsPanel: View {
     @EnvironmentObject var webRTCManager: WebRTCManager
     @EnvironmentObject var inputManager: InputManager
     @EnvironmentObject var connection: SessionConnection
+    @EnvironmentObject var fitThisMac: FitThisMacModel
 
     @Binding var isPresented: Bool
 
@@ -63,9 +64,9 @@ struct WebUISettingsPanel: View {
             case .keyboard:
                 return ["Keymap", "Shortcuts"]
             case .system:
-                return ["Color mode", "Language", "Timezone"]
+                return ["Color mode", "Firmware", "Timezone"]
             case .network:
-                return ["Modify", "Wi-Fi", "Ethernet"]
+                return ["Hostname", "Ethernet", "Wi-Fi", "Hotspot"]
             case .advanced:
                 return ["Reset KVM"]
             }
@@ -82,11 +83,11 @@ struct WebUISettingsPanel: View {
         case .keyboard:
             KeyboardSettingsSection(model: model, isExpanded: $model.isKeyboardExpanded, actions: actions)
         case .system:
-            SystemSettingsSection(isExpanded: $model.isSystemExpanded, actions: actions)
+            SystemSettingsSection(model: model, isExpanded: $model.isSystemExpanded, actions: actions)
         case .network:
-            NetworkSettingsSection(isExpanded: $model.isNetworkExpanded)
+            NetworkSettingsSection(model: model, isExpanded: $model.isNetworkExpanded, actions: actions)
         case .advanced:
-            AdvancedSettingsSection(isExpanded: $model.isAdvancedExpanded, actions: actions)
+            AdvancedSettingsSection(model: model, isExpanded: $model.isAdvancedExpanded, actions: actions)
         }
     }
 
@@ -102,7 +103,8 @@ struct WebUISettingsPanel: View {
             model: model,
             webRTCManager: webRTCManager,
             inputManager: inputManager,
-            connection: connection
+            connection: connection,
+            fitThisMac: fitThisMac
         )
     }
 
@@ -183,7 +185,7 @@ struct WebUISettingsPanel: View {
                     openSettings()
                 }
                 .buttonStyle(.link)
-                .help("Open Overlook's own settings: appearance, audio, capture, input and network")
+                .help("Open Overlook's own settings: appearance, audio, capture, input, snippets and network")
                 Spacer()
             }
             .padding(.horizontal)
@@ -195,6 +197,17 @@ struct WebUISettingsPanel: View {
         }
         .task(id: settingsLoadID) {
             await actions.load()
+        }
+        // The Fit this Mac sizes are measured again as the panel opens, and the picker follows
+        // the window's screen, the screens' changes and the mode.
+        .onAppear {
+            fitThisMac.recompute()
+        }
+        .onChange(of: fitThisMac.areas) { _, _ in
+            actions.resyncFitSelection()
+        }
+        .onChange(of: fitThisMac.mode) { _, _ in
+            actions.resyncFitSelection()
         }
     }
 

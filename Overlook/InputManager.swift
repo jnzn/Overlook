@@ -4,17 +4,22 @@ import CoreGraphics
 import Combine
 import SwiftUI
 import Carbon.HIToolbox
+import ApplicationServices
 
 @MainActor
 class InputManager: ObservableObject {
     /// The app's own chords that keyboard capture keeps rather than sends: ⇧⌘S, ⇧⌘R, ⇧⌘C for
-    /// OCR copy mode, and ⇧⌘T for copying the text in an area of the screen. Capture swallows
-    /// every key before the menus can see it, so it reproduces them itself.
+    /// OCR copy mode, ⇧⌘T for copying the text in an area of the screen, ⌃⌥⌘B for the
+    /// full-screen controls, ⇧⌘M for view only and ⌃⌘C for clean view. Capture swallows every
+    /// key before the menus can see it, so it reproduces them itself.
     enum LocalShortcut: Equatable {
         case saveScreenshot
         case toggleRecording
         case toggleCopyMode
         case copyTextFromArea
+        case toggleFullScreenControls
+        case toggleViewOnly
+        case toggleCleanView
     }
 
     /// Where those chords go: this input manager's own session (`ConsoleSession` sets it), never
@@ -24,20 +29,29 @@ class InputManager: ObservableObject {
     /// The chords keyboard capture keeps for Overlook instead of sending them to the target, by
     /// letter (see `interceptedChord`):
     /// - ⇧⌘C toggles OCR copy mode;
-    /// - ⇧⌘V types the Mac's clipboard on the target;
+    /// - ⇧⌘V types the Mac's clipboard on the target, and ⌥⇧⌘V types it slowly (`slow=true`);
     /// - ⇧⌘S saves a screenshot and ⇧⌘R starts or stops a recording.
     /// - ⇧⌘T copies the text in an area of the screen (the OCR snippet).
+    /// - ⌃⌥⌘B shows or hides the full-screen controls (it does nothing outside full screen, but
+    ///   is kept from the target there too, like the others).
+    /// - ⇧⌘M turns view only on. While it is on keys no longer go to the target, so the View
+    ///   menu's own ⇧⌘M is the one that turns it off.
+    /// - ⌃⌘C turns clean view on or off.
     /// - ⌘Q quits Overlook, as in every other Mac app.
     ///
-    /// The first five are also menu shortcuts (Edit and Capture), reproduced here because capture
+    /// All but ⌘Q are also menu shortcuts (Edit, Capture and View), reproduced here because capture
     /// swallows every key event before the menus see it. Plain ⌘C and ⌘V are the target's, like
     /// any other ⌘ keystroke, so copy and paste work inside the target's own apps.
     enum InterceptedChord: Equatable, CaseIterable {
         case copyMode
         case paste
+        case pasteSlowly
         case saveScreenshot
         case toggleRecording
         case copyTextFromArea
+        case toggleFullScreenControls
+        case toggleViewOnly
+        case toggleCleanView
         case quit
 
         /// The letter the chord is on, matched against what the key types on the current layout
@@ -45,10 +59,13 @@ class InputManager: ObservableObject {
         var letter: Character {
             switch self {
             case .copyMode: return "c"
-            case .paste: return "v"
+            case .paste, .pasteSlowly: return "v"
             case .saveScreenshot: return "s"
             case .toggleRecording: return "r"
             case .copyTextFromArea: return "t"
+            case .toggleFullScreenControls: return "b"
+            case .toggleViewOnly: return "m"
+            case .toggleCleanView: return "c"
             case .quit: return "q"
             }
         }
@@ -58,10 +75,13 @@ class InputManager: ObservableObject {
         var keyCode: UInt16 {
             switch self {
             case .copyMode: return 8
-            case .paste: return 9
+            case .paste, .pasteSlowly: return 9
             case .saveScreenshot: return 1
             case .toggleRecording: return 15
             case .copyTextFromArea: return 17
+            case .toggleFullScreenControls: return 11
+            case .toggleViewOnly: return 46
+            case .toggleCleanView: return 8
             case .quit: return 12
             }
         }
@@ -71,7 +91,10 @@ class InputManager: ObservableObject {
         var modifiers: NSEvent.ModifierFlags {
             switch self {
             case .quit: return [.command]
-            case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea: return [.command, .shift]
+            case .copyMode, .paste, .saveScreenshot, .toggleRecording, .copyTextFromArea, .toggleViewOnly: return [.command, .shift]
+            case .pasteSlowly: return [.option, .shift, .command]
+            case .toggleFullScreenControls: return [.control, .option, .command]
+            case .toggleCleanView: return [.control, .command]
             }
         }
     }
@@ -120,6 +143,24 @@ class InputManager: ObservableObject {
     /// it: with no device attached, it is the one place a send can be observed.
     var sentInputObserver: ((SentInput) -> Void)?
 
+    /// Asked about a plain Escape pressed while keys are being sent to the target, before it is
+    /// sent: true when Overlook used it (the full-screen controls were up, and are now down), and
+    /// then the target never sees that press. The session sets it.
+    var onEscape: (() -> Bool)?
+
+    /// Asked about a mouse press on the video before it is used: true when Overlook used it (the
+    /// full-screen controls were up, and are now down). Then neither the press nor its release
+    /// reaches the target, and in relative mode it does not capture the pointer. The session sets
+    /// it. The controls bar's own click catcher normally takes such a click before the video sees
+    /// it; this is for one that reaches the video all the same.
+    var onVideoMouseDown: (() -> Bool)?
+    /// Buttons whose press `onVideoMouseDown` took: their release is kept too.
+    private var suppressedButtons: Set<MouseButton> = []
+
+    /// Sees every ⌃⌥ press-and-let-go that releases a captured pointer, whether or not one is
+    /// captured. Only the tests set it.
+    var pointerReleaseChordObserver: (() -> Void)?
+
     /// Where ⇧⌘V reads the Mac's clipboard, and what ⌘Q does. Only the tests replace them, so a
     /// chord can be driven without touching the real pasteboard or quitting the test host.
     var readClipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
@@ -146,16 +187,44 @@ class InputManager: ObservableObject {
     private var hidCommandTail: Task<Void, Never>?
     /// ⇧⌘V pastes, typed one at a time through the device's `hid/print`.
     private let remotePaste = RemotePasteQueue()
+    /// The saved KVMs set to always type slowly, on this Mac; the Edit… sheet sets them.
+    let slowTypingPreferences: SlowTypingPreferences
+    /// The paste being typed, for the window's "Pasting… Stop" notice; nil when none is.
+    @Published private(set) var pasteProgress: RemotePasteQueue.Progress?
+    /// Keyboard › Type Snippet's runs, one at a time; their text goes through `remotePaste`.
+    private let snippetRunner = SnippetRunner()
+    /// The name of the snippet being typed, for the window's "Typing… Stop" notice; nil when none
+    /// is.
+    @Published private(set) var typingSnippetName: String?
+    /// Told when a paste past `largePasteThreshold` characters or a snippet ends; the session
+    /// sends it as a notification.
+    var notify: ((OverlookNotificationEvent) -> Void)?
+    /// A paste past `largePasteThreshold` characters, held until it is confirmed or cancelled.
+    @Published private(set) var pendingLargePaste: PendingPaste?
+
+    struct PendingPaste {
+        let text: String
+        let characterCount: Int
+        let after: Task<Void, Never>?
+        /// Paste Slowly to Target (⌥⇧⌘V).
+        let slowly: Bool
+    }
+
+    /// More than this many characters is asked about first: the device types them one key at a
+    /// time, and a clipboard holding a log or a file can take many minutes to type.
+    static let largePasteThreshold = 2_000
     /// True when no paste is queued or being typed.
     var isPasteIdle: Bool { remotePaste.isIdle }
+    /// Tries the HID socket again after it drops, until one opens (`scheduleHIDReconnect`).
     private var hidReconnectTask: Task<Void, Never>?
+    /// When those tries happen. Internal so tests can shorten it.
+    var hidReconnectSchedule = HIDReconnectSchedule.standard
+    /// True from when the quick tries run out until a socket opens: one log line says the retries
+    /// have slowed down and one says the socket is back, however long that takes.
+    private var isRetryingHIDSlowly = false
     private var acceptsHIDCommands = true
     /// Commands queued on `hidCommandTail` and not yet sent; sampled into telemetry with each pong.
     private var hidQueueDepth = 0
-    /// Reconnect rounds started because the socket dropped on its own (no input involved). Bounded,
-    /// so a device that keeps refusing is not hammered forever; the next keystroke tries again.
-    private var hidDropReconnectRounds = 0
-    private static let maxHIDDropReconnectRounds = 3
     /// The mouse mode the device itself last reported in a `hid` event. When present it wins over
     /// the WebUI config value: relative reports sent to a device in absolute mode are dropped.
     private var deviceReportedAbsoluteMouse: Bool?
@@ -191,8 +260,10 @@ class InputManager: ObservableObject {
     private var deviceEventTask: Task<Void, Never>?
     private var deviceMouseModeRefreshDebounce: Task<Void, Never>?
 
-    /// Holding exactly Control+Option releases a captured pointer (VMware / Parallels convention).
-    static let pointerReleaseChord: NSEvent.ModifierFlags = [.control, .option]
+    /// Control+Option alone releases a captured pointer (VMware / Parallels convention); see
+    /// `PointerReleaseChord` for when.
+    nonisolated static let pointerReleaseChord: NSEvent.ModifierFlags = PointerReleaseChord.modifiers
+    private var pointerRelease = PointerReleaseChord()
 
     private var pendingCommandKeyCode: UInt16?
     private var activeCommandKeyCode: UInt16?
@@ -219,17 +290,46 @@ class InputManager: ObservableObject {
     @Published var isKeyboardCaptureEnabled = false
     @Published var isMouseCaptureEnabled = false
 
-    enum TransportMode: String, CaseIterable {
-        case webRTC
-        case glkvmWebSocket
-    }
+    /// Whether a client handed over opens the HID socket. Only the tests turn it off, to drive
+    /// the HTTP paths (paste over `hid/print`) and watch `sentInputObserver` with no socket to the
+    /// stub device. Without a socket, keys, clicks and scrolls go nowhere.
+    var opensHIDSocket = true
 
-    @Published var transportMode: TransportMode = .glkvmWebSocket
     @Published private(set) var isGLKVMAbsoluteMouseMode = true
     /// The device's mouse jiggler as the device last reported it: in a `hid` event on the HID
     /// socket, or read by the settings panel. Nil until the device has said.
     @Published private(set) var deviceJiggler: GLKVMJigglerState?
     @Published private(set) var isPointerLocked = false
+
+    /// View only (⇧⌘M, View › View Only, the toolbar's eye): this window shows the target and sends
+    /// it nothing. Keyboard and mouse capture are stopped and cannot start again, so no key,
+    /// click, scroll, paste, boot-key tap or display wake goes out, whichever path asks. Releases
+    /// still go out, so nothing is left held. Set through `setViewOnly`; `ConsoleSession` decides
+    /// when, and turns it off again for every new connection.
+    @Published private(set) var isViewOnly = false
+
+    /// The event tap that sends macOS's own shortcuts to the target (Settings › Input), installed
+    /// only while `SystemShortcutTapPolicy.wantsTap` (`updateSystemShortcutTap`). While it is, it
+    /// hands every key event to `handleTappedKeyEvent`, which takes it: macOS acts on none of
+    /// them, and the app (with its local key monitor) gets none of them either, so each key goes
+    /// to the target once, by the one path. Overlook's own chords and ⌃⌥ go through that path
+    /// too. Internal so tests can stand in one that installs nothing.
+    var systemShortcutTap: SystemShortcutTapping = SystemShortcutTap() {
+        didSet {
+            oldValue.remove()
+            configureSystemShortcutTap()
+            updateSystemShortcutTap()
+        }
+    }
+    /// Whether macOS allows Overlook Accessibility access, and whether Overlook is the active app.
+    /// Only the tests replace them.
+    var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
+    var isAppActive: () -> Bool = { NSApp.isActive }
+    /// Menus being tracked (the menu bar's, say): their keys are left to them.
+    private var openMenuCount = 0
+    private var menuObservers: [NSObjectProtocol] = []
+    private var systemShortcutsWatch: AnyCancellable?
+    private var didLogTapRefusal = false
 
     /// Whether a new HID socket wakes the target's display; see `wakeTargetDisplayIfWanted`.
     let connectionPreferences: ConnectionPreferences
@@ -258,11 +358,15 @@ class InputManager: ObservableObject {
     }
 
     var isRelativeMouseMode: Bool {
-        transportMode == .glkvmWebSocket && !isGLKVMAbsoluteMouseMode
+        !isGLKVMAbsoluteMouseMode
     }
 
     /// The session's handle on the connection log; every line from here names its device.
     let log: SessionLog
+
+    /// Boot-key tapping for this session (Keyboard › Tap Boot Key, and the No Signal overlay). Its
+    /// presses and releases go out through `sendKeyEvent`, in order with everything else.
+    let bootKeys: BootKeyTapper
 
     /// `defaults` is for tests, which pass a scratch suite; the app takes `AppEnvironment.defaults`,
     /// whose settings objects are the shared ones (`InputPreferences.shared`). A test that wants
@@ -278,6 +382,37 @@ class InputManager: ObservableObject {
         self.inputPreferences = inputPreferences ?? .forDefaults(defaults)
         self.connectionPreferences = connectionPreferences ?? .forDefaults(defaults)
         self.log = log ?? SessionLog(destination: .shared)
+        bootKeys = BootKeyTapper(preferences: BootKeyPreferences(defaults: defaults), log: self.log)
+        slowTypingPreferences = SlowTypingPreferences(defaults: defaults)
+        bootKeys.send = { [weak self] key, isDown in
+            self?.sendBootKey(key, isDown: isDown)
+        }
+
+        configureSystemShortcutTap()
+        remotePaste.onProgress = { [weak self] progress in
+            self?.pasteProgress = progress
+        }
+        snippetRunner.onRunning = { [weak self] name in
+            self?.typingSnippetName = name
+        }
+        // `@Published` sends the new value before it is stored, so it is passed along.
+        systemShortcutsWatch = self.inputPreferences.$sendsSystemShortcuts
+            .dropFirst()
+            .sink { [weak self] enabled in
+                self?.updateSystemShortcutTap(enabled: enabled)
+            }
+        let center = NotificationCenter.default
+        menuObservers = [
+            center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.openMenuCount += 1 }
+            },
+            center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.openMenuCount = max(0, self.openMenuCount - 1)
+                }
+            },
+        ]
     }
     
     func setup(with webRTCManager: WebRTCManager) {
@@ -319,9 +454,14 @@ class InputManager: ObservableObject {
         // same client must not reset what the first set up — above all the mouse mode the device
         // has since reported over the socket.
         if let client, client === glkvmClient { return }
-        // A paste belongs to the device it was started on. It must not go on typing after a
-        // disconnect, or into a target this window no longer shows.
+        // Tapping belongs to the device it was started on; its release goes out on that device's
+        // socket before the socket is let go of.
+        bootKeys.stop(.disconnected)
+        // A paste or a snippet belongs to the device it was started on. It must not go on typing
+        // after a disconnect, or into a target this window no longer shows.
+        snippetRunner.cancelAll()
         remotePaste.cancelAll()
+        pendingLargePaste = nil
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
         cancelDisplayWake()
@@ -335,12 +475,13 @@ class InputManager: ObservableObject {
         resetRemoteKeyboardState()
         deviceReportedAbsoluteMouse = nil
         deviceJiggler = nil
-        hidDropReconnectRounds = 0
         isGLKVMAbsoluteMouseMode = true
         pendingAbsoluteMouseMove = nil
         pendingRelativeMouseMove = nil
         relativeResidual = .zero
         if client == nil {
+            // View only belongs to the connection; the next one starts with input on.
+            setViewOnly(false)
             disconnectGLKVMWebSocket()
             return
         }
@@ -348,6 +489,28 @@ class InputManager: ObservableObject {
             await self?.reconnectGLKVMWebSocketIfNeeded()
         }
         refreshMouseModeFromDevice()
+    }
+
+    /// Turns view only on or off. On, capture stops through its normal stop paths first, so held
+    /// keys and buttons are released on the target and a captured pointer is let go; boot-key
+    /// tapping stops with its key up, and a paste still being typed is cancelled. Off lifts the
+    /// gate only: whoever turns it off starts capture again (`ConsoleSession.setViewOnly`).
+    func setViewOnly(_ viewOnly: Bool) {
+        guard viewOnly != isViewOnly else { return }
+        if viewOnly {
+            bootKeys.stop(.viewOnly)
+            snippetRunner.cancelAll()
+            remotePaste.cancelAll()
+            pendingLargePaste = nil
+            cancelDisplayWake()
+            stopFullInputCapture()
+            // A move already accumulated for the sender must not go out after this.
+            pendingAbsoluteMouseMove = nil
+            pendingRelativeMouseMove = nil
+            relativeResidual = .zero
+        }
+        isViewOnly = viewOnly
+        bootKeys.isStartAllowed = !viewOnly
     }
 
     /// Re-reads `is_absolute_mouse` from the WebUI config. Runs on connect and on every
@@ -403,11 +566,7 @@ class InputManager: ObservableObject {
         }
         let normalized = normalizePointInViewToVideo(pointInView: pointInView, viewSize: viewSize, videoSize: videoSize)
         let moveEvent = MouseMoveEvent(position: normalized, delta: deltaInView, timestamp: CACurrentMediaTime())
-        if transportMode == .glkvmWebSocket {
-            enqueueAbsoluteMouseMoveEvent(moveEvent)
-        } else {
-            sendMouseMoveEvent(moveEvent)
-        }
+        enqueueAbsoluteMouseMoveEvent(moveEvent)
     }
 
     private func enqueueAbsoluteMouseMoveEvent(_ event: MouseMoveEvent) {
@@ -457,7 +616,6 @@ class InputManager: ObservableObject {
                     absoluteMove: PendingAbsoluteMouseMove?,
                     relativeMove: PendingRelativeMouseMove?,
                     isAbsoluteMouseMode: Bool,
-                    mode: TransportMode,
                     ws: GLKVMClient.WebSocketClient?
                 ) = await MainActor.run {
                     let absoluteMove = self.pendingAbsoluteMouseMove
@@ -468,7 +626,6 @@ class InputManager: ObservableObject {
                         absoluteMove,
                         relativeMove,
                         self.isGLKVMAbsoluteMouseMode,
-                        self.transportMode,
                         self.glkvmWebSocketClient
                     )
                 }
@@ -481,7 +638,7 @@ class InputManager: ObservableObject {
                     return
                 }
 
-                if snapshot.mode == .glkvmWebSocket, let ws = snapshot.ws {
+                if let ws = snapshot.ws {
                     // Wait for the move to go out before taking the next snapshot: on a slow link
                     // the moves coalesce in `pending…` instead of piling up in the queue.
                     let sent: Task<Void, Never>?
@@ -522,6 +679,16 @@ class InputManager: ObservableObject {
         // a press made here, while this window was key; one already released when the window
         // lost key status is not sent again.
         guard focusGate.admitButton(button, isDown: isDown) else { return }
+        // A click that takes the full-screen controls down is Overlook's, press and release.
+        if isDown, onVideoMouseDown?() == true {
+            suppressedButtons.insert(button)
+            return
+        }
+        if !isDown, suppressedButtons.remove(button) != nil { return }
+        if isDown {
+            // ⌃⌥-click is the target's: letting go of ⌃⌥ after it does not release the pointer.
+            pointerRelease.otherInputPressed()
+        }
 
         if isRelativeMouseMode {
             if !isPointerLocked {
@@ -560,11 +727,12 @@ class InputManager: ObservableObject {
         if isRelativeMouseMode, !isPointerLocked { return }
         // Physical direction out: the Mac's Natural Scrolling is taken off before anything else,
         // and the target applies its own preference, as it would for a mouse plugged into it.
-        guard let steps = scrollAccumulator.add(input.physicalDirection) else { return }
+        // Trackpad scroll speed is read on every event, so a change in Settings applies at once.
+        let pointsPerStep = ScrollAccumulator.stepSize(speed: inputPreferences.trackpadScrollSpeed)
+        guard let steps = scrollAccumulator.add(input.physicalDirection, pointsPerStep: pointsPerStep) else { return }
         // From here on the steps are in the target's direction, not the Mac's.
         let target = Self.targetScrollSteps(macDeltaX: steps.deltaX, macDeltaY: steps.deltaY)
-        let scrollEvent = MouseScrollEvent(deltaX: target.deltaX, deltaY: target.deltaY, timestamp: CACurrentMediaTime())
-        sendMouseScrollEvent(scrollEvent)
+        sendMouseScroll(deltaX: target.deltaX, deltaY: target.deltaY)
     }
 
     /// Turns wheel steps in the Mac's direction into the target's, the one place this happens.
@@ -583,22 +751,6 @@ class InputManager: ObservableObject {
         (-macDeltaX, macDeltaY)
     }
 
-    func setTransportMode(_ mode: TransportMode) {
-        // A lock can only exist on the GLKVM transport; release it (and any held buttons) while
-        // that transport is still selected so the releases reach the device.
-        unlockPointer()
-        transportMode = mode
-        switch mode {
-        case .webRTC:
-            stopMouseMoveSender()
-            disconnectGLKVMWebSocket()
-        case .glkvmWebSocket:
-            Task { [weak self] in
-                await self?.reconnectGLKVMWebSocketIfNeeded()
-            }
-        }
-    }
-
     func disconnectGLKVMWebSocket() {
         cancelDisplayWake()
         unlockPointer()
@@ -607,6 +759,7 @@ class InputManager: ObservableObject {
         deviceEventTask = nil
         hidReconnectTask?.cancel()
         hidReconnectTask = nil
+        isRetryingHIDSlowly = false
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
         telemetry?.update { $0.clearDevice() }
@@ -630,7 +783,10 @@ class InputManager: ObservableObject {
     /// frame it does not take times out (see `WebSocketClient.Timing`) and closes it, and
     /// everything queued behind fails at once.
     func shutdown() async {
+        bootKeys.stop(.disconnected)
+        snippetRunner.cancelAll()
         remotePaste.cancelAll()
+        pendingLargePaste = nil
         cancelDisplayWake()
         stopFullInputCapture()  // unlocks the pointer, which queues releases for held buttons
         stopMouseMoveSender()
@@ -642,6 +798,7 @@ class InputManager: ObservableObject {
         deviceEventTask = nil
         hidReconnectTask?.cancel()
         hidReconnectTask = nil
+        isRetryingHIDSlowly = false
 
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
@@ -660,6 +817,8 @@ class InputManager: ObservableObject {
     }
 
     func startKeyboardCapture() {
+        guard !isViewOnly else { return }
+        defer { updateSystemShortcutTap() }
         guard keyEventMonitor == nil else {
             isCapturing = true
             isKeyboardCaptureEnabled = true
@@ -682,11 +841,13 @@ class InputManager: ObservableObject {
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.releaseRemoteHeldKeys()
+                    self?.updateSystemShortcutTap()
                 }
             },
             center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.syncRemoteCapsLock()
+                    self?.updateSystemShortcutTap()
                 }
             },
         ]
@@ -705,6 +866,7 @@ class InputManager: ObservableObject {
         }
         keyboardFocusObservers.removeAll()
         releaseRemoteHeldKeys()
+        updateSystemShortcutTap()
 
         if !isMouseCaptureEnabled {
             isCapturing = false
@@ -712,6 +874,7 @@ class InputManager: ObservableObject {
     }
     
     func startMouseCapture() {
+        guard !isViewOnly else { return }
         isCapturing = true
         isMouseCaptureEnabled = true
         refreshMouseModeFromDevice()
@@ -735,10 +898,72 @@ class InputManager: ObservableObject {
     /// capture is on, or return it untouched. A local monitor sees every window's events, so one
     /// for another window — another console's, or a sheet's — is returned untouched for that
     /// window's own handling. Internal so the tests can drive it with synthesized events.
+    ///
+    /// Whether the event is kept is decided before it is handled: a chord can stop capture while
+    /// it is handled (⇧⌘M turns view only on, ⇧⌘T brings up the snippet's overlay), and its
+    /// key-down handed back then would reach the menu item of the same chord, which would undo it.
     func routeMonitoredKeyEvent(_ event: NSEvent) -> NSEvent? {
         guard focusGate.owns(eventWindowNumber: event.windowNumber) else { return event }
+        let wasCapturing = isKeyboardCaptureEnabled
         handleKeyEvent(event)
-        return isKeyboardCaptureEnabled ? nil : event
+        return wasCapturing ? nil : event
+    }
+
+    // MARK: - macOS shortcuts to the target
+
+    private func configureSystemShortcutTap() {
+        systemShortcutTap.handle = { [weak self] event in
+            self?.handleTappedKeyEvent(event) ?? false
+        }
+        systemShortcutTap.onReenabled = { [weak self] in
+            guard let self else { return }
+            // Keys may have gone up while the tap was off; nothing is left held on the target.
+            self.log.notice(.hid, "macOS turned the shortcut event tap off; it is back on, and held keys were released")
+            self.releaseRemoteHeldKeys()
+        }
+    }
+
+    /// Installs the system-shortcut tap when `SystemShortcutTapPolicy.wantsTap`, and removes it
+    /// otherwise. Runs whenever one of the things it depends on may have changed: capture starting
+    /// or stopping (view only included), this window becoming or stopping being key, Overlook
+    /// becoming or stopping being the active app, and the setting. `enabled` is the setting's new
+    /// value while it is changing.
+    func updateSystemShortcutTap(enabled: Bool? = nil) {
+        let wanted = SystemShortcutTapPolicy.wantsTap(
+            isEnabled: enabled ?? inputPreferences.sendsSystemShortcuts,
+            isAccessAllowed: isAccessibilityTrusted(),
+            isAppActive: isAppActive(),
+            isWindowKey: focusGate.isWindowKey,
+            isCapturingKeys: isKeyboardCaptureEnabled,
+            isViewOnly: isViewOnly
+        )
+        if wanted {
+            guard !systemShortcutTap.isInstalled else { return }
+            if systemShortcutTap.install() {
+                didLogTapRefusal = false
+            } else if !didLogTapRefusal {
+                didLogTapRefusal = true
+                log.warning(.hid, "macOS refused the event tap for macOS shortcuts; they stay with this Mac")
+            }
+        } else if systemShortcutTap.isInstalled {
+            systemShortcutTap.remove()
+        }
+    }
+
+    /// A key event from the system-shortcut tap. Taken (true) while this window's keys are going
+    /// to the target and no menu is open: it is handled exactly as the local key monitor handles
+    /// one, Overlook's chords and ⌃⌥ included, and goes nowhere else. Otherwise it is left to
+    /// macOS and the app as it was.
+    func handleTappedKeyEvent(_ cgEvent: CGEvent) -> Bool {
+        guard SystemShortcutTapPolicy.takesEvent(
+            isAppActive: isAppActive(),
+            isWindowKey: focusGate.isWindowKey,
+            isCapturingKeys: isKeyboardCaptureEnabled,
+            isViewOnly: isViewOnly,
+            isMenuOpen: openMenuCount > 0
+        ), let event = NSEvent(cgEvent: cgEvent) else { return false }
+        handleKeyEvent(event)
+        return true
     }
 
     // MARK: - The session's window
@@ -783,6 +1008,8 @@ class InputManager: ObservableObject {
     func windowDidBecomeKey(windowNumber: Int) {
         focusGate.windowDidBecomeKey(windowNumber: windowNumber)
         syncRemoteCapsLock()
+        // Accessibility access may have been given meanwhile, in System Settings.
+        updateSystemShortcutTap()
     }
 
     /// The window stopped being key, to another console, a sheet, or another app. Its keys'
@@ -790,9 +1017,13 @@ class InputManager: ObservableObject {
     /// and a captured pointer is let go.
     func windowDidResignKey() {
         focusGate.windowDidResignKey()
+        pointerRelease.reset()
+        // The gate drops the releases of presses made before this; nothing is left to keep.
+        suppressedButtons.removeAll()
         releaseRemoteHeldKeys()
         unlockPointer()
         releaseRemoteHeldButtons()
+        updateSystemShortcutTap()
     }
 
     private func handleKeyEvent(_ event: NSEvent) {
@@ -810,6 +1041,21 @@ class InputManager: ObservableObject {
 
             if !isKeyDown, suppressedKeyUps.contains(keyCode) {
                 suppressedKeyUps.remove(keyCode)
+                return
+            }
+
+            if isKeyDown {
+                // A key pressed with ⌃⌥ held makes it a chord of its own (⌃⌥⌘B, ⌃⌥←): letting go
+                // of ⌃⌥ afterwards does not release the pointer.
+                pointerRelease.otherInputPressed()
+                // The repeats of a press Overlook kept are kept too, whatever is held by now.
+                if event.isARepeat, suppressedKeyUps.contains(keyCode) { return }
+            }
+
+            // Escape takes the full-screen controls down when they are up, and goes no further.
+            if isKeyDown, !event.isARepeat, keyCode == FullScreenControlsModel.escapeKeyCode,
+               modifiers.intersection(Self.chordModifiers).isEmpty, onEscape?() == true {
+                suppressedKeyUps.insert(keyCode)
                 return
             }
 
@@ -831,13 +1077,24 @@ class InputManager: ObservableObject {
                         // ⇧ went to the target when it was pressed, before V made this a chord.
                         // The device types the paste under whatever the target holds, so ⇧ is let
                         // go first; otherwise every letter would come out shifted.
-                        pasteClipboardToRemote(after: releaseRemoteShift())
+                        pasteClipboardToRemote(after: releaseRemoteModifiers(Self.shiftKeys))
+                    case .pasteSlowly:
+                        // ⇧ and ⌥ both went to the target; both are let go before it types.
+                        pasteClipboardToRemote(after: releaseRemoteModifiers(Self.shiftKeys.union(Self.optionKeys)), slowly: true)
                     case .saveScreenshot:
                         onLocalShortcut?(.saveScreenshot)
                     case .toggleRecording:
                         onLocalShortcut?(.toggleRecording)
                     case .copyTextFromArea:
                         onLocalShortcut?(.copyTextFromArea)
+                    case .toggleFullScreenControls:
+                        onLocalShortcut?(.toggleFullScreenControls)
+                    case .toggleViewOnly:
+                        // ⇧ went to the target when it was pressed. Turning view only on stops
+                        // capture, which releases it with everything else held there.
+                        onLocalShortcut?(.toggleViewOnly)
+                    case .toggleCleanView:
+                        onLocalShortcut?(.toggleCleanView)
                     // The termination path releases held keys and hangs up before the process
                     // exits.
                     case .quit:
@@ -848,10 +1105,12 @@ class InputManager: ObservableObject {
 
                 if let pending = pendingCommandKeyCode,
                    commandKeySentToRemote == false,
-                   transportMode == .glkvmWebSocket,
                    let ws = glkvmWebSocketClient,
                    let metaKey = glkvmKeyForMacKeyCode(pending),
                    let keyName = glkvmKeyForMacKeyCode(keyCode) {
+                    if !event.isARepeat {
+                        bootKeys.operatorPressedKey()
+                    }
                     activeCommandKeyCode = pending
                     pendingCommandKeyCode = nil
                     commandKeySentToRemote = true
@@ -868,6 +1127,11 @@ class InputManager: ObservableObject {
                 flushPendingCommandKeyIfNeeded(timestamp: event.timestamp, modifiers: modifiers)
             }
 
+            if isKeyDown, !event.isARepeat {
+                // A key of the operator's own ends boot-key tapping, which releases its key first.
+                bootKeys.operatorPressedKey()
+            }
+
             let keyEvent = KeyEvent(
                 keyCode: keyCode,
                 isKeyDown: isKeyDown,
@@ -878,7 +1142,7 @@ class InputManager: ObservableObject {
             sendKeyEvent(keyEvent)
 
         case .flagsChanged:
-            releasePointerLockIfChordHeld(event.modifierFlags)
+            releasePointerLockIfChordCompleted(event.modifierFlags)
             let keyCode = event.keyCode
             guard let keyName = glkvmKeyForMacKeyCode(keyCode) else { return }
 
@@ -980,7 +1244,7 @@ class InputManager: ObservableObject {
         remoteHeldKeys.removeAll()
         clearPendingCommandKey()
         suppressedKeyUps.removeAll()
-        guard !held.isEmpty, transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient else { return }
+        guard !held.isEmpty, let ws = glkvmWebSocketClient else { return }
         self.log.info(.hid, "Releasing keys held on the target: \(held.sorted().joined(separator: ", "))")
         enqueueHIDCommand(label: "release held keys") {
             for key in held {
@@ -1007,7 +1271,7 @@ class InputManager: ObservableObject {
     /// Only while this window is key: the keyboard is another window's otherwise.
     private func syncRemoteCapsLock() {
         guard isKeyboardCaptureEnabled, NSApp.isActive, focusGate.isWindowKey, remoteCapsLockLEDIsLive, capsLockVerifyTask == nil,
-              transportMode == .glkvmWebSocket, glkvmWebSocketClient != nil,
+              glkvmWebSocketClient != nil,
               let remote = remoteCapsLockLED else { return }
         let local = NSEvent.modifierFlags.contains(.capsLock)
         guard local != remote else { return }
@@ -1083,7 +1347,6 @@ class InputManager: ObservableObject {
 
     private func prepareForLocalCommandShortcut() {
         if commandKeySentToRemote,
-           transportMode == .glkvmWebSocket,
            let ws = glkvmWebSocketClient,
            let code = activeCommandKeyCode,
            let metaKey = glkvmKeyForMacKeyCode(code) {
@@ -1120,32 +1383,101 @@ class InputManager: ObservableObject {
     }
 
     /// Types the Mac's clipboard on the target: from ⇧⌘V under keyboard capture, or from the Edit
-    /// menu's Paste Clipboard to Target. Starts once `after` (a HID command) has been sent, if given.
-    func pasteClipboardToRemote(after: Task<Void, Never>? = nil) {
+    /// menu's Paste Clipboard to Target; `slowly` from ⌥⇧⌘V and Paste Slowly to Target. Starts
+    /// once `after` (a HID command) has been sent, if given.
+    func pasteClipboardToRemote(after: Task<Void, Never>? = nil, slowly: Bool = false) {
         guard glkvmClient != nil else { return }
         guard let text = readClipboardText() else { return }
-        pasteToRemote(text, after: after)
+        requestPaste(text, after: after, slowly: slowly)
     }
 
-    /// Types `text` into the target, after any paste still under way and after `after`. Internal
-    /// so tests can paste without going through the pasteboard.
+    /// Pastes `text`, or holds it as `pendingLargePaste` when it is past `largePasteThreshold`
+    /// characters, until `confirmLargePaste` or `cancelLargePaste`.
+    func requestPaste(_ text: String, after: Task<Void, Never>? = nil, slowly: Bool = false) {
+        guard !isViewOnly, glkvmClient != nil else { return }
+        let count = text.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if count > Self.largePasteThreshold {
+            pendingLargePaste = PendingPaste(text: text, characterCount: count, after: after, slowly: slowly)
+            return
+        }
+        pasteToRemote(text, after: after, slowly: slowly)
+    }
+
+    func confirmLargePaste() {
+        guard let pending = pendingLargePaste else { return }
+        pendingLargePaste = nil
+        pasteToRemote(pending.text, after: pending.after, slowly: pending.slowly)
+    }
+
+    func cancelLargePaste() {
+        pendingLargePaste = nil
+    }
+
+    /// Stops the paste being typed and any queued behind it, and the snippet being typed and any
+    /// queued behind it.
+    func stopPaste() {
+        snippetRunner.cancelAll()
+        remotePaste.cancelAll()
+    }
+
+    /// What a paste of `characters` costs in typing, at the device's fastest: kvmd waits 5 ms
+    /// before each key event and a character takes at least two (down, up).
+    static func typingTimeDescription(characters: Int) -> String {
+        let seconds = Int((Double(characters) * 0.01).rounded(.up))
+        if seconds < 60 { return "\(seconds) second\(seconds == 1 ? "" : "s")" }
+        let minutes = Int((Double(seconds) / 60).rounded(.up))
+        return "\(minutes) minute\(minutes == 1 ? "" : "s")"
+    }
+
+    /// Types `text` into the target, after any paste still under way and after `after`; slowly
+    /// when `slowly` or when this KVM is set to always type slowly (`TypingPace`). Internal so
+    /// tests can paste without going through the pasteboard.
     @discardableResult
-    func pasteToRemote(_ text: String, after: Task<Void, Never>? = nil) -> Task<Void, Never>? {
-        guard let client = glkvmClient else { return nil }
+    func pasteToRemote(_ text: String, after: Task<Void, Never>? = nil, slowly: Bool = false) -> Task<Void, Never>? {
+        guard !isViewOnly, let client = glkvmClient else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return remotePaste.enqueue(trimmed, to: client, log: log, after: after)
+        let slow = TypingPace.isSlow(pastesSlowly: slowly, kvmAlwaysTypesSlowly: kvmAlwaysTypesSlowly)
+        // Only a paste long enough to be asked about is long enough to look away from.
+        let characterCount = trimmed.count
+        let isLong = characterCount > Self.largePasteThreshold
+        return remotePaste.enqueue(trimmed, to: client, log: log, after: after, slow: slow) { [weak self] outcome in
+            // A paste the user stopped tells them nothing they don't know.
+            guard isLong, !outcome.isStopped else { return }
+            self?.notify?(.typing(.paste(characters: characterCount), outcome))
+        }
     }
 
-    /// Lets go of ⇧ on the target where it is held there, and returns the HID command doing it,
-    /// or nil when there was nothing to let go. The physical key's own release still goes out
-    /// later; a second key-up for a key already up changes nothing on the target.
-    private func releaseRemoteShift() -> Task<Void, Never>? {
-        let held = remoteHeldKeys.intersection(["ShiftLeft", "ShiftRight"])
-        guard !held.isEmpty, transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient else { return nil }
+    // MARK: Typing slowly to this KVM
+
+    /// The saved KVM this session is connected to, whose "Always type slowly to this KVM" is
+    /// read at each paste and snippet; nil for none or one not saved. `ConsoleSession` keeps it
+    /// in step with the connection.
+    private var typingDeviceID: String?
+
+    func setTypingDevice(id: String?, isSaved: Bool) {
+        typingDeviceID = isSaved ? id : nil
+    }
+
+    /// Whether the connected KVM is set to always type slowly. Read each time, so a change in
+    /// the Edit… sheet applies from the next paste.
+    var kvmAlwaysTypesSlowly: Bool {
+        typingDeviceID.map { slowTypingPreferences.alwaysTypesSlowly(deviceID: $0) } ?? false
+    }
+
+    private static let shiftKeys: Set<String> = ["ShiftLeft", "ShiftRight"]
+    private static let optionKeys: Set<String> = ["AltLeft", "AltRight"]
+
+    /// Lets go of `modifiers` (⇧, and ⌥ for ⌥⇧⌘V) on the target where they are held there, and
+    /// returns the HID command doing it, or nil when there was nothing to let go. The physical
+    /// keys' own releases still go out later; a second key-up for a key already up changes
+    /// nothing on the target.
+    private func releaseRemoteModifiers(_ modifiers: Set<String>) -> Task<Void, Never>? {
+        let held = remoteHeldKeys.intersection(modifiers)
+        guard !held.isEmpty, let ws = glkvmWebSocketClient else { return nil }
         remoteHeldKeys.subtract(held)
         let keys = held.sorted()
-        return enqueueHIDCommand(label: "shift release") {
+        return enqueueHIDCommand(label: "modifier release before paste") {
             for key in keys {
                 try await ws.sendHidKey(key: key, state: false)
             }
@@ -1180,84 +1512,181 @@ class InputManager: ObservableObject {
         }
     }
     
-    private func sendKeyEvent(_ event: KeyEvent) {
-        sentInputObserver?(.key(event.keyCode, isDown: event.isKeyDown))
-        if transportMode == .glkvmWebSocket,
-           let key = glkvmKeyForMacKeyCode(event.keyCode),
-           let ws = glkvmWebSocketClient {
-            if event.isKeyDown {
-                remoteHeldKeys.insert(key)
-            } else {
-                remoteHeldKeys.remove(key)
-            }
-            enqueueHIDCommand(label: event.isKeyDown ? "key down" : "key up") {
-                try await ws.sendHidKey(key: key, state: event.isKeyDown)
-            }
-            return
-        }
+    // MARK: - Ctrl+Alt+Delete
 
-        let inputEvent = InputEvent(
-            type: "keyboard",
-            data: [
-                "keyCode": .int(Int(event.keyCode)),
-                "isKeyDown": .bool(event.isKeyDown),
-                "modifiers": .int(Int(event.modifiers.rawValue)),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
+    /// Keyboard › Send Ctrl+Alt+Delete: ControlLeft, AltLeft and Delete (the forward delete key,
+    /// which Windows' secure attention sequence and BIOS reset handlers look for, not Backspace)
+    /// go down in that order, are held for `ctrlAltDeleteHold`, and come up in reverse order.
+    nonisolated static let ctrlAltDeleteKeyCodes: [UInt16] = [59, 58, 117]
+
+    /// The presses of `keyCodes` in order, then their releases in reverse.
+    nonisolated static func pressAndRelease(_ keyCodes: [UInt16]) -> [SentInput] {
+        keyCodes.map { SentInput.key($0, isDown: true) } + keyCodes.reversed().map { SentInput.key($0, isDown: false) }
+    }
+
+    /// How long the three keys are held. Short, like a person's press; tests make it zero.
+    var ctrlAltDeleteHold: Duration = .milliseconds(100)
+
+    /// Whether Send Ctrl+Alt+Delete can be used: connected, and not view only.
+    var canSendCtrlAltDelete: Bool {
+        !isViewOnly && glkvmClient != nil
+    }
+
+    /// Sends Ctrl+Alt+Delete to the target over this session's HID path, in order with every other
+    /// key: the presses now, the releases after the hold. Only ever from the operator's menu
+    /// choice. A boot-key run in progress stops first, as for any key of the operator's own.
+    /// Returns the release step, or nil when nothing was sent.
+    @discardableResult
+    func sendCtrlAltDelete() -> Task<Void, Never>? {
+        guard canSendCtrlAltDelete else { return nil }
+        bootKeys.operatorPressedKey()
+        log.notice(.hid, "Sending Ctrl+Alt+Delete")
+        let steps = Self.pressAndRelease(Self.ctrlAltDeleteKeyCodes)
+        let presses = steps.prefix(Self.ctrlAltDeleteKeyCodes.count)
+        let releases = steps.dropFirst(Self.ctrlAltDeleteKeyCodes.count)
+        for step in presses {
+            sendKey(step)
+        }
+        let hold = ctrlAltDeleteHold
+        return Task { @MainActor [weak self] in
+            if hold > .zero {
+                try? await Task.sleep(for: hold)
+            }
+            // The releases go out whatever happened meanwhile (view only lets releases through),
+            // so nothing is left held on the target.
+            for step in releases {
+                self?.sendKey(step)
+            }
+        }
+    }
+
+    // MARK: - Snippets
+
+    /// How long a snippet's key or combination is held before it is released. Short, like a
+    /// person's press; tests make it zero.
+    var snippetKeyHold: Duration = .milliseconds(50)
+
+    /// Whether Keyboard › Type Snippet can be used: connected, and not view only.
+    var canTypeSnippet: Bool {
+        !isViewOnly && glkvmClient != nil
+    }
+
+    /// Keyboard › Type Snippet: types the snippet on the target, after any snippet still being
+    /// typed. Only ever from the operator's menu choice. A boot-key run in progress stops first,
+    /// as for any key of the operator's own. Returns the run's task, or nil when nothing was sent.
+    @discardableResult
+    func typeSnippet(_ snippet: Snippet) -> Task<Void, Never>? {
+        guard canTypeSnippet, case .success(let steps) = snippet.parsed, !steps.isEmpty else { return nil }
+        bootKeys.operatorPressedKey()
+        // The name and the number of steps only: a snippet's text is never logged.
+        log.notice(.hid, "Typing snippet \"\(snippet.displayName)\" (\(steps.count) step\(steps.count == 1 ? "" : "s"))")
+        let slowly = TypingPace.isSlow(snippetTypesSlowly: snippet.typesSlowly, kvmAlwaysTypesSlowly: kvmAlwaysTypesSlowly)
+        let name = snippet.displayName
+        return snippetRunner.enqueue(steps, name: name, typesSlowly: slowly, to: self, log: log) { [weak self] outcome in
+            guard !outcome.isStopped else { return }
+            self?.notify?(.typing(.snippet(name: name), outcome))
+        }
+    }
+
+    /// A snippet's text, typed through `hid/print` like a paste and shown with the paste's
+    /// progress, but not trimmed; with `slow=true` when `slowly`.
+    func typeSnippetText(_ text: String, slowly: Bool) async -> Bool {
+        guard !isViewOnly, let client = glkvmClient else { return false }
+        let typing = remotePaste.enqueueTyping(text, to: client, log: log, slow: slowly)
+        // A stopped run stops the text it is typing too, whoever stopped the run.
+        return await withTaskCancellationHandler {
+            await typing.value
+        } onCancel: {
+            typing.cancel()
+        }
+    }
+
+    /// A snippet's key or combination: the presses in order, the hold, then the releases in
+    /// reverse order, in line with every other key. Waits until the releases have gone out, so
+    /// the snippet's next step comes after them.
+    func pressSnippetKeys(_ keys: [String]) async -> Bool {
+        guard !isViewOnly, glkvmWebSocketClient != nil, !keys.isEmpty else { return false }
+        for key in keys {
+            sendHIDKey(key, isDown: true)
+        }
+        let hold = snippetKeyHold
+        if hold > .zero {
+            try? await Task.sleep(for: hold)
+        }
+        // The releases go out whatever happened meanwhile (a stop cuts the hold short), so
+        // nothing is left held on the target.
+        var lastRelease: Task<Void, Never>?
+        for key in keys.reversed() {
+            lastRelease = sendHIDKey(key, isDown: false)
+        }
+        await lastRelease?.value
+        return true
+    }
+
+    /// A snippet's pause; a stop cuts it short.
+    func pauseSnippet(seconds: Double) async {
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    private func sendKey(_ step: SentInput) {
+        guard case .key(let keyCode, let isDown) = step else { return }
+        sendKeyEvent(KeyEvent(keyCode: keyCode, isKeyDown: isDown, modifiers: [], timestamp: CACurrentMediaTime()))
+    }
+
+    /// One press or release of a boot key, from `bootKeys`.
+    private func sendBootKey(_ key: BootKey, isDown: Bool) {
+        sendKeyEvent(KeyEvent(
+            keyCode: key.macKeyCode,
+            isKeyDown: isDown,
+            modifiers: [],
+            timestamp: CACurrentMediaTime()
+        ))
+    }
+
+    private func sendKeyEvent(_ event: KeyEvent) {
+        // View only sends no presses, whatever asks; a release can still go out.
+        if isViewOnly, event.isKeyDown { return }
+        sentInputObserver?(.key(event.keyCode, isDown: event.isKeyDown))
+        guard let key = glkvmKeyForMacKeyCode(event.keyCode) else { return }
+        sendHIDKey(key, isDown: event.isKeyDown)
+    }
+
+    /// Presses or releases the key kvmd calls `key` over the HID socket, in order with every other
+    /// HID command, and keeps `remoteHeldKeys` in step. Callers check view only first. Returns
+    /// the queued command, or nil when there is no socket.
+    @discardableResult
+    private func sendHIDKey(_ key: String, isDown: Bool) -> Task<Void, Never>? {
+        guard let ws = glkvmWebSocketClient else { return nil }
+        if isDown {
+            remoteHeldKeys.insert(key)
+        } else {
+            remoteHeldKeys.remove(key)
+        }
+        return enqueueHIDCommand(label: isDown ? "key down" : "key up") {
+            try await ws.sendHidKey(key: key, state: isDown)
+        }
     }
     
     private func sendMouseButtonEvent(_ event: MouseButtonEvent) {
+        if isViewOnly, event.isDown { return }
         sentInputObserver?(.button(event.button, isDown: event.isDown))
         if event.isDown {
             remoteHeldButtons.insert(event.button)
         } else {
             remoteHeldButtons.remove(event.button)
         }
-        if transportMode == .glkvmWebSocket,
-           let button = glkvmMouseButtonName(event.button),
-           let ws = glkvmWebSocketClient {
-            let shouldMove = isGLKVMAbsoluteMouseMode && isNormalized(event.position)
-            let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
-            enqueueHIDCommand(label: event.isDown ? "mouse down" : "mouse up") {
-                if let absolutePoint {
-                    try await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
-                }
-                try await ws.sendHidMouseButton(button: button, state: event.isDown)
+        guard let button = glkvmMouseButtonName(event.button),
+              let ws = glkvmWebSocketClient else { return }
+        let shouldMove = isGLKVMAbsoluteMouseMode && isNormalized(event.position)
+        let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
+        enqueueHIDCommand(label: event.isDown ? "mouse down" : "mouse up") {
+            if let absolutePoint {
+                try await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
             }
-            return
+            try await ws.sendHidMouseButton(button: button, state: event.isDown)
         }
+    }
 
-        let inputEvent = InputEvent(
-            type: "mouse-button",
-            data: [
-                "button": .int(event.button.rawValue),
-                "isDown": .bool(event.isDown),
-                "x": .double(event.position.x),
-                "y": .double(event.position.y),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
-    }
-    
-    /// WebRTC data-channel transport only; GLKVM movement goes through the pending-move sender.
-    private func sendMouseMoveEvent(_ event: MouseMoveEvent) {
-        let inputEvent = InputEvent(
-            type: "mouse-move",
-            data: [
-                "x": .double(event.position.x),
-                "y": .double(event.position.y),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
-    }
-    
     /// The wheel report the HID socket sends for a scroll event: each axis rounded to a whole
     /// step and clamped to the report's signed byte. The deltas are already in the target's
     /// direction (`targetScrollSteps`): positive X pans right, positive Y scrolls up.
@@ -1268,30 +1697,18 @@ class InputManager: ObservableObject {
         return (wheel(deltaX), wheel(deltaY))
     }
 
-    private func sendMouseScrollEvent(_ event: MouseScrollEvent) {
-        sentInputObserver?(.scroll(deltaX: event.deltaX, deltaY: event.deltaY))
-        if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
-            let (dx, dy) = Self.glkvmWheelDeltas(deltaX: event.deltaX, deltaY: event.deltaY)
-            // A report that moves neither axis scrolls nothing; do not queue it.
-            guard dx != 0 || dy != 0 else { return }
-            enqueueHIDCommand(label: "mouse wheel") {
-                try await ws.sendHidMouseWheel(deltaX: dx, deltaY: dy)
-            }
-            return
+    /// Sends whole wheel steps in the target's direction (`targetScrollSteps`): positive X pans
+    /// right and positive Y scrolls up, as in a USB HID mouse report.
+    private func sendMouseScroll(deltaX: CGFloat, deltaY: CGFloat) {
+        guard !isViewOnly else { return }
+        sentInputObserver?(.scroll(deltaX: deltaX, deltaY: deltaY))
+        guard let ws = glkvmWebSocketClient else { return }
+        let (dx, dy) = Self.glkvmWheelDeltas(deltaX: deltaX, deltaY: deltaY)
+        // A report that moves neither axis scrolls nothing; do not queue it.
+        guard dx != 0 || dy != 0 else { return }
+        enqueueHIDCommand(label: "mouse wheel") {
+            try await ws.sendHidMouseWheel(deltaX: dx, deltaY: dy)
         }
-
-        // The data-channel event carries the same values as the HID report, in the target's
-        // direction: positive deltaX pans right, positive deltaY scrolls up.
-        let inputEvent = InputEvent(
-            type: "mouse-scroll",
-            data: [
-                "deltaX": .double(event.deltaX),
-                "deltaY": .double(event.deltaY),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
     }
     
     func sendKeyCombination(_ keys: [UInt16], modifiers: NSEvent.ModifierFlags) {
@@ -1402,7 +1819,7 @@ class InputManager: ObservableObject {
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
 
-        for observer in pointerLockObservers + keyboardFocusObservers + windowObservers {
+        for observer in pointerLockObservers + keyboardFocusObservers + windowObservers + menuObservers {
             NotificationCenter.default.removeObserver(observer)
         }
         deviceEventTask?.cancel()
@@ -1420,7 +1837,7 @@ class InputManager: ObservableObject {
     }
 
     private func reconnectGLKVMWebSocketIfNeeded() async {
-        guard transportMode == .glkvmWebSocket, let client = glkvmClient else { return }
+        guard opensHIDSocket, let client = glkvmClient else { return }
 
         let existing = glkvmWebSocketClient
         let connected = await existing?.isConnected ?? false
@@ -1430,13 +1847,16 @@ class InputManager: ObservableObject {
         // and install the replacement before closing the old one so no second caller can race in.
         guard !Task.isCancelled, glkvmClient === client, glkvmWebSocketClient === existing else { return }
 
-        let ws = try? client.makeWebSocketClient(stream: false)
+        // stream=1: kvmd runs the video streamer only while a socket that asks for the stream is
+        // open, and in WebRTC mode this socket is the one that keeps it running.
+        let ws = try? client.makeWebSocketClient(stream: true)
         glkvmWebSocketClient = ws
         await ws?.connect()  // now `isConnecting`, so a concurrent caller backs off
         await existing?.disconnect()
         if let ws {
             startDeviceEventListener(ws)
-            publishHIDLink(.connecting)
+            // While retrying, the link stays "reconnecting" rather than logging every try.
+            publishHIDLink(hidReconnectTask == nil ? .connecting : .reconnecting)
         } else {
             publishHIDLink(.disconnected)
         }
@@ -1464,30 +1884,124 @@ class InputManager: ObservableObject {
                 try await operation()
             } catch {
                 log.warning(.hid, "HID \(label) failed: \(error.localizedDescription)")
-                self?.scheduleHIDReconnect()
+                self?.scheduleHIDReconnect(afterFailedInput: true)
             }
         }
         hidCommandTail = task
         return task
     }
 
-    private func scheduleHIDReconnect() {
-        guard acceptsHIDCommands, hidReconnectTask == nil, glkvmClient != nil else { return }
-        self.log.warning(.hid, "HID socket dropped; starting reconnect")
+    /// Tries the HID socket again until one opens: the schedule's quick rounds first, then every
+    /// `slowInterval` for as long as the session is connected, so the socket comes back by itself
+    /// after a kvmd or nginx restart of any length. (It used to give up after the quick rounds
+    /// and wait for a keystroke, which was lost.) The first event on a new socket ends the tries
+    /// (`startDeviceEventListener`); a disconnect or teardown cancels them. A failed input
+    /// while retrying slowly starts again with the quick rounds: someone is typing.
+    private func scheduleHIDReconnect(afterFailedInput: Bool = false) {
+        guard acceptsHIDCommands, glkvmClient != nil else { return }
+        if afterFailedInput, isRetryingHIDSlowly, let slow = hidReconnectTask {
+            slow.cancel()
+            hidReconnectTask = nil
+        }
+        guard hidReconnectTask == nil else { return }
+        if !isRetryingHIDSlowly {
+            self.log.warning(.hid, "HID socket dropped; starting reconnect")
+        }
         publishHIDLink(.reconnecting)
+        let schedule = hidReconnectSchedule
         hidReconnectTask = Task { [weak self] in
-            let delays: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000, 2_000_000_000]
-            for delay in delays {
-                guard !Task.isCancelled, let self else { return }
-                try? await Task.sleep(nanoseconds: delay)
+            var attempt = 0
+            while !Task.isCancelled {
+                let delay = schedule.delay(beforeAttempt: attempt)
+                if attempt == schedule.quickAttempts, let self, !self.isRetryingHIDSlowly {
+                    self.isRetryingHIDSlowly = true
+                    self.log.warning(
+                        .hid,
+                        "HID socket still down after \(attempt) tries; trying every \(HIDReconnectSchedule.describe(delay)) while connected"
+                    )
+                }
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
-                await self.reconnectGLKVMWebSocketIfNeeded()
-                if await self.glkvmWebSocketClient?.isConnected == true {
-                    self.hidReconnectTask = nil
+                guard let self, self.acceptsHIDCommands, self.glkvmClient != nil else {
+                    // Nobody cancelled these tries, so they are still the current ones.
+                    self?.hidReconnectTask = nil
                     return
                 }
+                await self.reconnectGLKVMWebSocketIfNeeded()
+                attempt += 1
             }
-            self?.hidReconnectTask = nil
+        }
+    }
+
+    /// The socket the tries were for has opened: they end here, and a long outage gets its
+    /// closing log line.
+    private func hidSocketOpened() {
+        hidReconnectTask?.cancel()
+        hidReconnectTask = nil
+        if isRetryingHIDSlowly {
+            isRetryingHIDSlowly = false
+            log.notice(.hid, "HID socket is back")
+        }
+    }
+
+    /// Before a reconnect starts the video: makes sure the HID socket is up, and waits up to
+    /// `timeout` for a new one to open. kvmd runs the video streamer only while a socket that
+    /// asks for the stream is open, and in WebRTC mode that socket is this one, so a video
+    /// reconnect over a dead socket ends at "Video stream stalled". A socket that is connected,
+    /// or still connecting, is left alone. A dead one is replaced at once, and the tries that
+    /// follow a drop start again from their quick rounds. Returns whether a socket is open (or
+    /// connecting, for one left alone). Internal so tests can call it; the session runs it
+    /// through `WebRTCManager.prepareReconnect`.
+    @discardableResult
+    func ensureHIDSocket(timeout: Duration) async -> Bool {
+        guard acceptsHIDCommands, opensHIDSocket, let client = glkvmClient else { return false }
+        if let existing = glkvmWebSocketClient {
+            let connected = await existing.isConnected
+            let connecting = await existing.isConnecting
+            if connected || connecting { return true }
+        }
+        guard glkvmClient === client else { return false }
+        hidReconnectTask?.cancel()
+        hidReconnectTask = nil
+        log.notice(.hid, "HID socket is down; opening a new one before the video reconnects")
+        await reconnectGLKVMWebSocketIfNeeded()
+        guard let ws = glkvmWebSocketClient else { return false }
+        let opened = await ws.waitUntilOpen(timeout: timeout)
+        if !opened {
+            log.warning(.hid, "HID socket did not open within \(HIDReconnectSchedule.describe(timeout)); reconnecting the video anyway")
+        }
+        return opened
+    }
+
+    /// When the HID socket is tried again after it drops.
+    struct HIDReconnectSchedule: Sendable {
+        /// One round of quick tries, the delay before each.
+        var round: [Duration]
+        /// How many quick rounds before slowing down.
+        var quickRounds: Int
+        /// Between tries after that.
+        var slowInterval: Duration
+
+        /// Four tries in under 4 s, three times over (about 11 s), covers a Wi-Fi hiccup or a
+        /// device slow to take the socket back. Past that the device is down or restarting, and
+        /// a try every 5 s finds it soon after it is back without hammering it.
+        static let standard = HIDReconnectSchedule(
+            round: [.milliseconds(250), .milliseconds(500), .seconds(1), .seconds(2)],
+            quickRounds: 3,
+            slowInterval: .seconds(5)
+        )
+
+        var quickAttempts: Int { round.count * quickRounds }
+
+        func delay(beforeAttempt attempt: Int) -> Duration {
+            guard attempt < quickAttempts, !round.isEmpty else { return slowInterval }
+            return round[attempt % round.count]
+        }
+
+        /// "5 s", "250 ms".
+        static func describe(_ duration: Duration) -> String {
+            let ms = Int((duration / .milliseconds(1)).rounded())
+            return ms % 1000 == 0 ? "\(ms / 1000) s" : "\(ms) ms"
         }
     }
 
@@ -1503,6 +2017,7 @@ class InputManager: ObservableObject {
 
         relativeResidual = .zero
         pendingRelativeMouseMove = nil
+        pointerRelease.reset()
 
         _ = CGAssociateMouseAndMouseCursorPosition(0)
         if !isCursorHidden {
@@ -1514,7 +2029,7 @@ class InputManager: ObservableObject {
             NSEvent.removeMonitor(monitor)
         }
         mouseEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .flagsChanged]
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .flagsChanged, .keyDown]
         ) { [weak self] event in
             guard let self else { return event }
             return self.handlePointerLockEvent(event)
@@ -1583,10 +2098,12 @@ class InputManager: ObservableObject {
         relativeResidual = .zero
     }
 
-    private func releasePointerLockIfChordHeld(_ flags: NSEvent.ModifierFlags) {
-        guard isPointerLocked else { return }
-        let held = flags.intersection([.control, .option, .shift, .command])
-        if held == Self.pointerReleaseChord {
+    /// Both key monitors report modifier changes here, so the same change can arrive twice;
+    /// `PointerReleaseChord` ignores a report that changes nothing.
+    private func releasePointerLockIfChordCompleted(_ flags: NSEvent.ModifierFlags) {
+        guard pointerRelease.modifiersChanged(flags) else { return }
+        pointerReleaseChordObserver?()
+        if isPointerLocked {
             unlockPointer()
         }
     }
@@ -1594,7 +2111,10 @@ class InputManager: ObservableObject {
     private func handlePointerLockEvent(_ event: NSEvent) -> NSEvent? {
         switch event.type {
         case .flagsChanged:
-            releasePointerLockIfChordHeld(event.modifierFlags)
+            releasePointerLockIfChordCompleted(event.modifierFlags)
+            return event
+        case .keyDown:
+            pointerRelease.otherInputPressed()
             return event
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             guard isPointerLocked, isMouseCaptureEnabled, focusGate.admitsPointerMotion else { return event }
@@ -1669,9 +2189,9 @@ class InputManager: ObservableObject {
                 if isFirstEvent {
                     // The device answered: the socket is up. (kvmd sends its full state on open.)
                     isFirstEvent = false
-                    self.hidDropReconnectRounds = 0
                     self.publishHIDLink(.connected)
                     if self.glkvmWebSocketClient === ws {
+                        self.hidSocketOpened()
                         self.resyncRemoteKeys(through: ws)
                         self.wakeTargetDisplayIfWanted(through: ws)
                     }
@@ -1682,11 +2202,11 @@ class InputManager: ObservableObject {
             // dead connection). Only the current socket's listener may react; a replaced socket's
             // listener ends too, and must not touch its successor.
             guard !Task.isCancelled, let self, self.glkvmWebSocketClient === ws else { return }
+            // A socket opened by the tries that failed: they go on by themselves, and the link
+            // stays "reconnecting".
+            guard self.hidReconnectTask == nil else { return }
             self.publishHIDLink(.disconnected)
-            if self.hidDropReconnectRounds < Self.maxHIDDropReconnectRounds {
-                self.hidDropReconnectRounds += 1
-                self.scheduleHIDReconnect()
-            }
+            self.scheduleHIDReconnect()
         }
     }
 
@@ -1698,15 +2218,15 @@ class InputManager: ObservableObject {
     /// and HID queue, after the keyboard resync. Skipped when the device's Keyboard Control is
     /// off, and when Shift is already held on the target (a key is already reaching it).
     private func wakeTargetDisplayIfWanted(through ws: GLKVMClient.WebSocketClient) {
-        guard connectionPreferences.wakeDisplayOnConnect,
-              transportMode == .glkvmWebSocket,
+        // View only sends the target nothing, Shift included.
+        guard connectionPreferences.wakeDisplayOnConnect, !isViewOnly,
               let client = glkvmClient else { return }
         displayWakeTask?.cancel()
         displayWakeTask = Task { @MainActor [weak self] in
             // A config that cannot be read does not stop it: typing is not stopped either.
             let keyboardControl = (try? await client.getSystemConfig())?.keyboardControl
             guard let self, !Task.isCancelled,
-                  self.glkvmClient === client, self.glkvmWebSocketClient === ws else { return }
+                  self.glkvmClient === client, self.glkvmWebSocketClient === ws, !self.isViewOnly else { return }
             self.displayWakeTask = nil
             if keyboardControl == false {
                 self.log.info(.hid, "Not waking the target's display: Keyboard Control is off on the device")
@@ -1783,28 +2303,60 @@ class InputManager: ObservableObject {
     }
 
     /// `streamer` event: partial — only the keys that changed are present. `streamer` carries the
-    /// capture pipeline's own state (ustreamer's `/state`); its `source` is the HDMI input.
+    /// capture pipeline's own state (ustreamer's `/state`); its `source` is the HDMI input. A key
+    /// the event leaves out keeps the value it had; only `streamer: null` (the pipeline is not
+    /// running) clears them. Online/offline and resolution changes are logged once each, and the
+    /// source's state goes to the stream, which keeps a session whose target has no signal.
     private func applyDeviceStreamerState(_ state: JSONValue?) {
-        guard let state, let streamer = state["streamer"] else { return }
-        telemetry?.update { snapshot in
-            guard let source = streamer["source"] else {
-                // `streamer: null` — the capture pipeline is not running, so nothing is known.
+        guard let state, let streamer = state["streamer"], let telemetry else { return }
+        let before = telemetry.snapshot
+        telemetry.update { snapshot in
+            if streamer.isNull {
                 snapshot.hdmiOnline = nil
                 snapshot.hdmiResolution = nil
                 snapshot.hdmiCapturedFps = nil
                 snapshot.hdmiDesiredFps = nil
                 return
             }
-            snapshot.hdmiOnline = source["online"]?.boolValue
-            if let width = source["resolution"]?["width"]?.intValue,
-               let height = source["resolution"]?["height"]?.intValue,
-               width > 0, height > 0 {
-                snapshot.hdmiResolution = "\(width)x\(height)"
-            } else {
-                snapshot.hdmiResolution = nil
+            guard let source = streamer["source"], !source.isNull else { return }
+            if let online = source["online"]?.boolValue {
+                snapshot.hdmiOnline = online
             }
-            snapshot.hdmiCapturedFps = source["captured_fps"]?.intValue
-            snapshot.hdmiDesiredFps = source["desired_fps"]?.intValue
+            if let resolution = source["resolution"] {
+                snapshot.hdmiResolution = TargetSourceState.resolution(resolution)
+            }
+            if let capturedFps = source["captured_fps"] {
+                snapshot.hdmiCapturedFps = capturedFps.intValue
+            }
+            if let desiredFps = source["desired_fps"] {
+                snapshot.hdmiDesiredFps = desiredFps.intValue
+            }
+        }
+        let after = telemetry.snapshot
+        logHDMIChange(from: before, to: after)
+        if after.hdmiOnline != before.hdmiOnline, let online = after.hdmiOnline {
+            webRTCManager?.noteTargetSourceReport(online: online, origin: "pushed", resolution: after.hdmiResolution)
+        }
+    }
+
+    /// One line per change of the HDMI input's state; a push that repeats what is known logs
+    /// nothing.
+    private func logHDMIChange(from before: StreamTelemetry, to after: StreamTelemetry) {
+        let resolution = after.hdmiResolution.map { " at \($0)" } ?? ""
+        if after.hdmiOnline != before.hdmiOnline {
+            switch after.hdmiOnline {
+            case true?:
+                self.log.notice(.device, "Target HDMI signal online\(resolution)")
+            case false?:
+                self.log.warning(.device, "Target HDMI signal lost (source offline)")
+            case nil:
+                self.log.info(.device, "Target HDMI state unknown: the KVM's capture pipeline stopped")
+            }
+            return
+        }
+        if after.hdmiOnline == true,
+           let old = before.hdmiResolution, let new = after.hdmiResolution, old != new {
+            self.log.notice(.device, "Target HDMI resolution changed: \(old) → \(new)")
         }
     }
 
@@ -1845,9 +2397,13 @@ class InputManager: ObservableObject {
         return CGPoint(x: max(0, min(1, normalizedX)), y: max(0, min(1, normalizedY)))
     }
 
-    /// The letterboxed rect the video occupies inside a view of `viewSize`.
+    /// How the video surface places the picture: scaled to fit, or at exact scale for a Fit this
+    /// Mac size. The surface sets it; the mouse maps through the same rect the picture is drawn in.
+    var videoPlacement: VideoPlacement = .fit
+
+    /// The rect the video occupies inside a view of `viewSize`: letterboxed, or at exact scale.
     func videoContentRect(viewSize: CGSize, videoSize: CGSize) -> CGRect {
-        VideoSelectionGeometry.letterboxedRect(viewSize: viewSize, videoSize: videoSize)
+        VideoSelectionGeometry.contentRect(viewSize: viewSize, videoSize: videoSize, placement: videoPlacement)
     }
 
     private func glkvmMouseButtonName(_ button: MouseButton) -> String? {
@@ -2067,14 +2623,6 @@ struct MouseMoveEvent {
     let timestamp: CFTimeInterval
 }
 
-/// Whole wheel steps in the target's direction (see `InputManager.targetScrollSteps`):
-/// positive X pans right and positive Y scrolls up, as in a USB HID mouse report.
-struct MouseScrollEvent {
-    let deltaX: CGFloat
-    let deltaY: CGFloat
-    let timestamp: CFTimeInterval
-}
-
 enum MouseButton: Int, Codable {
     case left = 0
     case right = 1
@@ -2133,3 +2681,46 @@ extension InputManager {
     }
 }
 
+/// When ⌃⌥ releases a captured pointer: ⌃ and ⌥ pressed, with no other modifier, and either of
+/// them let go before any other key or mouse button is pressed. It used to release the moment
+/// both were down, which made every chord that starts with ⌃⌥ release the pointer on the way:
+/// ⌃⌥⌘B (the full-screen controls) or ⌃⌥← for the target. Waiting for the let-go tells ⌃⌥ alone
+/// from the start of a longer chord.
+///
+/// Pure: `InputManager` reports every modifier change and every other key or button pressed.
+struct PointerReleaseChord: Equatable {
+    static let modifiers: NSEvent.ModifierFlags = [.control, .option]
+    /// The modifiers looked at: Caps Lock, Fn and the side bits never count.
+    private static let watched: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+
+    /// The watched modifiers as last reported.
+    private(set) var held: NSEvent.ModifierFlags = []
+    /// ⌃⌥ is down, reached by pressing them, with nothing else pressed since.
+    private(set) var isArmed = false
+
+    /// The modifiers are now `flags`. True when this completes the chord: let the pointer go.
+    mutating func modifiersChanged(_ flags: NSEvent.ModifierFlags) -> Bool {
+        let now = flags.intersection(Self.watched)
+        let before = held
+        guard now != before else { return false }
+        held = now
+        if now == Self.modifiers {
+            // Pressing ⌃ or ⌥ onto the other arms it; letting go of ⌘ or ⇧ back to ⌃⌥ does not.
+            isArmed = before.isStrictSubset(of: Self.modifiers)
+            return false
+        }
+        let completes = isArmed && now.isStrictSubset(of: Self.modifiers)
+        isArmed = false
+        return completes
+    }
+
+    /// A key or a mouse button went down: whatever is held now is part of a chord for the target.
+    mutating func otherInputPressed() {
+        isArmed = false
+    }
+
+    /// The window stopped being key: what it held is no longer known.
+    mutating func reset() {
+        self = PointerReleaseChord()
+    }
+}

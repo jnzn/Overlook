@@ -28,6 +28,8 @@ struct ContentView: View {
     @State private var pendingPasswordDevice: KVMDevice?
     @State private var pendingPassword = ""
     @State private var pendingSavePassword = false
+    /// The password prompt asks for an authenticator code as well.
+    @State private var pendingAsksForCode = false
     @State private var connectionErrorMessage: String?
     @State private var certificatePrompt: CertificateChangePrompt?
     /// The Edit… sheet's state while it is open.
@@ -36,6 +38,9 @@ struct ContentView: View {
     @State private var linkPrompt: DeviceLinkPrompt?
 
     @State private var didAutoOpenConnections = false
+    /// Since when the video has been lost while the session is signed in; nil otherwise. The
+    /// overlay offers Search for KVM once it has been lost for `KVMSearchState.offerAfter`.
+    @State private var streamLostSince: Date?
 
     /// The width the panels sit in. Read through a preference key rather than by wrapping the
     /// body in a `GeometryReader`, which would change the root layout.
@@ -50,6 +55,7 @@ struct ContentView: View {
     private var showingSettings: Bool { panels.isOpen(.settings) }
     private var showingConnections: Bool { panels.isOpen(.connections) }
     private var showingLog: Bool { panels.isOpen(.log) }
+    private var showingFiles: Bool { panels.isOpen(.files) }
 
     /// The catalog's current entry for the chosen device. The connected device's entry when the
     /// address chosen is no longer any device's: the Edit sheet can remove the address a session
@@ -78,11 +84,19 @@ struct ContentView: View {
     /// keymaps, streamer state, section expansion, drafts) is owned here instead.
     @StateObject private var settingsPanelModel = WebUISettingsPanelModel()
 
-    @State private var windowRef: NSWindow?
+    /// Fit this Mac for this window: the sizes on the window's screen, for the EDID picker and
+    /// for drawing a fitted stream at exact scale.
+    @StateObject private var fitThisMac = FitThisMacModel()
 
-    @State private var isFullscreen: Bool = false
-    @State private var showFullscreenControls: Bool = false
-    @State private var fullscreenHoverTask: Task<Void, Never>?
+    /// "Fitted for another screen": offered once per connect when the device's EDID is one of
+    /// Overlook's sized for another Mac. The session's, so it is this window's alone.
+    @EnvironmentObject private var refitOffer: RefitOfferModel
+
+    /// This window, and whether it is in macOS full screen. The session's, handed the window by
+    /// `ConsoleWindowHook` as soon as the view is in it.
+    @EnvironmentObject private var windowState: ConsoleWindowState
+
+    private var isFullscreen: Bool { windowState.isFullScreen }
 
     /// Chosen in Settings › General; every console window follows it.
     @AppStorage(AppAppearance.key) private var appAppearance: String = AppAppearance.system.rawValue
@@ -98,49 +112,39 @@ struct ContentView: View {
         }
     }
 
-    /// Everything in the window title that changes at connection-level frequency: device,
-    /// state, mouse mode. The live HID RTT / kbps / fps part is inserted by
-    /// `WindowTitleTelemetryHost`, which observes `StreamTelemetryModel` on its own, so a stats
-    /// tick never re-evaluates this view's body.
-    private var windowTitlePrefix: String {
-        Self.windowTitlePrefix(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice, isConnected: isConnected)
+    /// The device the title names: the connected one while connected, otherwise the one chosen
+    /// in this window. The window's own title is its name, or "Overlook" with none: with several
+    /// windows open that is what tells them apart in the Window menu, Mission Control and a
+    /// meeting app's window picker, and every one of them is a GLKVM.
+    static func titleDevice(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?, isConnected: Bool) -> KVMDevice? {
+        isConnected ? (connectedDevice ?? selectedDevice) : selectedDevice
     }
 
-    /// The device's name, not its type: with several windows open the title is what tells them
-    /// apart (in the Window menu and Mission Control too), and every one of them is a GLKVM.
-    /// - Connected: "Overlook - <device> / Connected".
-    /// - Disconnected with a device chosen in this window: "Overlook - <device> / Disconnected".
-    /// - Nothing chosen: "Overlook".
-    static func windowTitlePrefix(connectedDevice: KVMDevice?, selectedDevice: KVMDevice?, isConnected: Bool) -> String {
-        if isConnected, let device = connectedDevice ?? selectedDevice {
-            return "Overlook - \(device.displayName) / Connected"
-        }
-        if let device = selectedDevice {
-            return "Overlook - \(device.displayName) / Disconnected"
-        }
-        return "Overlook"
+    private var titleDevice: KVMDevice? {
+        Self.titleDevice(connectedDevice: connection.connectedDevice, selectedDevice: selectedDevice, isConnected: isConnected)
     }
 
-    /// The whole title. The live HID round trip, kbps and fps follow the prefix only while
-    /// connected; a disconnected window has no numbers to show.
-    static func windowTitle(prefix: String, suffix: String, telemetry: StreamTelemetry, isConnected: Bool) -> String {
-        guard isConnected else { return prefix + suffix }
-        // The HID round trip takes the slot the guest resolution used to have: it is the number
-        // that says whether typing will feel right, and the resolution is in the Connections panel.
-        let rtt = telemetry.hidRoundTripMs.map { "\($0) ms RTT" } ?? "— ms RTT"
-        let kbps = telemetry.videoKbps.map { "\($0) kbps" } ?? "— kbps"
-        let fps = telemetry.videoFps.map { "\($0) fps dynamic" } ?? "— fps dynamic"
-        return "\(prefix) / \(rtt) / \(kbps) / \(fps)\(suffix)"
+    /// The title drawn in the toolbar: the device, the connection's dot and a note.
+    private var consoleTitle: some View {
+        ConsoleTitleView(
+            deviceName: titleDevice?.displayName,
+            isConnected: isConnected,
+            isViewOnly: inputManager.isViewOnly,
+            isRelativeMouse: inputManager.isRelativeMouseMode,
+            isPointerLocked: inputManager.isPointerLocked,
+            connectedVia: connection.connectedDevice?.address,
+            isOnTop: windowState.floatsOnTop
+        )
     }
 
-    /// Trailing mouse-mode segment of the window title; empty when not connected.
-    private var windowTitleSuffix: String {
-        guard isConnected, inputManager.transportMode == .glkvmWebSocket else { return "" }
-        if inputManager.isGLKVMAbsoluteMouseMode {
-            return " / Mouse: Absolute"
-        }
-        return inputManager.isPointerLocked ? " / Mouse: Relative (captured)" : " / Mouse: Relative"
+    /// macOS 26 gives each toolbar item a glass pill, which the title goes without.
+    private static var toolbarHasGlass: Bool {
+        if #available(macOS 26.0, *) { return true }
+        return false
     }
+
+    /// View › Show Stats, for every window on this Mac.
+    @AppStorage(StreamStatsOverlay.showStatsKey) private var showsStats = false
 
     private func applyAppAppearance() {
         AppAppearance.apply(appAppearance)
@@ -148,133 +152,95 @@ struct ContentView: View {
     
     var body: some View {
         ZStack(alignment: .trailing) {
-            if isFullscreen {
-                VideoSurfaceView(
-                    isOCRModeEnabled: $session.isOCRModeEnabled,
-                    selectedText: $selectedText,
-                    isShowingOCRResult: $isShowingOCRResult,
-                    onReconnect: {
-                        guard let device = connection.connectedDevice else { return }
-                        Task { @MainActor in
-                            await webRTCManager.reconnect(to: device, reason: "Reconnect button")
-                        }
-                    }
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(!panels.isAnyOpen)
-            } else {
-                VideoSurfaceView(
-                    isOCRModeEnabled: $session.isOCRModeEnabled,
-                    selectedText: $selectedText,
-                    isShowingOCRResult: $isShowingOCRResult,
-                    onReconnect: {
-                        guard let device = connection.connectedDevice else { return }
-                        Task { @MainActor in
-                            await webRTCManager.reconnect(to: device, reason: "Reconnect button")
-                        }
-                    }
-                )
-                .allowsHitTesting(!panels.isAnyOpen)
-            }
+            // One video view in and out of full screen, so it keeps its state; in full screen it
+            // fills the window, to the screen's edges below the notch. The toolbar comes down
+            // over it with the menu bar and takes none of its room.
+            VideoSurfaceView(
+                isOCRModeEnabled: $session.isOCRModeEnabled,
+                selectedText: $selectedText,
+                isShowingOCRResult: $isShowingOCRResult,
+                onReconnect: { reconnect() },
+                streamLostSince: streamLostSince,
+                kvmSearch: session.kvmSearch,
+                searchChoices: { searchChoices() },
+                onSearch: { searchForKVM($0) }
+            )
+            // Clean view runs the content under the hidden title bar, and the video fills it.
+            .ignoresSafeArea(.all, edges: isFullscreen || windowState.isCleanView ? .all : [])
+            .allowsHitTesting(!panels.isAnyOpen)
 
+            // The controls bar, for the keyboard: ⌃⌥⌘B in full screen. The pointer's way is the
+            // toolbar, which comes down with the menu bar.
             if isFullscreen && !panels.isAnyOpen {
-                VStack(spacing: 0) {
-                    Color.clear
-                        .frame(height: 28)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            fullscreenHoverTask?.cancel()
-                            if hovering {
-                                fullscreenHoverTask = Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 350_000_000)
-                                    if isFullscreen {
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            showFullscreenControls = true
-                                        }
-                                    }
-                                }
-                            } else {
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    showFullscreenControls = false
-                                }
-                            }
-                        }
-
-                    if showFullscreenControls {
-                        HStack(spacing: 10) {
-                            Button(action: { togglePanel(.connections) }) {
-                                Image(systemName: "personalhotspot")
-                            }
-                            .help("Connections")
-
-                            Button(action: { fitWindowToGuest() }) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            }
-                            .disabled(webRTCManager.videoSize == nil)
-                            .help("Fit window to guest")
-
-                            Divider()
-                                .frame(height: 18)
-
-                            CaptureRegionToggle(isConnected: isConnected)
-
-                            ScreenshotButton()
-
-                            RecordingButton()
-
-                            RecordingModePicker()
-
-                            Divider()
-                                .frame(height: 18)
-
-                            OCRSelectionToggle(isConnected: isConnected)
-
-                            OCRSnippetButton()
-
-                            Divider()
-                                .frame(height: 18)
-
-                            ConnectionLogToolbarButton(action: { togglePanel(.log) })
-
-                            Button(action: { togglePanel(.settings) }) {
-                                Image(systemName: "gearshape")
-                            }
-                            .disabled(!isConnected)
-                            .help("Settings")
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(.top, 6)
-                        .padding(.leading, 12)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .transition(.opacity)
-                    }
-
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                FullScreenControls(
+                    model: windowState.fullScreenControls,
+                    isConnected: isConnected,
+                    onConnections: { togglePanel(.connections) },
+                    onLog: { togglePanel(.log) },
+                    onSettings: { togglePanel(.settings) },
+                    onFiles: { togglePanel(.files) }
+                )
+                .transition(.opacity)
             }
 
             // Capture feedback over the video: a flash per screenshot, a recording badge top-right
-            // (the toolbar is hidden in fullscreen, so this is the indicator there), and the
-            // saved/failed toast bottom-right. All sit under the panels and their dimming layer.
+            // (in full screen the toolbar is out of sight until the pointer pushes to the top, so
+            // this is the indicator there), and the saved/failed toast bottom-right. All sit under
+            // the panels and their dimming layer.
             ScreenshotFlash(trigger: captureManager.screenshotFlashCount)
 
-            if captureManager.isRecording, let mode = captureManager.activeRecordingMode {
-                RecordingBadge(clock: captureManager.clock, mode: mode, isCropped: captureManager.activeRecordingRegion != nil)
-                    .padding(.top, isFullscreen ? 10 : 12)
-                    .padding(.trailing, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .transition(.opacity)
+            // The stats display (View › Show Stats) goes under the badge, top right too. Neither
+            // the stats nor the connection notice is drawn into screenshots or recordings, which
+            // are made from the decoded frames.
+            VStack(alignment: .trailing, spacing: 8) {
+                if captureManager.isRecording, let mode = captureManager.activeRecordingMode {
+                    RecordingBadge(clock: captureManager.clock, mode: mode, isCropped: captureManager.activeRecordingRegion != nil)
+                        .transition(.opacity)
+                }
+                if showsStats && isConnected && !windowState.isCleanView {
+                    StreamStatsOverlay()
+                        .transition(.opacity)
+                }
+            }
+            .padding(.top, isFullscreen ? 10 : 12)
+            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+
+            // The connection's notice, top center: slow, or lost. Not in clean view, which draws
+            // nothing over the video.
+            if isConnected && !windowState.isCleanView {
+                ConnectionNoticeHost(onShowLog: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        panels.show(.log)
+                    }
+                })
+                .padding(.top, isFullscreen ? 10 : 12)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
 
-            // The session's own notice (the device is open in another window) stays until
-            // dismissed; a capture notice can come and go under it.
-            if session.sessionNotice != nil || captureManager.notice != nil {
+            // The session's own notice (the device is open in another window) and the refit
+            // offer stay until answered; a capture notice can come and go under them.
+            if refitOffer.offer != nil || session.sessionNotice != nil || captureManager.notice != nil
+                || inputManager.pasteProgress != nil || inputManager.typingSnippetName != nil {
                 VStack(alignment: .trailing, spacing: 8) {
+                    // A snippet's text is typed as a paste is; its notice stands for both.
+                    if let name = inputManager.typingSnippetName {
+                        SnippetProgressView(name: name, onStop: { inputManager.stopPaste() })
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let progress = inputManager.pasteProgress {
+                        PasteProgressView(progress: progress, onStop: { inputManager.stopPaste() })
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    if let offer = refitOffer.offer {
+                        RefitOfferView(
+                            offer: offer,
+                            isRefitting: refitOffer.isRefitting,
+                            onRefit: { refit() },
+                            onNotNow: { refitOffer.notNow() }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     if let notice = session.sessionNotice {
                         CaptureNoticeView(
                             notice: notice,
@@ -319,6 +285,13 @@ struct ContentView: View {
                     .transition(.move(edge: .trailing))
             }
 
+            if showingFiles {
+                KVMFilesPanel(files: session.files, isPresented: panels.isPresented(.files))
+                    .frame(width: panelWidth)
+                    .resizablePanel(availableWidth: availablePanelWidth)
+                    .transition(.move(edge: .trailing))
+            }
+
             if showingLog {
                 ConnectionLogPanel(isPresented: panels.isPresented(.log))
                     .frame(width: panelWidth)
@@ -332,7 +305,7 @@ struct ContentView: View {
                         selection: $selectedAddress,
                         selectedDevice: selectedDevice,
                         isConnected: isConnected,
-                        scanRow: ScanRowState(isScanning: kvmDeviceManager.isScanning, ranges: kvmDeviceManager.scanRanges),
+                        scanRow: ScanRowState(progress: kvmDeviceManager.scanProgress),
                         devices: kvmDeviceManager.availableDevices,
                         connectedDeviceName: connection.connectedDevice?.displayName,
                         connectedVia: connection.connectedDevice?.address,
@@ -353,7 +326,10 @@ struct ContentView: View {
                         onEditSelectedDevice: {
                             guard let device = selectedDevice else { return }
                             let catalog = kvmDeviceManager
-                            editingDevice = DeviceEditModel(device: device) { address in
+                            editingDevice = DeviceEditModel(
+                                device: device,
+                                alwaysTypesSlowly: inputManager.slowTypingPreferences.alwaysTypesSlowly(deviceID: device.id)
+                            ) { address in
                                 catalog.owner(of: address, excludingID: device.id)
                             }
                         },
@@ -387,12 +363,24 @@ struct ContentView: View {
                 .resizablePanel(availableWidth: availablePanelWidth)
                 .transition(.move(edge: .trailing))
             }
+
+            // Clean view draws nothing over the video; the top few points move the window.
+            if windowState.isCleanView {
+                VStack(spacing: 0) {
+                    CleanViewDragStrip()
+                        .frame(height: CleanViewGeometry.dragStripHeight)
+                        .frame(maxWidth: .infinity)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea(.all, edges: .top)
+            }
         }
         // The slide-in/out is driven by these container animations plus each panel's transition,
         // which also covers call sites that flip the flags without `withAnimation`.
         .animation(.easeInOut(duration: 0.2), value: panels.openPanel)
         .animation(.easeInOut(duration: 0.2), value: captureManager.notice)
         .animation(.easeInOut(duration: 0.2), value: session.sessionNotice)
+        .animation(.easeInOut(duration: 0.2), value: refitOffer.offer)
         .animation(.easeInOut(duration: 0.2), value: captureManager.isRecording)
         .background(
             GeometryReader { proxy in
@@ -402,20 +390,39 @@ struct ContentView: View {
         .onPreferenceChange(PanelContainerWidthKey.self) { width in
             containerWidth = width
         }
-        .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize))
-        .background(WindowTitleTelemetryHost(titlePrefix: windowTitlePrefix, titleSuffix: windowTitleSuffix, isConnected: isConnected))
-        .background(WindowReferenceSetter(window: $windowRef))
+        .environmentObject(fitThisMac)
+        // The Fit this Mac sizes need the window; this hands it over as the view goes into it.
+        .background(FitThisMacWindowHook(model: fitThisMac))
+        .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, windowState: windowState))
+        .background(WindowTitleSetter(title: titleDevice?.displayName ?? ConsoleTitle.noDeviceName))
+        .background(ConsoleWindowHook(state: windowState))
         .preferredColorScheme(preferredColorScheme)
         .onAppear {
             applyAppAppearance()
             inputManager.setGLKVMClient(connection.glkvmClient)
+            // A firmware update reconnects through the Reconnect button's path once the KVM is back,
+            // and can search for it when it comes back somewhere else.
+            settingsPanelModel.reconnectSession = { reconnect() }
+            settingsPanelModel.searchForKVM = { searchForKVM($0) }
+            settingsPanelModel.searchChoices = { searchChoices() }
+            settingsPanelModel.moveToAddress = { address, connect in moveDevice(to: address, connect: connect) }
+            settingsPanelModel.kvmWasReset = { kvmWasReset() }
 
             updateInputCaptureForUIOverlays()
 
-            if !didAutoOpenConnections, !isConnected {
+            // An empty window opens on its Connections panel; one opened for a connect, or
+            // already signing in, shows the connect instead.
+            if !didAutoOpenConnections, Self.opensConnectionsPanel(
+                isConnected: isConnected,
+                isConnecting: session.connectingAddress != nil,
+                isOpenedToConnect: session.isOpenedToConnect
+            ) {
                 didAutoOpenConnections = true
                 panels.show(.connections)
             }
+
+            // The menu-bar agent can connect a session before its window appears.
+            checkRefitOffer()
         }
         .onChange(of: panels.openPanel) { _, _ in
             updateInputCaptureForUIOverlays()
@@ -435,22 +442,6 @@ struct ContentView: View {
                 captureManager.cancelRegionSelection()
             }
         }
-        .onChange(of: windowRef) { _, newValue in
-            isFullscreen = newValue?.styleMask.contains(.fullScreen) ?? false
-            showFullscreenControls = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
-            guard let window = note.object as? NSWindow else { return }
-            guard windowRef === window else { return }
-            isFullscreen = true
-            showFullscreenControls = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-            guard let window = note.object as? NSWindow else { return }
-            guard windowRef === window else { return }
-            isFullscreen = false
-            showFullscreenControls = false
-        }
         .onReceive(connection.$glkvmClient) { client in
             inputManager.setGLKVMClient(client)
         }
@@ -461,8 +452,59 @@ struct ContentView: View {
                     isConnected = true
                 } else {
                     isConnected = false
+                    refitOffer.connectionEnded()
                 }
             }
+        }
+        // The refit offer is looked at once per connect, as soon as both the connect and this
+        // window's screen are known.
+        .onChange(of: session.connectCount) { _, _ in
+            checkRefitOffer()
+        }
+        // A reconnect met a changed certificate and the session ended: ask, as a connect does.
+        // Trusting connects again; Cancel leaves the window disconnected.
+        .onChange(of: session.certificateChange) { _, change in
+            guard let change else { return }
+            session.clearCertificateChange()
+            certificatePrompt = CertificateChangePrompt(
+                device: change.device,
+                host: change.host,
+                port: change.port,
+                fingerprint: change.fingerprint,
+                password: nil,
+                savePassword: false
+            )
+        }
+        .onChange(of: fitThisMac.areas) { _, _ in
+            checkRefitOffer()
+        }
+        // The KVM's firmware is checked on connect, and every 12 hours while the session stays
+        // open, so the gear button and the menu-bar icon show an update without the panel open.
+        .task(id: connection.connectedDevice?.id) {
+            connection.firmware = nil
+            guard connection.connectedDevice != nil else { return }
+            while !Task.isCancelled {
+                await settingsActions.checkFirmware()
+                try? await Task.sleep(for: .seconds(Self.firmwareCheckInterval))
+            }
+        }
+        .onReceive(session.connectionHealth.$phase) { phase in
+            switch phase {
+            case .reconnecting:
+                if streamLostSince == nil { streamLostSince = Date() }
+            case .live:
+                streamLostSince = nil
+                session.kvmSearch = .idle
+            case .connecting:
+                break
+            }
+        }
+        // No drawing while the window cannot be seen; see `WebRTCManager.setVideoVisible`.
+        .onChange(of: windowState.isVisible, initial: true) { _, visible in
+            webRTCManager.setVideoVisible(visible)
+        }
+        .onChange(of: settingsPanelModel.currentEdid) { _, hex in
+            refitOffer.deviceEdidChanged(to: hex, fitThisMac: fitThisMac)
         }
         .onReceive(session.copyModeRequests) { _ in
             Task { @MainActor in
@@ -479,6 +521,17 @@ struct ContentView: View {
         }
         .sheet(isPresented: $isShowingOCRResult) {
             OCRResultView(selectedText: $selectedText)
+        }
+        .sheet(isPresented: $captureManager.isTimeLapseSheetShown) {
+            TimeLapseSheet(
+                deviceName: captureManager.timeLapseDeviceName,
+                settings: captureManager.timeLapseSettings,
+                hasCaptureRegion: captureManager.captureRegion != nil,
+                recordingsFolder: captureManager.recordingsFolder,
+                screenshotsFolder: captureManager.screenshotsFolder,
+                onCancel: { captureManager.isTimeLapseSheetShown = false },
+                onStart: { settings in _ = captureManager.startTimeLapse(settings) }
+            )
         }
         .sheet(isPresented: $showingManualConnect) {
             ManualConnectSheet(
@@ -502,6 +555,8 @@ struct ContentView: View {
                         ?? model.device
                     if let saved = kvmDeviceManager.saveEdits(of: current, nickname: nickname, addresses: addresses) {
                         selectedAddress = saved.address
+                        // By the saved id: a device saved by this Save has just been given one.
+                        inputManager.slowTypingPreferences.setAlwaysTypesSlowly(model.alwaysTypesSlowly, deviceID: saved.id)
                     }
                     editingDevice = nil
                 },
@@ -515,16 +570,39 @@ struct ContentView: View {
                 isPresented: $showingPasswordPrompt,
                 password: $pendingPassword,
                 savePassword: $pendingSavePassword,
+                asksForCode: pendingAsksForCode,
+                hasSavedPassword: pendingPasswordDevice.map { kvmDeviceManager.savedPassword(for: $0) != nil } ?? false,
                 onCancel: {
                     pendingPasswordDevice = nil
                 },
-                onConnect: { password in
+                onConnect: { password, code in
                     if let device = pendingPasswordDevice {
-                        connectToDevice(device, password: password, savePassword: pendingSavePassword)
+                        connectToDevice(
+                            device,
+                            password: password.isEmpty ? nil : password,
+                            savePassword: pendingSavePassword,
+                            twoFactorCode: code
+                        )
                     }
                     pendingPasswordDevice = nil
                 }
             )
+        }
+        // Power › Wake Target › Edit Wake List….
+        .modifier(PowerPresentations(power: session.power, kvmName: connection.connectedDevice?.displayName ?? "The KVM"))
+        .alert(
+            "Paste \((inputManager.pendingLargePaste?.characterCount ?? 0).formatted()) characters?",
+            isPresented: Binding(
+                get: { inputManager.pendingLargePaste != nil },
+                set: { if !$0 { inputManager.cancelLargePaste() } }
+            )
+        ) {
+            Button("Paste") { inputManager.confirmLargePaste() }
+            Button("Cancel", role: .cancel) { inputManager.cancelLargePaste() }
+        } message: {
+            Text("The KVM types them one key at a time, which takes at least "
+                + InputManager.typingTimeDescription(characters: inputManager.pendingLargePaste?.characterCount ?? 0)
+                + ". Stop in the window ends it.")
         }
         .alert(
             "Connection Failed",
@@ -590,123 +668,249 @@ struct ContentView: View {
         // capture pills (buttons, mode pop-up, elapsed time) then sit closer to each other than
         // to the neighbours. OCR (OCR selection, then Copy Text from Area) is in the middle: it
         // records nothing, so it does not belong with capture, and it acts on the video rather
-        // than the app, so it does not belong with tools.
+        // than the app, so it does not belong with tools. The toolbar stays in full screen, hidden
+        // with the menu bar until the pointer pushes to the top (`FullScreenPresentation`).
         .toolbar {
-            if isFullscreen == false {
-                ToolbarItemGroup(placement: .automatic) {
-                    Button(action: { togglePanel(.connections) }) {
-                        Image(systemName: "personalhotspot")
-                    }
-                    .help("Connections")
+            // The title, drawn here in place of the window's own, which is plain text and hidden
+            // (`WindowTitleSetter`). Clean view hides it with the toolbar.
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) { consoleTitle }
+                    .sharedBackgroundVisibility(.hidden)
+                // The system title, now hidden, was what pushed the buttons to the right edge;
+                // without it they line up after the drawn title, so a flexible space does it.
+                ToolbarSpacer(.flexible)
+            }
+            if !Self.toolbarHasGlass {
+                ToolbarItem(placement: .navigation) { consoleTitle }
+            }
 
-                    Button(action: { fitWindowToGuest() }) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .disabled(webRTCManager.videoSize == nil)
-                    .help("Fit window to guest")
+            ToolbarItemGroup(placement: .automatic) {
+                Button(action: { togglePanel(.connections) }) {
+                    Image(systemName: "personalhotspot")
+                        .consoleControlIcon()
+                }
+                .help("Connections")
+
+                ViewOnlyToggle(isConnected: isConnected)
+
+                Button(action: { fitWindowToGuest() }) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .consoleControlIcon()
+                }
+                // In full screen the screen sets the window's size.
+                .disabled(webRTCManager.videoSize == nil || isFullscreen)
+                .help("Fit window to guest")
+            }
+
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed)
+            }
+
+            // Region first: it frames what the next two capture; the mode pop-up belongs to
+            // the record button, so it stays next to it.
+            ToolbarItemGroup(placement: .automatic) {
+                CaptureRegionToggle(isConnected: isConnected)
+
+                ScreenshotButton()
+
+                RecordingButton()
+
+                RecordingModePicker()
+
+                if captureManager.isRecording {
+                    RecordingElapsedLabel(clock: captureManager.clock)
                 }
 
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed)
+                if let timeLapse = captureManager.timeLapse {
+                    TimeLapseStatusButton(timeLapse: timeLapse, onStop: { captureManager.stopTimeLapse() })
                 }
+            }
 
-                // Region first: it frames what the next two capture; the mode pop-up belongs to
-                // the record button, so it stays next to it.
-                ToolbarItemGroup(placement: .automatic) {
-                    CaptureRegionToggle(isConnected: isConnected)
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed)
+            }
 
-                    ScreenshotButton()
+            // OCR gets an island of its own: OCR selection, then Copy Text from Area. It belongs
+            // to neither neighbour: it records nothing, and it acts on the video rather than on
+            // the app.
+            ToolbarItemGroup(placement: .automatic) {
+                OCRSelectionToggle(isConnected: isConnected)
 
-                    RecordingButton()
+                OCRSnippetButton()
+            }
 
-                    RecordingModePicker()
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed)
+            }
 
-                    if captureManager.isRecording {
-                        RecordingElapsedLabel(clock: captureManager.clock)
-                    }
+            ToolbarItemGroup(placement: .automatic) {
+                Button(action: { togglePanel(.files) }) {
+                    KVMFilesToolbarIcon()
                 }
+                .disabled(!isConnected)
+                .help("Files on the KVM")
 
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed)
+                ConnectionLogToolbarButton(action: { togglePanel(.log) })
+
+                Button(action: { togglePanel(.settings) }) {
+                    KVMPanelGearIcon()
                 }
-
-                // OCR gets an island of its own: OCR selection, then Copy Text from Area. It belongs
-                // to neither neighbour: it records nothing, and it acts on the video rather than on
-                // the app.
-                ToolbarItemGroup(placement: .automatic) {
-                    OCRSelectionToggle(isConnected: isConnected)
-
-                    OCRSnippetButton()
-                }
-
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed)
-                }
-
-                ToolbarItemGroup(placement: .automatic) {
-                    ConnectionLogToolbarButton(action: { togglePanel(.log) })
-
-                    Button(action: { togglePanel(.settings) }) {
-                        Image(systemName: "gearshape")
-                    }
-                    .disabled(!isConnected)
-                    .help("Settings")
-                }
+                .disabled(!isConnected)
+                .help(connection.firmware?.isUpdateAvailable == true ? "Settings: a firmware update is available" : "Settings")
             }
         }
     }
 
     /// The steps are the session's (`ConsoleSession.connect`), shared with the menu-bar agent;
     /// what this window adds is how each outcome is shown.
-    private func connectToDevice(_ device: KVMDevice, password: String? = nil, savePassword: Bool = false) {
+    private func connectToDevice(_ device: KVMDevice, password: String? = nil, savePassword: Bool = false, twoFactorCode: String? = nil) {
         // Before the connect saves it: the saved device the address belonged to, if any.
         let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
         Task { @MainActor in
-            let outcome = await session.connect(to: device, password: password, savePassword: savePassword) { connected in
+            let outcome = await session.connect(to: device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode) { connected in
                 selectedAddress = connected.address
                 isConnected = true
                 panels.closeIfOpen(.connections)
             }
+            show(outcome, connecting: device, password: password, savePassword: savePassword, savedBefore: savedBefore)
+        }
+    }
 
-            switch outcome {
-            case .connected(let connected, let streamError):
-                // A stream that failed to come up is in the log; the API connection stands. One
-                // that cannot come up in the device's video mode says so here as well.
-                if streamError is NativeWebRTCVideoModeError {
-                    connectionErrorMessage = NativeWebRTCVideoModeError.message
+    /// Search for KVM: the KVM stopped answering where it was (a firmware update, a new DHCP
+    /// lease), so look for its certificate on this Mac's networks. Found, its saved device takes
+    /// the new address and this window connects there, through the connect path, so a password
+    /// prompt shows as for any connect.
+    private func searchForKVM(_ options: KVMDeviceManager.MovedDeviceSearchOptions) {
+        guard session.kvmSearch != .searching else { return }
+        guard let (saved, last) = searchTarget else {
+            session.kvmSearch = .failed("Only a saved KVM can be searched for. Use Scan in the Connections panel.")
+            return
+        }
+        session.kvmSearch = .searching
+        Task { @MainActor in
+            switch await kvmDeviceManager.searchForMoved(saved, lastAddress: last, options: options) {
+            case .found(let address, let pin):
+                guard let moved = kvmDeviceManager.relocate(saved, to: address, pin: pin) else {
+                    session.kvmSearch = .failed("Found \(saved.displayName) at \(address.labelWithTag), but couldn't save the address.")
                     return
                 }
-                linkPrompt = DeviceLinkPrompt.after(
-                    connecting: connected,
-                    savedBefore: savedBefore,
-                    catalog: kvmDeviceManager
-                )
-            case .needsPassword:
-                pendingPasswordDevice = device
-                showingPasswordPrompt = true
-            case .certificateChanged(let host, let port, let fingerprint):
-                isConnected = false
-                certificatePrompt = CertificateChangePrompt(
-                    device: device,
-                    host: host,
-                    port: port,
-                    fingerprint: fingerprint,
-                    password: password,
-                    savePassword: savePassword
-                )
-            case .failed(let error):
-                isConnected = false
-                connectionErrorMessage = ConnectVia.failureMessage(
-                    address: device.address,
-                    deviceHasOtherAddresses: device.addresses.contains { $0 != device.address },
-                    error: error
-                )
-            case .openElsewhere(let other):
-                // One window per device: this one stays disconnected.
-                other.bringWindowForward()
-            case .cancelled:
-                break
+                session.kvmSearch = .found(address)
+                connectToDevice(moved.via(address))
+            case .notFound(let searched):
+                session.kvmSearch = .failed("\(saved.displayName) wasn't found. Searched \(searched.joined(separator: "; ")). Check that it's on, then search again.")
+            case .nothingToSearch:
+                session.kvmSearch = .failed("Nothing to search: tick at least one place to look.")
+            case .noCertificateOnRecord:
+                session.kvmSearch = .failed("Overlook has no certificate on record for \(saved.displayName), so it can't tell which KVM it is. Use Scan in the Connections panel.")
             }
+        }
+    }
+
+    /// After the KVM panel gave the KVM a new static address: the saved device takes it, held
+    /// to the device's pin, and when the window was connected through the old one it connects
+    /// to the new one once the KVM has had a moment to move.
+    private func moveDevice(to address: DeviceAddress, connect: Bool) {
+        guard let (saved, last) = searchTarget,
+              let pin = ([last] + saved.addresses).lazy.compactMap({ kvmDeviceManager.trustStore.pinnedFingerprint(host: $0.host, port: $0.port) }).first,
+              let moved = kvmDeviceManager.relocate(saved, to: address, pin: pin) else { return }
+        guard connect else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            connectToDevice(moved.via(address))
+        }
+    }
+
+    /// After a factory reset from the KVM panel.
+    private func kvmWasReset() {
+        guard let device = connection.connectedDevice else { return }
+        let saved = kvmDeviceManager.savedDevice(containing: device.address) ?? device
+        session.disconnect()
+        kvmDeviceManager.forgetSignInAndCertificate(of: saved)
+        session.sessionNotice = CaptureManager.Notice(
+            title: "\(saved.displayName) is resetting to factory settings.",
+            detail: "Set it up again in its web page, then connect. Overlook will ask for its new password and remember its new certificate.",
+            fileURL: nil,
+            isError: false,
+            systemImage: "arrow.counterclockwise"
+        )
+    }
+
+    /// The saved device a search looks for, and the address it was last reached at.
+    private var searchTarget: (KVMDevice, DeviceAddress)? {
+        guard let device = connection.connectedDevice ?? selectedDevice,
+              let saved = kvmDeviceManager.savedDevice(containing: device.address) else { return nil }
+        return (saved, device.address)
+    }
+
+    private func searchChoices() -> KVMDeviceManager.MovedDeviceSearchChoices? {
+        searchTarget.map { kvmDeviceManager.searchChoices(for: $0.0, lastAddress: $0.1) }
+    }
+
+    /// The video's Reconnect button. A device that has forgotten the session's token (kvmd was
+    /// restarted) signs in again through the connect path, and its outcome shows here as a
+    /// connect's does: a password prompt when no saved password works.
+    private func reconnect() {
+        guard let device = connection.connectedDevice else { return }
+        let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
+        Task { @MainActor in
+            // A changed certificate shows through `session.certificateChange`.
+            if case .signedInAgain(let outcome) = await session.reconnect(reason: "Reconnect button") {
+                show(outcome, connecting: device, password: nil, savePassword: false, savedBefore: savedBefore)
+            }
+        }
+    }
+
+    /// How this window shows a connect's outcome.
+    private func show(
+        _ outcome: ConsoleSession.ConnectOutcome,
+        connecting device: KVMDevice,
+        password: String?,
+        savePassword: Bool,
+        savedBefore: KVMDevice?
+    ) {
+        switch outcome {
+        case .connected(let connected, let streamError):
+            // A stream that failed to come up is in the log; the API connection stands. One
+            // that cannot come up in the device's video mode says so here as well.
+            if streamError is NativeWebRTCVideoModeError {
+                connectionErrorMessage = NativeWebRTCVideoModeError.message
+                return
+            }
+            linkPrompt = DeviceLinkPrompt.after(
+                connecting: connected,
+                savedBefore: savedBefore,
+                catalog: kvmDeviceManager
+            )
+        case .needsPassword:
+            pendingPasswordDevice = device
+            pendingAsksForCode = false
+            showingPasswordPrompt = true
+        case .needsTwoFactorCode:
+            pendingPasswordDevice = device
+            pendingAsksForCode = true
+            showingPasswordPrompt = true
+        case .certificateChanged(let host, let port, let fingerprint):
+            isConnected = false
+            certificatePrompt = CertificateChangePrompt(
+                device: device,
+                host: host,
+                port: port,
+                fingerprint: fingerprint,
+                password: password,
+                savePassword: savePassword
+            )
+        case .failed(let error):
+            isConnected = false
+            connectionErrorMessage = ConnectVia.failureMessage(
+                address: device.address,
+                deviceHasOtherAddresses: device.addresses.contains { $0 != device.address },
+                error: error
+            )
+        case .openElsewhere(let other):
+            // One window per device: this one stays disconnected.
+            other.bringWindowForward()
+        case .cancelled:
+            break
         }
     }
 
@@ -740,6 +944,54 @@ struct ContentView: View {
         }
     }
     
+    /// Whether a window opens its Connections panel as it appears: only when it has nothing to
+    /// show, neither a connection nor a connect under way or about to start.
+    static func opensConnectionsPanel(isConnected: Bool, isConnecting: Bool, isOpenedToConnect: Bool) -> Bool {
+        !isConnected && !isConnecting && !isOpenedToConnect
+    }
+
+    /// How often a connected KVM is asked again whether GL.iNet offers newer firmware.
+    static let firmwareCheckInterval: TimeInterval = 12 * 60 * 60
+
+    /// The settings panel's behaviour, for the refit offer, which applies its EDID the way the
+    /// panel's EDID menu does.
+    private var settingsActions: WebUISettingsActions {
+        WebUISettingsActions(
+            model: settingsPanelModel,
+            webRTCManager: webRTCManager,
+            inputManager: inputManager,
+            connection: connection,
+            fitThisMac: fitThisMac
+        )
+    }
+
+    /// Reads the device's EDID for the refit offer after a connect not yet looked at.
+    private func checkRefitOffer() {
+        let connect = session.connectCount
+        guard connect > refitOffer.checkedConnect,
+              let device = connection.connectedDevice,
+              let client = connection.glkvmClient else { return }
+        let model = refitOffer
+        let fitThisMac = fitThisMac
+        Task { @MainActor in
+            await model.check(connect: connect, device: device, client: client, fitThisMac: fitThisMac)
+        }
+    }
+
+    /// Refit for this Mac. The EDID menu shows the result; when the device refused it, the
+    /// settings panel opens on the error, which is where the menu's errors are shown.
+    private func refit() {
+        let actions = settingsActions
+        Task { @MainActor in
+            let applied = await refitOffer.refit(with: actions)
+            if !applied {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    panels.show(.settings)
+                }
+            }
+        }
+    }
+
     /// Only one panel can be open at a time — `PanelPresentation` holds a single optional, so
     /// that is a property of the state rather than something each button has to arrange.
     @MainActor
@@ -749,34 +1001,10 @@ struct ContentView: View {
         }
     }
 
+    /// Fit window to guest: this window, never whichever happens to be key.
     @MainActor
     private func fitWindowToGuest() {
-        guard let videoSize = webRTCManager.videoSize,
-              videoSize.width > 0,
-              videoSize.height > 0 else { return }
-        guard let window = windowRef ?? NSApp.keyWindow else { return }
-
-        let currentFrame = window.frame
-        let currentLayout = window.contentLayoutRect
-
-        let deltaW = currentFrame.size.width - currentLayout.size.width
-        let deltaH = currentFrame.size.height - currentLayout.size.height
-
-        var desiredLayoutW = CGFloat(videoSize.width)
-        var desiredLayoutH = CGFloat(videoSize.height)
-
-        if let screen = window.screen ?? NSScreen.main {
-            let maxLayoutW = max(100, screen.visibleFrame.size.width - deltaW)
-            let maxLayoutH = max(100, screen.visibleFrame.size.height - deltaH)
-            let scale = min(1.0, maxLayoutW / desiredLayoutW, maxLayoutH / desiredLayoutH)
-            desiredLayoutW = floor(desiredLayoutW * scale)
-            desiredLayoutH = floor(desiredLayoutH * scale)
-        }
-
-        var newFrame = currentFrame
-        newFrame.size = NSSize(width: desiredLayoutW + deltaW, height: desiredLayoutH + deltaH)
-        newFrame.origin.y += currentFrame.size.height - newFrame.size.height
-        window.setFrame(newFrame, display: true, animate: true)
+        windowState.fitToGuest(videoSize: webRTCManager.videoSize)
     }
 
     /// Pauses input to the target while a panel or a drag overlay covers the video; the rules are
@@ -807,50 +1035,38 @@ private struct CertificateChangePrompt: Identifiable {
     }
 }
 
-private struct WindowReferenceSetter: NSViewRepresentable {
-    @Binding var window: NSWindow?
-
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let w = nsView.window else { return }
-        if window !== w {
-            DispatchQueue.main.async {
-                window = w
-            }
-        }
-    }
-}
-
-private struct WindowAspectRatioSetter: NSViewRepresentable {
+struct WindowAspectRatioSetter: NSViewRepresentable {
     let videoSize: CGSize?
+    /// The window's state, for clean view: the video fills the whole window there.
+    let windowState: ConsoleWindowState
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
+    /// The window is configured, and the coordinator joins its delegate, as soon as the view is
+    /// in it (`viewDidMoveToWindow`). This used to wait for an `updateNSView` that found the
+    /// window, which only came once a video size arrived; until then the full-screen chrome swap
+    /// had no one to do it.
+    func makeNSView(context: Context) -> WindowHookView {
+        let view = WindowHookView(frame: .zero)
+        let coordinator = context.coordinator
+        view.onWindow = { window in
+            guard let window else { return }
+            Task { @MainActor in
+                coordinator.configure(window)
+            }
+        }
+        return view
     }
 
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: WindowHookView, coordinator: Coordinator) {
         coordinator.detach()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let window = nsView.window else { return }
-
-        if context.coordinator.didConfigureWindow == false {
-            context.coordinator.didConfigureWindow = true
-            let coordinator = context.coordinator
-            Task { @MainActor in
-                window.titlebarAppearsTransparent = false
-                window.styleMask.remove(.fullSizeContentView)
-                coordinator.attach(to: window)
-            }
-        }
+    func updateNSView(_ nsView: WindowHookView, context: Context) {
+        context.coordinator.windowState = windowState
+        guard let window = nsView.window ?? context.coordinator.window else { return }
 
         guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
             if context.coordinator.lastAspect != nil {
@@ -876,54 +1092,61 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
         if context.coordinator.didInitialResizeForAspect == false {
             context.coordinator.didInitialResizeForAspect = true
 
-            let currentFrame = window.frame
-            let currentLayout = window.contentLayoutRect.size
-            let deltaH = currentFrame.size.height - currentLayout.height
-
-            if currentLayout.width > 0 {
-                let desiredLayoutHeight = currentLayout.width * (aspect.height / aspect.width)
-                if desiredLayoutHeight.isFinite, desiredLayoutHeight > 0 {
-                    var newFrame = currentFrame
-                    newFrame.size.height = desiredLayoutHeight + deltaH
-                    DispatchQueue.main.async {
-                        window.setFrame(newFrame, display: true)
-                    }
+            // The window takes the video's shape once, when the first video size arrives: same
+            // width and top-left corner, never past the screen's visible frame, and not at all
+            // while the window fills the screen (it stays filled, the video letterboxed).
+            let currentLayout = context.coordinator.videoAreaSize(of: window)
+            let chrome = NSSize(
+                width: window.frame.width - currentLayout.width,
+                height: window.frame.height - currentLayout.height
+            )
+            if let newFrame = VideoAspectSizing.reshaped(
+                frame: window.frame,
+                chrome: chrome,
+                aspect: Double(aspect.width / aspect.height),
+                visibleFrame: window.screen?.visibleFrame
+            ) {
+                DispatchQueue.main.async {
+                    window.setFrame(newFrame, display: true)
                 }
             }
         }
     }
 
-    /// Keeps resizes to the video's aspect ratio and swaps the chrome in and out of fullscreen,
-    /// through the window's `WindowDelegateInterposer`, which `ConsoleWindowAttachment` registers
-    /// with too.
+    /// Keeps resizes to the video's aspect ratio, and asks for the full-screen presentation
+    /// (`FullScreenPresentation`), through the window's `WindowDelegateInterposer`, which
+    /// `ConsoleWindowAttachment` registers with too.
     @MainActor
     final class Coordinator: NSObject {
         var lastAspect: NSSize?
         var didInitialResizeForAspect: Bool = false
-        var didConfigureWindow: Bool = false
 
         weak var window: NSWindow?
         var videoAspect: Double?
+        weak var windowState: ConsoleWindowState?
 
-        private var storedWindowedTitlebarAppearsTransparent: Bool?
-        private var storedWindowedStyleMaskHadFullSizeContentView: Bool?
-        private var storedWindowedTitleVisibility: NSWindow.TitleVisibility?
-        private var storedWindowedToolbarIsVisible: Bool?
+        /// The part of the window the video fills, which the aspect ratio applies to.
+        func videoAreaSize(of window: NSWindow) -> NSSize {
+            windowState?.videoAreaSize(of: window) ?? window.contentLayoutRect.size
+        }
+
+        /// A plain title bar with the toolbar under it, and the delegate calls. The chrome is the
+        /// same in full screen: the toolbar stays, and hides with the menu bar there. A window
+        /// already in full screen (restored that way) gets the plain chrome when it leaves.
+        func configure(_ window: NSWindow) {
+            guard self.window !== window else { return }
+            if !window.styleMask.contains(.fullScreen) {
+                applyWindowedChrome(window: window)
+            }
+            attach(to: window)
+        }
 
         func attach(to window: NSWindow) {
             if self.window === window {
                 return
             }
-
             self.window = window
             WindowDelegateInterposer.install(on: window).register(self)
-
-            if storedWindowedTitlebarAppearsTransparent == nil {
-                storedWindowedTitlebarAppearsTransparent = window.titlebarAppearsTransparent
-                storedWindowedStyleMaskHadFullSizeContentView = window.styleMask.contains(.fullSizeContentView)
-                storedWindowedTitleVisibility = window.titleVisibility
-                storedWindowedToolbarIsVisible = window.toolbar?.isVisible
-            }
         }
 
         /// The view has gone from the window; the delegate calls stop with it.
@@ -932,96 +1155,63 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
             WindowDelegateInterposer.installed(on: window)?.unregister(self)
         }
 
-        private func applyFullscreenChrome(window: NSWindow) {
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.styleMask.insert(.fullSizeContentView)
-            window.toolbar?.isVisible = false
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .none
-            }
-        }
-
-        private func restoreWindowedChrome(window: NSWindow) {
-            if let stored = storedWindowedTitlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = stored
-            }
-            if let hadFullSize = storedWindowedStyleMaskHadFullSizeContentView {
-                if hadFullSize {
-                    window.styleMask.insert(.fullSizeContentView)
-                } else {
-                    window.styleMask.remove(.fullSizeContentView)
-                }
-            }
-            if let stored = storedWindowedTitleVisibility {
-                window.titleVisibility = stored
-            }
-            if let stored = storedWindowedToolbarIsVisible {
-                window.toolbar?.isVisible = stored
-            }
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .automatic
-            }
+        /// An opaque title bar, with the content below it rather than under it.
+        func applyWindowedChrome(window: NSWindow) {
+            window.titlebarAppearsTransparent = false
+            window.styleMask.remove(.fullSizeContentView)
         }
 
         private func adjustFrameToVideoAspect(window: NSWindow) {
             guard let aspect = videoAspect, aspect.isFinite, aspect > 0 else { return }
 
-            let currentFrame = window.frame
-            let currentLayout = window.contentLayoutRect.size
-
-            let deltaH = currentFrame.size.height - currentLayout.height
-
-            guard currentLayout.width > 0 else { return }
-
-            let desiredLayoutH = currentLayout.width / aspect
-            guard desiredLayoutH.isFinite, desiredLayoutH > 0 else { return }
-
-            var newFrame = currentFrame
-            newFrame.size.height = desiredLayoutH + deltaH
-            newFrame.origin.y += currentFrame.size.height - newFrame.size.height
+            let currentLayout = videoAreaSize(of: window)
+            let chrome = NSSize(
+                width: window.frame.width - currentLayout.width,
+                height: window.frame.height - currentLayout.height
+            )
+            guard let newFrame = VideoAspectSizing.reshaped(
+                frame: window.frame,
+                chrome: chrome,
+                aspect: aspect,
+                visibleFrame: window.screen?.visibleFrame
+            ) else { return }
             window.setFrame(newFrame, display: true, animate: false)
         }
     }
 }
 
 extension WindowAspectRatioSetter.Coordinator: WindowDelegateParticipant {
+    /// Holds an edge drag to the video's shape. Every other resize keeps its size: macOS filling
+    /// or tiling the window and Zoom (they go through `setFrame(_:display:animate:)`, which asks
+    /// this too), and the frames Overlook sets itself. See `VideoAspectSizing`.
     func window(_ sender: NSWindow, willResizeTo frameSize: NSSize) -> NSSize {
         guard let aspect = videoAspect else { return frameSize }
 
         let currentFrame = sender.frame.size
-        let currentLayout = sender.contentLayoutRect.size
+        let currentLayout = videoAreaSize(of: sender)
+        let chrome = NSSize(
+            width: currentFrame.width - currentLayout.width,
+            height: currentFrame.height - currentLayout.height
+        )
 
-        let deltaW = currentFrame.width - currentLayout.width
-        let deltaH = currentFrame.height - currentLayout.height
-
-        let proposedLayoutW = frameSize.width - deltaW
-        let proposedLayoutH = frameSize.height - deltaH
-
-        guard proposedLayoutW > 0, proposedLayoutH > 0 else { return frameSize }
-
-        let dw = abs(frameSize.width - currentFrame.width)
-        let dh = abs(frameSize.height - currentFrame.height)
-
-        let constrained: NSSize
-        if dw >= dh {
-            let desiredLayoutH = proposedLayoutW / aspect
-            constrained = NSSize(width: frameSize.width, height: desiredLayoutH + deltaH)
-        } else {
-            let desiredLayoutW = proposedLayoutH * aspect
-            constrained = NSSize(width: desiredLayoutW + deltaW, height: frameSize.height)
-        }
-
-        // SwiftUI's own delegate is asked after this, with the constrained size, by the interposer.
-        return constrained
+        // SwiftUI's own delegate is asked after this, with the result, by the interposer.
+        return VideoAspectSizing.resize(
+            proposed: frameSize,
+            current: currentFrame,
+            chrome: chrome,
+            aspect: aspect,
+            isLiveResize: sender.inLiveResize,
+            visibleSize: sender.screen?.visibleFrame.size
+        )
     }
 
-    func windowDidEnterFullScreen(for window: NSWindow) {
-        applyFullscreenChrome(window: window)
+    /// The toolbar stays in full screen and hides with the menu bar.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions {
+        FullScreenPresentation.options(proposed: proposed)
     }
 
     func windowDidExitFullScreen(for window: NSWindow) {
-        restoreWindowedChrome(window: window)
+        applyWindowedChrome(window: window)
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1030,58 +1220,73 @@ extension WindowAspectRatioSetter.Coordinator: WindowDelegateParticipant {
     }
 }
 
-/// Appends the live kbps/fps to the window title while connected.
-///
-/// This is the only view in the window chrome that observes `StreamTelemetryModel`, so a stats
-/// tick re-evaluates this leaf and writes the title — nothing above it.
-private struct WindowTitleTelemetryHost: View {
-    @EnvironmentObject private var telemetryModel: StreamTelemetryModel
-
-    let titlePrefix: String
-    let titleSuffix: String
-    let isConnected: Bool
-
-    var body: some View {
-        WindowTitleSetter(title: ContentView.windowTitle(
-            prefix: titlePrefix,
-            suffix: titleSuffix,
-            telemetry: telemetryModel.snapshot,
-            isConnected: isConnected
-        ))
-    }
-}
-
+/// Keeps the window's own title the plain device name (or "Overlook") for the Window menu, Mission
+/// Control and a meeting app's window picker, and keeps it hidden: `ConsoleTitleView` draws the
+/// title in the toolbar, with the connection's dot and note, which a window title cannot show.
 private struct WindowTitleSetter: NSViewRepresentable {
     let title: String
 
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let window = nsView.window else { return }
+    /// The first title is set as the view goes into the window, not on a later pass that may not
+    /// come until the title changes.
+    func makeNSView(context: Context) -> WindowHookView {
+        let view = WindowHookView(frame: .zero)
+        let coordinator = context.coordinator
+        coordinator.title = title
+        view.onWindow = { window in
+            guard let window else { return }
+            DispatchQueue.main.async {
+                coordinator.window = window
+                coordinator.apply()
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowHookView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.title = title
+        if let window = nsView.window {
+            coordinator.window = window
+        }
         DispatchQueue.main.async {
+            coordinator.apply()
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var title = ""
+        weak var window: NSWindow?
+
+        func apply() {
+            guard let window else { return }
             if window.title != title {
                 window.title = title
             }
-            // Compare before writing: an unconditional set here relaid out the titlebar on
-            // every pass.
-            if window.styleMask.contains(.fullScreen) == false, window.titleVisibility != .visible {
-                window.titleVisibility = .visible
+            // Compare before writing: an unconditional set here relaid out the titlebar on every
+            // pass. Hidden in and out of full screen; clean view saves and puts back this state.
+            if window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
             }
         }
     }
 }
 
-/// The Connections panel's scan row, worked out from the catalog's scan state: the button's label
-/// and whether it can be pressed, and the caption under the row.
+/// The Connections panel's scan row, worked out from the catalog's scan progress: the button's
+/// label and whether it can be pressed, and while a scan runs, the bar, the network being swept,
+/// what the scan is waiting on, and the KVMs found so far.
 struct ScanRowState: Equatable {
     static let scanTitle = "Scan"
     static let cancelTitle = "Cancel scan"
 
-    let isScanning: Bool
-    /// The networks the scan sweeps, as its start is logged (`KVMDeviceManager.scanRanges`).
-    let ranges: [String]
+    /// The running scan's progress (`KVMDeviceManager.scanProgress`); nil while idle.
+    let progress: ScanProgress?
+
+    var isScanning: Bool { progress != nil }
 
     /// Scan while idle; Cancel scan while scanning, which stops the scan.
     var buttonTitle: String { isScanning ? Self.cancelTitle : Self.scanTitle }
@@ -1089,22 +1294,36 @@ struct ScanRowState: Equatable {
     /// Pressable in both states: Scan starts a scan, Cancel scan stops it.
     var isButtonEnabled: Bool { true }
 
-    /// What is being scanned, while a scan runs; nil when idle.
-    var caption: String? {
-        guard isScanning else { return nil }
-        guard !ranges.isEmpty else { return "Scanning Bonjour services only…" }
-        return "Scanning \(ranges.joined(separator: ", "))…"
+    /// The bar's value, 0 to 1; nil while idle.
+    var fraction: Double? { progress?.fraction }
+
+    /// The network being swept and how far through it the sweep is: "Checking 192.168.0.0/24:
+    /// 118 of 253", or "Checked …" once every network is done. Nil while idle.
+    var networkLine: String? {
+        guard let progress else { return nil }
+        guard let network = progress.currentNetwork else { return "Scanning Bonjour services only…" }
+        let verb = network.isFinished ? "Checked" : "Checking"
+        return "\(verb) \(network.cidr): \(network.done) of \(network.total)"
     }
 
-    /// Laid out on the caption line while idle, never shown or read out: it gives the line the
-    /// caption font's height, so nothing below the row moves when a scan starts or ends.
-    static let captionPlaceholder = "Scanning…"
+    /// What the scan is waiting on, and how many KVMs it has found: "Connecting to each address ·
+    /// found 2 so far". Nil while idle.
+    var stageLine: String? {
+        guard let progress else { return nil }
+        let stage: String
+        switch progress.stage {
+        case .connecting:
+            stage = "Connecting to each address"
+        case .checking(let ports):
+            stage = ports == 1 ? "Checking 1 open port for a KVM" : "Checking \(ports) open ports for a KVM"
+        case .bonjour:
+            stage = "Waiting for Bonjour"
+        }
+        return "\(stage) · found \(progress.found.count) so far"
+    }
 
-    /// The text the caption line lays out: the caption while scanning, the placeholder when idle.
-    var captionLine: String { caption ?? Self.captionPlaceholder }
-
-    /// Whether the caption line is visible and read by VoiceOver: only while scanning.
-    var isCaptionShown: Bool { caption != nil }
+    /// The KVMs found so far, in the order found; empty while idle.
+    var found: [ScanProgress.Found] { progress?.found ?? [] }
 }
 
 struct ConnectionsPopoverView: View {
@@ -1221,24 +1440,38 @@ struct ConnectionsPopoverView: View {
                     Button("Manual Connect…") { onManualConnect() }
 
                     Spacer()
-
-                    if scanRow.isScanning {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
                 }
 
-                // Always laid out, so its line's height is kept while idle and nothing below the
-                // row moves when a scan starts or ends; hidden and not read out while idle. One
-                // line only, so a long caption (several ranges) truncates rather than wrapping
-                // past the kept height.
-                Text(scanRow.captionLine)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                if let fraction = scanRow.fraction {
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+
+                    // One line each, so a long line truncates rather than wrapping.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(scanRow.networkLine ?? "")
+                            .font(.caption.monospacedDigit())
+                        Text(scanRow.stageLine ?? "")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .opacity(scanRow.isCaptionShown ? 1 : 0)
-                    .accessibilityHidden(!scanRow.isCaptionShown)
+
+                    // Each KVM as it is found: a saved device by its name, a new one by its own
+                    // name or address.
+                    ForEach(scanRow.found, id: \.key) { kvm in
+                        HStack {
+                            Text(kvm.name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text(kvm.isSaved ? "Saved" : "New")
+                                .foregroundColor(.secondary)
+                        }
+                        .font(.caption)
+                    }
+                }
             }
 
             Divider()
@@ -1257,6 +1490,8 @@ struct ConnectionsPopoverView: View {
                     HIDRoundTripLabel()
                         .foregroundColor(.secondary)
                 }
+
+                TargetPowerLabel()
 
                 SessionHistoryLabel()
             }

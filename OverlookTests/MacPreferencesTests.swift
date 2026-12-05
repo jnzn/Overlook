@@ -61,6 +61,37 @@ struct MacPreferencesTests {
     @Test func inputSettingsKeepTheirKeys() {
         #expect(InputPreferences.Keys.relativeSensitivity == "overlook.relativeMouseSensitivity")
         #expect(InputPreferences.Keys.unacceleratedInput == "overlook.relativeMouseUnacceleratedInput")
+        #expect(InputPreferences.Keys.trackpadScrollSpeed == "overlook.input.trackpadScrollSpeed")
+    }
+
+    @Test func trackpadScrollSpeedDefaultsToOneAndWritesThrough() {
+        let preferences = InputPreferences(defaults: scratch.defaults)
+        #expect(preferences.trackpadScrollSpeed == 1.0)
+        #expect(InputPreferences.trackpadScrollSpeedRange == 0.25...4.0)
+        #expect(InputPreferences.trackpadScrollSpeedStep == 0.25)
+
+        preferences.trackpadScrollSpeed = 1.75
+        #expect(scratch.defaults.double(forKey: "overlook.input.trackpadScrollSpeed") == 1.75)
+        #expect(InputPreferences(defaults: scratch.defaults).trackpadScrollSpeed == 1.75)
+    }
+
+    @Test func aStoredTrackpadScrollSpeedOutsideTheRangeIsKeptInside() {
+        scratch.defaults.set(0.0, forKey: "overlook.input.trackpadScrollSpeed")
+        #expect(InputPreferences(defaults: scratch.defaults).trackpadScrollSpeed == 0.25)
+        scratch.defaults.set(9.0, forKey: "overlook.input.trackpadScrollSpeed")
+        #expect(InputPreferences(defaults: scratch.defaults).trackpadScrollSpeed == 4.0)
+    }
+
+    @Test func changingTrackpadScrollSpeedReachesEveryOpenSession() {
+        let preferences = InputPreferences(defaults: scratch.defaults)
+        let first = makeSession(input: preferences)
+        let second = makeSession(input: preferences)
+
+        // What Settings › Input does.
+        preferences.trackpadScrollSpeed = 3
+
+        #expect(first.inputManager.inputPreferences.trackpadScrollSpeed == 3)
+        #expect(second.inputManager.inputPreferences.trackpadScrollSpeed == 3)
     }
 
     @Test func inputSettingsReadWhatWasStoredBefore() {

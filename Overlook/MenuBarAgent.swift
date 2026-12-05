@@ -8,6 +8,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     /// The status menu, built by `createMenu`.
     private(set) var menu: NSMenu?
     private var popover: NSPopover?
+    /// Stops the screen pictures when the popover closes (`ScreenThumbnailStore`).
+    private var popoverCloseObserver: NSObjectProtocol?
 
     private let kvmDeviceManager: KVMDeviceManager
     private let registry: SessionRegistry
@@ -29,11 +31,12 @@ class MenuBarAgent: NSObject, ObservableObject {
     private var disconnectItem: NSMenuItem?
     private var devicesItem: NSMenuItem?
 
-    /// What the popover shows while no console window is open: a connection that is never
-    /// connected, so every device row offers Connect.
-    private lazy var idleConnection = SessionConnection(catalog: kvmDeviceManager)
     
     @Published var isConnected = false
+    /// A connected KVM has a firmware update on offer: an orange dot on the icon.
+    private var hasFirmwareUpdate = false
+    /// The worst connected session's connection: the icon is amber while slow, red while lost.
+    private var health: StatusMenuModel.Health = .good
     @Published var currentDevice: KVMDevice?
     @Published var availableDevices: [KVMDevice] = []
     
@@ -91,7 +94,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private func bind(to session: ConsoleSession?) {
         sessionCancellables.removeAll()
         if let popover {
-            popover.contentViewController = makePopoverContent(connection: session?.connection ?? idleConnection)
+            popover.contentViewController = makePopoverContent()
         }
 
         guard let session else {
@@ -116,6 +119,8 @@ class MenuBarAgent: NSObject, ObservableObject {
     /// rather than closing.
     private func apply(_ model: StatusMenuModel) {
         isConnected = model.isAnyConnected
+        hasFirmwareUpdate = model.hasAnyFirmwareUpdate
+        health = model.health
         updateStatusIcon()
 
         screenshotItem?.isEnabled = model.canSaveScreenshot
@@ -149,18 +154,24 @@ class MenuBarAgent: NSObject, ObservableObject {
             item.target = self
             item.representedObject = entry.id
             item.state = entry.isActive ? .on : .off
-            if entry.isRecording {
+            if entry.isRecording || entry.hasFirmwareUpdate {
                 let title = NSMutableAttributedString(
-                    string: entry.deviceName + "  ",
+                    string: entry.deviceName,
                     attributes: [.font: NSFont.menuFont(ofSize: 0)]
                 )
-                title.append(NSAttributedString(
-                    string: StatusMenuModel.recordingMarker,
-                    attributes: [
-                        .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                        .foregroundColor: NSColor.systemRed,
-                    ]
-                ))
+                var markers: [(String, NSColor)] = []
+                if entry.isRecording { markers.append((StatusMenuModel.recordingMarker, .systemRed)) }
+                if entry.hasFirmwareUpdate { markers.append((StatusMenuModel.firmwareUpdateMarker, .systemOrange)) }
+                for (marker, color) in markers {
+                    title.append(NSAttributedString(string: "  ", attributes: [.font: NSFont.menuFont(ofSize: 0)]))
+                    title.append(NSAttributedString(
+                        string: marker,
+                        attributes: [
+                            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                            .foregroundColor: color,
+                        ]
+                    ))
+                }
                 item.attributedTitle = title
             }
             return item
@@ -381,32 +392,58 @@ class MenuBarAgent: NSObject, ObservableObject {
         session?.perform(.toggleRecording)
     }
 
-    private func promptForPassword(deviceName: String) -> (password: String, save: Bool)? {
+    /// The password, and with `asksForCode` the 6-digit code too. With a code to ask for and a
+    /// saved password, the password may be left blank (returned empty) to use the saved one.
+    /// `note` goes above the instructions (what was wrong last time); `savePassword` is the
+    /// checkbox's starting state.
+    private func promptForPassword(
+        deviceName: String,
+        asksForCode: Bool = false,
+        hasSavedPassword: Bool = false,
+        note: String? = nil,
+        savePassword: Bool = false
+    ) -> (password: String, save: Bool, code: String?)? {
         let alert = NSAlert()
-        alert.messageText = "Password Required"
-        alert.informativeText = "Enter password for \(deviceName)"
+        alert.messageText = asksForCode ? "Password and Code Required" : "Password Required"
+        let instructions = asksForCode
+            ? "\(deviceName) has two-factor sign-in on. Enter the 6-digit code from your authenticator app."
+            : "Enter password for \(deviceName)"
+        alert.informativeText = note.map { "\($0)\n\n\(instructions)" } ?? instructions
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
 
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 46))
+        let height: CGFloat = asksForCode ? 76 : 46
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: height))
 
-        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 24, width: 240, height: 22))
-        passwordField.placeholderString = "Password"
+        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: height - 22, width: 260, height: 22))
+        passwordField.placeholderString = asksForCode && hasSavedPassword ? "Password (blank uses the saved one)" : "Password"
+        view.addSubview(passwordField)
+
+        let codeField = NSTextField(frame: NSRect(x: 0, y: 24, width: 260, height: 22))
+        codeField.placeholderString = "6-digit code"
+        if asksForCode {
+            view.addSubview(codeField)
+        }
 
         let saveCheckbox = NSButton(checkboxWithTitle: "Save password for this device", target: nil, action: nil)
-        saveCheckbox.frame = NSRect(x: 0, y: 0, width: 240, height: 18)
-
-        view.addSubview(passwordField)
+        saveCheckbox.frame = NSRect(x: 0, y: 0, width: 260, height: 18)
+        saveCheckbox.state = savePassword ? .on : .off
         view.addSubview(saveCheckbox)
         alert.accessoryView = view
+        alert.window.initialFirstResponder = passwordField
 
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return nil }
 
         let password = passwordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if asksForCode {
+            guard let code = SessionConnection.validCode(codeField.stringValue) else { return nil }
+            guard !password.isEmpty || hasSavedPassword else { return nil }
+            return (password, saveCheckbox.state == .on, code)
+        }
         guard !password.isEmpty else { return nil }
-        return (password, saveCheckbox.state == .on)
+        return (password, saveCheckbox.state == .on, nil)
     }
 
     /// "This is <device>": Add address, or Keep separate (also Escape).
@@ -443,35 +480,45 @@ class MenuBarAgent: NSObject, ObservableObject {
         
         if popover == nil {
             popover = NSPopover()
-            popover?.contentSize = NSSize(width: 300, height: 400)
+            popover?.contentSize = NSSize(width: 340, height: 400)
             popover?.behavior = .transient
-            popover?.contentViewController = makePopoverContent(connection: session?.connection ?? idleConnection)
+            popover?.contentViewController = makePopoverContent()
+            // However it closes (a click elsewhere, Esc, a row's action), the pictures stop.
+            popoverCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSPopover.didCloseNotification,
+                object: popover,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.registry.thumbnails.stopSamplingLiveVideo() }
+            }
         }
         
         popover?.show(relativeTo: statusItem.button!.bounds, of: statusItem.button!, preferredEdge: .minY)
+        // Pictures of the connected KVMs' screens, fresh as it opens and kept up while it is open.
+        registry.thumbnails.startSamplingLiveVideo()
     }
 
     /// The popover's device list, showing `connection` — the active session's — as connected.
-    private func makePopoverContent(connection: SessionConnection) -> NSViewController {
+    private func makePopoverContent() -> NSViewController {
         NSHostingController(
             rootView: MenuBarView(
                 kvmDeviceManager: kvmDeviceManager,
-                connection: connection,
-                onShowWindow: { [weak self] in self?.showMainWindow() },
-                onScan: { [weak self] in self?.kvmDeviceManager.scanForDevices() },
+                registry: registry,
+                menuState: menuState,
+                thumbnails: registry.thumbnails,
+                onShowSession: { [weak self] session in
+                    session.bringWindowForward()
+                    self?.closePopover()
+                },
+                onNewWindow: { [weak self] in self?.openNewWindow() },
                 onConnect: { [weak self] device in
                     // Through the device's last-used address, as from the Devices menu.
                     self?.connectFromMenu(to: ConnectVia.plainConnect(device))
                 },
-                onDisconnect: { [weak self] in
-                    guard let self else { return }
-                    self.disconnectSession()
-                },
-                onForget: { [weak self] device in
-                    self?.forget(device)
-                },
-                onRemoveManual: { [weak self] device in
-                    self?.remove(device)
+                onDisconnect: { [weak self] session in
+                    // The window connected to that device, which need not be the one in front.
+                    session.disconnect()
+                    self?.closePopover()
                 }
             )
         )
@@ -507,19 +554,88 @@ class MenuBarAgent: NSObject, ObservableObject {
                 showError(title: "Failed to connect", message: "Overlook could not open a window for \(device.displayName).")
                 return
             }
+            // The window opens to show this connect, not to choose a KVM.
+            opened.isOpenedToConnect = true
             target = opened
         }
         Task { await connectSession(target, to: device, password: password, savePassword: savePassword) }
     }
 
+    // MARK: Links and Shortcuts
+
+    /// An `overlook://connect` link: connects to the saved KVM it names (`OverlookLink`), or says
+    /// there is no such KVM and connects nowhere.
+    func openLink(_ url: URL) {
+        guard let link = OverlookLink.parse(url) else {
+            NSApp.activate()
+            showError(title: OverlookLink.unreadableTitle, message: OverlookLink.unreadableMessage)
+            return
+        }
+        switch OverlookLink.resolve(link, in: kvmDeviceManager.availableDevices) {
+        case .success(let device):
+            connectFromOutside(to: device)
+        case .failure(let failure):
+            NSApp.activate()
+            showError(title: failure.message, message: OverlookLink.failureHelp)
+        }
+    }
+
+    /// A connect asked for by a link or a Shortcuts action, which connects without asking: a KVM
+    /// open in a window brings that window forward, and any other connects in a new window. When
+    /// Overlook was launched to connect and its first window has not appeared yet, there is
+    /// nothing to open a new window with; that first window takes the connect instead.
+    func connectFromOutside(to device: KVMDevice) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        if let open = registry.session(showing: device) {
+            open.bringWindowForward()
+            return
+        }
+        if let opened = registry.openWindow() {
+            // The window opens to show this connect, not to choose a KVM.
+            opened.isOpenedToConnect = true
+            Task { await connectSession(opened, to: device) }
+            return
+        }
+        Task {
+            guard let first = await firstWindowSession() else {
+                showError(title: "Failed to connect", message: "Overlook could not open a window for \(device.displayName).")
+                return
+            }
+            if let open = registry.session(showing: device) {
+                open.bringWindowForward()
+            } else if first.isIdle {
+                await connectSession(first, to: device)
+            } else if let opened = registry.openWindow() {
+                opened.isOpenedToConnect = true
+                await connectSession(opened, to: device)
+            }
+        }
+    }
+
+    /// The first console window's session once it has appeared, or nil if none has after
+    /// `timeout` seconds.
+    private func firstWindowSession(timeout: TimeInterval = 10) async -> ConsoleSession? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let first = registry.sessions.first {
+                return first
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return nil
+    }
+
     /// The steps are the session's (`ConsoleSession.connect`), shared with the window; what the
-    /// agent adds is modal alerts for the outcomes. A connect without a password that the device
-    /// refuses prompts once; one with a password reports the refusal instead.
+    /// agent adds is modal alerts for the outcomes. A connect the device refuses opens the password
+    /// prompt; after a typed password or code it says those were not accepted, and asks again
+    /// until they are taken or the prompt is cancelled.
     private func connectSession(
         _ session: ConsoleSession,
         to device: KVMDevice,
         password: String? = nil,
-        savePassword: Bool = false
+        savePassword: Bool = false,
+        twoFactorCode: String? = nil
     ) async {
         // A window the agent has just asked for has not appeared yet; it comes forward on its own.
         NSApp.activate()
@@ -527,7 +643,7 @@ class MenuBarAgent: NSObject, ObservableObject {
         // Before the connect saves it: the saved device the address belonged to, if any.
         let savedBefore = kvmDeviceManager.savedDevice(containing: device.address)
 
-        let outcome = await session.connect(to: device, password: password, savePassword: savePassword) { _ in
+        let outcome = await session.connect(to: device, password: password, savePassword: savePassword, twoFactorCode: twoFactorCode) { _ in
             closePopover()
         }
 
@@ -545,12 +661,26 @@ class MenuBarAgent: NSObject, ObservableObject {
                 session.answerLink(prompt, askToLink(prompt))
             }
         case .needsPassword:
-            guard password == nil else {
-                showError(title: "Failed to connect", message: String(describing: KVMError.authenticationFailed))
-                return
-            }
-            guard let entry = promptForPassword(deviceName: device.displayName) else { return }
+            let note = outcome.rejectionNote(typedPassword: password != nil, typedCode: twoFactorCode != nil)
+            guard let entry = promptForPassword(deviceName: device.displayName, note: note, savePassword: savePassword) else { return }
             await connectSession(session, to: device, password: entry.password, savePassword: entry.save)
+        case .needsTwoFactorCode:
+            let note = outcome.rejectionNote(typedPassword: password != nil, typedCode: twoFactorCode != nil)
+            let hasSaved = kvmDeviceManager.savedPassword(for: device) != nil
+            guard let entry = promptForPassword(
+                deviceName: device.displayName,
+                asksForCode: true,
+                hasSavedPassword: hasSaved,
+                note: note,
+                savePassword: savePassword
+            ) else { return }
+            await connectSession(
+                session,
+                to: device,
+                password: entry.password.isEmpty ? nil : entry.password,
+                savePassword: entry.save,
+                twoFactorCode: entry.code
+            )
         case .certificateChanged(let host, let port, let fingerprint):
             let error = KVMError.certificateChanged(host: host, port: port, fingerprint: fingerprint)
             showError(title: "Failed to connect", message: String(describing: error))
@@ -721,6 +851,17 @@ class MenuBarAgent: NSObject, ObservableObject {
     @objc private func showMainWindowAction() {
         showMainWindow()
     }
+
+    /// The popover's New Window: one more console window, in front. Before any window has
+    /// appeared there is nothing to open one with, so the app's window is shown instead.
+    private func openNewWindow() {
+        closePopover()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        if registry.openWindow() == nil {
+            showMainWindow()
+        }
+    }
     
     @objc private func quitApp() {
         NSApplication.shared.terminate(nil)
@@ -730,12 +871,49 @@ class MenuBarAgent: NSObject, ObservableObject {
         guard let button = statusItem?.button else { return }
         
         if isConnected {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Connected")
-            button.contentTintColor = .systemGreen
+            var description = "Overlook - Connected"
+            let color: NSColor
+            switch health {
+            case .good:
+                color = .systemGreen
+            case .slow:
+                color = .systemOrange
+                description += ", slow connection"
+            case .lost:
+                color = .systemRed
+                description += ", connection lost"
+            }
+            if hasFirmwareUpdate {
+                description += ", firmware update available"
+            }
+            button.image = Self.statusImage(description: description, color: color, withUpdateDot: hasFirmwareUpdate)
+            button.contentTintColor = color
         } else {
-            button.image = NSImage(systemSymbolName: "display.2", accessibilityDescription: "Overlook - Disconnected")
+            button.image = Self.statusImage(description: "Overlook - Disconnected", color: .labelColor, withUpdateDot: false)
             button.contentTintColor = .labelColor
         }
+    }
+
+    /// The status item's symbol, with an orange dot at its top right while a connected KVM has a
+    /// firmware update on offer. An image with a dot cannot be a template (the dot would take the
+    /// tint), so the symbol is drawn in the connection's colour itself.
+    private static func statusImage(description: String, color: NSColor, withUpdateDot: Bool) -> NSImage? {
+        guard let symbol = NSImage(systemSymbolName: "display.2", accessibilityDescription: description) else { return nil }
+        guard withUpdateDot else { return symbol }
+        let size = symbol.size
+        let image = NSImage(size: size, flipped: false) { rect in
+            color.set()
+            symbol.draw(in: rect)
+            rect.fill(using: .sourceAtop)
+            let diameter = max(5, size.height * 0.4)
+            let dot = NSRect(x: rect.maxX - diameter, y: rect.maxY - diameter, width: diameter, height: diameter)
+            NSColor.systemOrange.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = description
+        return image
     }
     
     func updateAvailableDevices(_ devices: [KVMDevice]) {
@@ -758,15 +936,20 @@ class MenuBarAgent: NSObject, ObservableObject {
 // MARK: - Menu Bar View
 struct MenuBarView: View {
     @ObservedObject var kvmDeviceManager: KVMDeviceManager
-    @ObservedObject var connection: SessionConnection
+    /// Every window's session: a device is connected when any of them is connected to it.
+    let registry: SessionRegistry
+    /// Changes whenever a session connects or disconnects, which redraws the list.
+    @ObservedObject var menuState: StatusMenuState
+    /// The connected KVMs' pictures, which redraw their rows as they change.
+    @ObservedObject var thumbnails: ScreenThumbnailStore
 
-    let onShowWindow: () -> Void
-    let onScan: () -> Void
+    /// Brings forward the window showing a device.
+    let onShowSession: (ConsoleSession) -> Void
+    /// Opens one more console window, as File › New Window does.
+    let onNewWindow: () -> Void
     let onConnect: (KVMDevice) -> Void
-    let onDisconnect: () -> Void
-    let onForget: (KVMDevice) -> Void
-    let onRemoveManual: (KVMDevice) -> Void
-    
+    let onDisconnect: (ConsoleSession) -> Void
+
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -776,11 +959,6 @@ struct MenuBarView: View {
                 Text("Overlook")
                     .font(.headline)
                 Spacer()
-                Button("Show") {
-                    onShowWindow()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             .padding()
             
@@ -795,20 +973,23 @@ struct MenuBarView: View {
                             .padding()
                     } else {
                         ForEach(kvmDeviceManager.availableDevices) { device in
+                            let connectedSession = registry.session(connectedTo: device)
+                            // Connected, or still signing in: either way it has a window.
+                            let windowSession = registry.session(showing: device)
                             MenuBarDeviceRow(
                                 device: device,
-                                isConnected: connection.connectedDevice.map { $0.id == device.id || device.includes($0.address) } ?? false,
+                                isConnected: connectedSession != nil,
+                                hasWindow: windowSession != nil,
+                                firmwareUpdate: connectedSession?.connection.firmware.flatMap { $0.isUpdateAvailable ? $0.latest : nil },
+                                thumbnail: connectedSession == nil ? nil : thumbnails.display(for: device),
+                                onShow: {
+                                    if let windowSession { onShowSession(windowSession) }
+                                },
                                 onConnect: {
                                     onConnect(device)
                                 },
                                 onDisconnect: {
-                                    onDisconnect()
-                                },
-                                onForget: {
-                                    onForget(device)
-                                },
-                                onRemoveManual: {
-                                    onRemoveManual(device)
+                                    if let connectedSession { onDisconnect(connectedSession) }
                                 }
                             )
                         }
@@ -821,8 +1002,8 @@ struct MenuBarView: View {
             
             // Actions
             HStack {
-                Button("Scan") {
-                    onScan()
+                Button("New Window") {
+                    onNewWindow()
                 }
                 .buttonStyle(.bordered)
                 
@@ -835,66 +1016,115 @@ struct MenuBarView: View {
             }
             .padding()
         }
-        .frame(width: 300, height: 400)
+        .frame(width: 340, height: 400)
     }
 }
 
+/// One KVM in the menu-bar popover: its name and address, a firmware update when one is on
+/// offer, Show (only while a window shows it) and Connect or Disconnect. A connected KVM has a
+/// picture of its screen on the left, with its name, address, the picture's age and the buttons
+/// beside it. Forgetting or removing a device is in the window's Connections panel.
 struct MenuBarDeviceRow: View {
     let device: KVMDevice
 
     let isConnected: Bool
+    /// A window shows this device, or is signing in to it.
+    let hasWindow: Bool
+    /// The version on offer while the connected KVM has a firmware update; nil otherwise.
+    let firmwareUpdate: String?
+    /// The connected KVM's picture; nil for a KVM that is not connected.
+    let thumbnail: ScreenThumbnailDisplay?
+    let onShow: () -> Void
     let onConnect: () -> Void
     let onDisconnect: () -> Void
-    let onForget: () -> Void
-    let onRemoveManual: () -> Void
-    
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(device.displayName)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                
-                Text(device.address.labelWithTag)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            
-            Spacer()
 
-            if device.id.hasPrefix("saved-") {
-                Button {
-                    onForget()
-                } label: {
-                    Image(systemName: "trash")
+    static let thumbnailSize = CGSize(width: 96, height: 60)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let thumbnail {
+                // The picture on the left; the buttons go under the name so the row stays as
+                // wide as the popover.
+                HStack(alignment: .top, spacing: 10) {
+                    ScreenThumbnailView(display: thumbnail, size: Self.thumbnailSize)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        names
+
+                        HStack {
+                            buttons
+                        }
+                        .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.borderless)
-                .help("Forget saved device")
-                .disabled(isConnected)
-            } else if device.id.hasPrefix("manual-") {
-                Button {
-                    onRemoveManual()
-                } label: {
-                    Image(systemName: "xmark.circle")
+            } else {
+                HStack {
+                    names
+                        .layoutPriority(1)
+
+                    Spacer(minLength: 8)
+
+                    buttons
                 }
-                .buttonStyle(.borderless)
-                .help("Remove manual device")
-                .disabled(isConnected)
             }
-            
-            Button(isConnected ? "Disconnect" : "Connect") {
-                if isConnected {
-                    onDisconnect()
-                } else {
-                    onConnect()
-                }
+
+            // Under the row, across its width, so it reads on one line.
+            if let firmwareUpdate {
+                Label("Update available: \(firmwareUpdate)", systemImage: "circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .labelStyle(FirmwareDotLabelStyle())
+                    .lineLimit(1)
+                    .help("Install it from the KVM panel's System section")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
         .padding(.horizontal)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .background(Color(NSColor.controlBackgroundColor))
         .cornerRadius(6)
+    }
+
+    private var names: some View {
+        VStack(alignment: .leading) {
+            Text(device.displayName)
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .lineLimit(1)
+
+            Text(device.address.labelWithTag)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button("Show", action: onShow)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!hasWindow)
+            .help(hasWindow ? "Bring this KVM's window forward" : "No window is open for this KVM")
+
+        Button(isConnected ? "Disconnect" : "Connect") {
+            if isConnected {
+                onDisconnect()
+            } else {
+                onConnect()
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+}
+
+/// A small dot before the text, for the popover's "Update available" line.
+private struct FirmwareDotLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 6))
+            configuration.title
+        }
     }
 }

@@ -5,6 +5,7 @@ import WebRTC
 import Vision
 import Network
 import Combine
+import UserNotifications
 
 @main
 struct OverlookApp: App {
@@ -31,9 +32,19 @@ struct OverlookApp: App {
 
             PanelCommands()
 
+            ViewModeCommands()
+
+            FullScreenControlsCommands()
+
             CaptureCommands()
 
+            KeyboardCommands()
+
+            PowerCommands()
+
             RemoteClipboardCommands()
+
+            WindowSizeCommands()
         }
 
         // Overlook › Settings… (⌘,): the settings kept on this Mac. SwiftUI opens it only when
@@ -45,7 +56,7 @@ struct OverlookApp: App {
                     .foregroundStyle(.secondary)
                     .padding(40)
             } else {
-                OverlookSettingsView(registry: appDelegate.sessionRegistry)
+                OverlookSettingsView(registry: appDelegate.sessionRegistry, sync: appDelegate.settingsSync)
             }
         }
     }
@@ -66,6 +77,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Plays the active window's audio, or every window's, and gives the microphone to the active
     /// window, following the shared audio settings.
     private let audioRouter: SessionAudioRouter
+    /// Sync between Macs. Nil while the app hosts the tests, so a test run never reads or writes
+    /// the sync file in iCloud Drive.
+    let settingsSync: SettingsSync?
 
     override init() {
         // How long the pointer rests on a control before its tooltip appears. AppKit reads this
@@ -89,14 +103,43 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let sessionRegistry = SessionRegistry(catalog: kvmDeviceManager)
         self.sessionRegistry = sessionRegistry
         audioRouter = SessionAudioRouter(registry: sessionRegistry, preferences: .shared)
+        notificationClicks = NotificationClickHandler { target in
+            _ = OverlookNotifier.shared.open(target)
+        }
+        settingsSync = AppEnvironment.isHostingTests ? nil : SettingsSync(
+            defaults: AppEnvironment.defaults,
+            sources: SettingsSyncSources(
+                defaults: AppEnvironment.defaults,
+                catalog: kvmDeviceManager,
+                trustStore: .shared,
+                snippets: .shared
+            )
+        )
         super.init()
         Self.launched = self
     }
+
+    /// `overlook://` links that arrived before the menu-bar agent existed: Overlook was launched
+    /// by one. They are opened once it is set up.
+    private var pendingLinks: [URL] = []
+    /// Keeps Shortcuts' list of saved KVMs current (`OverlookShortcuts.follow`).
+    private var shortcutsSubscription: AnyCancellable?
+    /// macOS's delegate for Overlook's notifications: a click brings the KVM's window forward.
+    /// Held here, as macOS holds its delegate weakly.
+    private let notificationClicks: NotificationClickHandler
 
     private var isTerminating = false
     private var hasRepliedToTermination = false
     /// Longest the app waits for the HID release and socket close before quitting anyway.
     private static let terminationGraceNanoseconds: UInt64 = 3_000_000_000
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard !AppEnvironment.isHostingTests else { return }
+        // Before launching finishes, so that the click on a notification that launched Overlook
+        // is delivered too. Nothing asks for permission here: the first notification does.
+        OverlookNotifier.shared.registry = sessionRegistry
+        UNUserNotificationCenter.current().delegate = notificationClicks
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hosting the tests, the app adds no status item and leaves Xcode in front.
@@ -109,10 +152,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         menuBarAgent?.setup()
+        shortcutsSubscription = OverlookShortcuts.follow(kvmDeviceManager)
+        settingsSync?.start()
         
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+
+        let links = pendingLinks
+        pendingLinks = []
+        for url in links {
+            menuBarAgent?.openLink(url)
+        }
+    }
+
+    /// `overlook://connect?device=<nickname>&via=<address>` (`OverlookLink`). Handled here rather
+    /// than with `onOpenURL`, which would have SwiftUI open a window of its own for each link.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !AppEnvironment.isHostingTests else { return }
+        guard let menuBarAgent else {
+            pendingLinks.append(contentsOf: urls)
+            return
+        }
+        for url in urls {
+            menuBarAgent.openLink(url)
+        }
     }
 
     /// Brings the active session's window forward, or opens a console window when none is open.

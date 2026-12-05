@@ -17,7 +17,10 @@ final class RecordingClock: ObservableObject {
     private var startedAt: Date?
     private var timer: Timer?
 
-    var elapsedText: String {
+    var elapsedText: String { Self.text(for: elapsed) }
+
+    /// "0:07", "12:34", "1:02:05": whole seconds, rounded down, as the toolbar shows them.
+    nonisolated static func text(for elapsed: TimeInterval) -> String {
         let total = Int(elapsed.rounded(.down))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
@@ -35,7 +38,7 @@ final class RecordingClock: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let startedAt = self.startedAt else { return }
-                self.elapsed = Date().timeIntervalSince(startedAt)
+                self.tick(Date().timeIntervalSince(startedAt))
             }
         }
     }
@@ -44,6 +47,14 @@ final class RecordingClock: ObservableObject {
         timer?.invalidate()
         timer = nil
         startedAt = nil
+    }
+
+    /// The label shows whole seconds, so `elapsed` is published only when the second changes:
+    /// once a second rather than at every half-second tick.
+    func tick(_ now: TimeInterval) {
+        if Int(now.rounded(.down)) != Int(elapsed.rounded(.down)) {
+            elapsed = now
+        }
     }
 }
 
@@ -139,6 +150,18 @@ final class CaptureManager: ObservableObject {
     /// Start Recording needs video; Stop Recording stays available for as long as one runs.
     var canToggleRecording: Bool { isRecording || isVideoShowing }
 
+    /// The running time-lapse, if any: set as one starts, cleared as it stops. Its count and time
+    /// are published by the time-lapse itself, so only the toolbar's label follows them.
+    @Published private(set) var timeLapse: TimeLapse?
+    /// Asks the window to show its Time-lapse sheet (the record button's menu, Capture ›
+    /// Time-lapse…).
+    @Published var isTimeLapseSheetShown = false
+
+    /// Time-lapse… needs video and no time-lapse running. It runs alongside a recording.
+    var canStartTimeLapse: Bool { timeLapse == nil && isVideoShowing }
+    /// Capture › Time-lapse… needs video; Stop Time-lapse stays available for as long as one runs.
+    var canToggleTimeLapse: Bool { timeLapse != nil || isVideoShowing }
+
     /// What a recording keeps, its codec, the save folders and the outline switch. Shared with
     /// every other window and with Settings › Capture, so a change made anywhere applies here.
     let preferences: CapturePreferences
@@ -167,12 +190,19 @@ final class CaptureManager: ObservableObject {
     }
 
     let clock = RecordingClock()
+    /// What a time-lapse schedules its pictures on. Tests put a clock they move by hand here.
+    var timeLapseClock: TimeLapseClock = SystemTimeLapseClock()
+    /// Sends this window's macOS notifications (a time-lapse ending); the session sets it.
+    var notify: ((OverlookNotificationEvent) -> Void)?
 
     private let webRTCManager: WebRTCManager
     private let connection: SessionConnection
     private var hub: MediaCaptureHub { webRTCManager.captureHub }
 
     private var recorder: SessionRecorder?
+    /// Paths of screenshots named but not yet written (the PNG is written off the main actor), so
+    /// a second screenshot in the same second does not take the first one's name.
+    private var pendingScreenshotPaths: Set<String> = []
     private var noticeDismissTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
@@ -203,18 +233,34 @@ final class CaptureManager: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
-        // An operator disconnect ends the recording; a dropped connection does not (the
-        // auto-reconnect keeps the same recorder, with a gap in the file).
+        // An operator disconnect ends the recording and the time-lapse, saving what they have; a
+        // dropped connection does not (the auto-reconnect keeps the same recorder, with a gap in
+        // the file, and the time-lapse takes no pictures until the video is back).
         connection.$connectedDevice
             .dropFirst()
             .sink { [weak self] device in
                 guard let self, device == nil else { return }
                 self.cancelRegionSelection()
+                self.isTimeLapseSheetShown = false
                 if self.isRecording {
                     self.stopRecording()
                 }
+                if self.timeLapse != nil {
+                    self.stopTimeLapse()
+                }
             }
             .store(in: &cancellables)
+
+        // A time-lapse set to stop when the picture comes back after No Signal follows the stream.
+        Publishers.CombineLatest3(
+            webRTCManager.$isTargetSignalLost,
+            webRTCManager.$isStreamStalled,
+            webRTCManager.$isConnected
+        )
+        .sink { [weak self] signalLost, stalled, connected in
+            self?.timeLapse?.followSignal(isSignalLost: signalLost, isPictureShowing: connected && !stalled && !signalLost)
+        }
+        .store(in: &cancellables)
     }
 
     // MARK: Screenshot
@@ -227,16 +273,19 @@ final class CaptureManager: ObservableObject {
 
         let url = makeFileURL(in: screenshotsFolder, extension: "png")
         let region = captureRegion
+        pendingScreenshotPaths.insert(url.path)
         screenshotFlashCount += 1
 
         Task.detached(priority: .userInitiated) {
             do {
                 try ScreenshotWriter.writePNG(frame: frame, region: region, to: url)
                 await MainActor.run {
+                    self.pendingScreenshotPaths.remove(url.path)
                     self.showNotice(title: "Screenshot saved", detail: url.lastPathComponent, fileURL: url, isError: false)
                 }
             } catch {
                 await MainActor.run {
+                    self.pendingScreenshotPaths.remove(url.path)
                     self.showNotice(title: "Screenshot failed", detail: error.localizedDescription, fileURL: nil, isError: true)
                 }
             }
@@ -348,6 +397,123 @@ final class CaptureManager: ObservableObject {
             )
         case .failure(let error):
             showNotice(title: "Recording not saved", detail: error.localizedDescription, fileURL: nil, isError: true)
+        }
+    }
+
+    // MARK: Time-lapse
+
+    /// The choices the Time-lapse sheet opens with: the last ones started with on this Mac.
+    var timeLapseSettings: TimeLapseSettings {
+        TimeLapseSettings.load(from: preferences.defaults)
+    }
+
+    /// The KVM the Time-lapse sheet names.
+    var timeLapseDeviceName: String {
+        connection.connectedDevice?.displayName ?? "Overlook"
+    }
+
+    /// The record button's menu and Capture › Time-lapse…: asks the window for the sheet.
+    func showTimeLapseSheet() {
+        guard canStartTimeLapse else { return }
+        isTimeLapseSheetShown = true
+    }
+
+    /// Capture › Time-lapse… while none runs, Stop Time-lapse while one does.
+    func toggleTimeLapse() {
+        if timeLapse != nil {
+            stopTimeLapse()
+        } else {
+            showTimeLapseSheet()
+        }
+    }
+
+    /// The sheet's Start. The choices are remembered for next time; the first picture is taken
+    /// now. A video goes in the Recordings folder, pictures in a new folder in the Screenshots
+    /// folder. The capture region set now applies for the whole time-lapse, as a recording's does.
+    @discardableResult
+    func startTimeLapse(_ settings: TimeLapseSettings) -> TimeLapse? {
+        guard self.timeLapse == nil else { return nil }
+        guard let device = connection.connectedDevice else {
+            showNotice(title: "Not connected", detail: "Connect to a device before starting a time-lapse.", fileURL: nil, isError: true)
+            return nil
+        }
+        let settings = settings.clamped
+        settings.save(to: preferences.defaults)
+
+        let baseName = TimeLapseNaming.baseName(deviceName: device.displayName, date: timeLapseClock.now)
+        let sink: TimeLapseSink
+        switch settings.output {
+        case .video:
+            let url = TimeLapseNaming.uniqueURL(in: recordingsFolder, baseName: baseName, pathExtension: "mp4")
+            sink = TimeLapseVideoSink(url: url, codec: videoCodec, speed: settings.speed)
+        case .images:
+            sink = TimeLapseImageSink(folder: TimeLapseNaming.uniqueURL(in: screenshotsFolder, baseName: baseName, pathExtension: nil))
+        }
+
+        let hub = self.hub
+        let region = captureRegion
+        let timeLapse = TimeLapse(
+            settings: settings,
+            sink: sink,
+            deviceName: device.displayName,
+            region: region,
+            clock: timeLapseClock
+        ) {
+            hub.latestFrame.flatMap { try? ScreenshotWriter.makeImage(frame: $0, region: region) }
+        }
+        timeLapse.onEnd = { [weak self, weak timeLapse] end in
+            guard let self, let timeLapse else { return }
+            self.timeLapseEnded(timeLapse, end)
+        }
+        self.timeLapse = timeLapse
+        isTimeLapseSheetShown = false
+        dismissNotice()
+        timeLapse.start()
+        // Started during a No Signal, the picture coming back is the stop.
+        timeLapse.followSignal(
+            isSignalLost: webRTCManager.isTargetSignalLost,
+            isPictureShowing: webRTCManager.isConnected && !webRTCManager.isStreamStalled && !webRTCManager.isTargetSignalLost
+        )
+        return timeLapse
+    }
+
+    /// The toolbar's time-lapse label and Capture › Stop Time-lapse: stops and saves what was
+    /// taken. The notice comes once the folder or video is finished.
+    func stopTimeLapse() {
+        guard let timeLapse else { return }
+        self.timeLapse = nil
+        timeLapse.stop()
+    }
+
+    /// Quit, and closing a window that was asked about: the video is finished before the process
+    /// exits or the session disconnects, or it is unplayable.
+    func finishTimeLapseForTermination() async {
+        guard let timeLapse else { return }
+        self.timeLapse = nil
+        timeLapse.stop()
+        _ = await timeLapse.finished()
+    }
+
+    /// Every end comes here once the folder or video is finished. One that stopped on its own
+    /// (its time was up, the picture came back, writing failed) leaves the toolbar here too.
+    private func timeLapseEnded(_ ended: TimeLapse, _ end: TimeLapse.End) {
+        if timeLapse === ended {
+            timeLapse = nil
+        }
+        switch end {
+        case .saved(let url, let pictures):
+            showNotice(
+                title: "Time-lapse saved (\(pictures == 1 ? "1 picture" : "\(pictures) pictures"))",
+                detail: url.lastPathComponent,
+                fileURL: url,
+                isError: false
+            )
+            notify?(.timeLapse(kvm: ended.deviceName, name: url.lastPathComponent, outcome: .finished))
+        case .nothingTaken:
+            showNotice(title: "Time-lapse not saved", detail: "No pictures were taken.", fileURL: nil, isError: true)
+        case .failed(let reason):
+            showNotice(title: "Time-lapse not saved", detail: reason, fileURL: nil, isError: true)
+            notify?(.timeLapse(kvm: ended.deviceName, name: ended.url.lastPathComponent, outcome: .failed(reason)))
         }
     }
 
@@ -490,6 +656,12 @@ final class CaptureManager: ObservableObject {
         return (title, "“\(first)”")
     }
 
+    /// A brief notice for something done on the KVM that saved nothing here: "Wake sent to
+    /// linux-box" with the power symbol, or what went wrong.
+    func showActionNotice(title: String, detail: String?, isError: Bool) {
+        showNotice(title: title, detail: detail, fileURL: nil, isError: isError, systemImage: isError ? nil : "power", tintsSymbol: !isError)
+    }
+
     func dismissNotice() {
         noticeDismissTask?.cancel()
         noticeDismissTask = nil
@@ -527,7 +699,8 @@ final class CaptureManager: ObservableObject {
 
     // MARK: Names
 
-    /// `Overlook <device> 2026-09-13 at 14.05.22.png`, made unique with " (2)" etc. if needed.
+    /// `Overlook <device> 2026-09-13 at 14.05.22.png`, made unique with " (2)" etc. if needed,
+    /// against the files in the folder and the screenshots still being written.
     /// `date` is a parameter so tests can pin the timestamp.
     func makeFileURL(in folder: URL, extension ext: String, date: Date = Date()) -> URL {
         var stem = "Overlook"
@@ -541,7 +714,7 @@ final class CaptureManager: ObservableObject {
 
         var candidate = folder.appendingPathComponent(stem).appendingPathExtension(ext)
         var counter = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        while FileManager.default.fileExists(atPath: candidate.path) || pendingScreenshotPaths.contains(candidate.path) {
             candidate = folder.appendingPathComponent("\(stem) (\(counter))").appendingPathExtension(ext)
             counter += 1
         }
@@ -601,6 +774,12 @@ enum ScreenshotWriter {
     /// `region`, when given, is the capture region in frame fractions (origin top-left); only that
     /// part of the frame is written.
     static func writePNG(frame: RTCVideoFrame, region: CGRect?, to url: URL) throws {
+        try writePNG(makeImage(frame: frame, region: region), to: url)
+    }
+
+    /// The frame as an image, cropped to `region` when one is given: what a screenshot saves, and
+    /// each picture of a time-lapse.
+    static func makeImage(frame: RTCVideoFrame, region: CGRect?) throws -> CGImage {
         guard let pixelBuffer = VideoFrameConversion.pixelBuffer(for: frame) else {
             throw WriteError.unsupportedFrame
         }
@@ -620,7 +799,10 @@ enum ScreenshotWriter {
         guard let cgImage = context.createCGImage(image, from: extent) else {
             throw WriteError.imageCreationFailed
         }
+        return cgImage
+    }
 
+    static func writePNG(_ cgImage: CGImage, to url: URL) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true

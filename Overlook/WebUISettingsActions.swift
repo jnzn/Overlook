@@ -22,6 +22,10 @@ struct WebUISettingsActions {
     let webRTCManager: WebRTCManager
     let inputManager: InputManager
     let connection: SessionConnection
+    /// The window's Fit this Mac sizes and mode; nil where there is no window (most tests).
+    var fitThisMac: FitThisMacModel? = nil
+    /// How a Wi-Fi join waits for the KVM to report its new network. Tests shorten it.
+    var wifiJoinTiming = WiFiJoinTiming.standard
 
     /// Resolution presets offered by the streamer resolution picker. `static` so the binding's
     /// getter does not rebuild a `Set` on every evaluation.
@@ -50,6 +54,12 @@ extension WebUISettingsActions {
                 model.config = nil
                 model.keymaps = nil
                 model.streamerState = nil
+                connection.firmware = nil
+                model.systemTime = nil
+                model.hostname = nil
+                model.networkConfig = nil
+                model.wifi = nil
+                model.resetWiFiSetup()
                 model.currentEdid = ""
                 model.selectedEdidOption = EDIDCatalog.customOptionID
                 model.customEdidDraft = ""
@@ -62,6 +72,9 @@ extension WebUISettingsActions {
         }
         // Read on its own, so the jiggler toggle shows the device's state even if the rest fails.
         async let jigglerRequest = try? client.getMouseJiggler()
+        // On its own too: the KVM asks GL.iNet's server, which can be slow or out of reach.
+        async let firmwareRequest: Void = checkFirmware(client: client)
+        async let systemRequest: Void = loadSystemAndNetwork(client: client)
         do {
             async let keymapsRequest = client.getHidKeymaps()
             async let streamer = client.getStreamerState()
@@ -94,6 +107,497 @@ extension WebUISettingsActions {
         }
         if let jiggler = await jigglerRequest {
             inputManager.applyDeviceJigglerState(jiggler)
+        }
+        await firmwareRequest
+        await systemRequest
+    }
+
+    // MARK: - System and network
+
+    /// The KVM's clock, timezones, hostname, Ethernet and Wi-Fi, each on its own: one the KVM
+    /// doesn't answer leaves its row empty, not the panel.
+    private func loadSystemAndNetwork(client: GLKVMClient) async {
+        async let time = try? client.getSystemTime()
+        async let zones = try? client.getTimezoneList()
+        async let hostname = try? client.getHostname()
+        async let network = Result { try await client.getNetworkConfig() }
+        async let wifi = client.getWiFiStatus()
+        let (t, z, h, n, w) = await (time, zones, hostname, network, wifi)
+        model.systemTime = t
+        model.timezones = z ?? []
+        model.hostname = h
+        switch n {
+        case .success(let config):
+            model.networkConfig = config
+            model.networkConfigUnavailable = nil
+        case .failure(let error):
+            model.networkConfig = nil
+            if case GLKVMClient.ClientError.httpError(_, let body?) = error, body.localizedCaseInsensitiveContains("not found") {
+                model.networkConfigUnavailable = WebUISettingsPanelModel.ethernetNotInUse
+            } else {
+                model.networkConfigUnavailable = "Not reported"
+            }
+        }
+        model.wifi = w
+        model.resetWiFiSetup()
+        if w != nil {
+            await loadSavedWiFi(client: client)
+        }
+    }
+
+    func setTimezone(_ name: String) async {
+        guard let client = connection.glkvmClient, name != model.systemTime?.timezoneName else { return }
+        do {
+            try await client.setTimezone(name)
+            model.systemTime = (try? await client.getSystemTime()) ?? GLKVMSystemTime(timezoneName: name, date: nil)
+        } catch {
+            recordError("Failed to set the timezone: \(error)")
+        }
+    }
+
+    func setHostname(_ hostname: String) async {
+        let trimmed = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client = connection.glkvmClient, !trimmed.isEmpty, trimmed != model.hostname else { return }
+        do {
+            try await client.setHostname(trimmed)
+            model.hostname = (try? await client.getHostname()) ?? trimmed
+        } catch {
+            recordError("Failed to set the hostname: \(error)")
+        }
+    }
+
+    /// Sends new Ethernet settings. A static address other than the one this window is
+    /// connected through moves the saved device there and reconnects to it; one the window
+    /// isn't using (it's on Tailscale, say) is added to the device. Switching to DHCP can move
+    /// the KVM anywhere: Search for KVM finds it.
+    func applyNetworkConfig(_ config: GLKVMNetworkConfig) async {
+        guard let client = connection.glkvmClient, config.isValidStatic else { return }
+        let previousIP = model.networkConfig?.ipAddress
+        let current = connection.connectedDevice?.address
+        model.isApplyingNetwork = true
+        defer { model.isApplyingNetwork = false }
+        webRTCManager.log.notice(.device, "Changing the KVM's Ethernet to \(config.mode == .dhcp ? "DHCP" : "static \(config.ipAddress)")")
+        do {
+            try await client.setNetworkConfig(config)
+        } catch GLKVMClient.ClientError.httpError(let status, let body) {
+            recordError("The KVM refused the network settings (HTTP \(status)\(body.map { ": \($0)" } ?? "")).")
+            return
+        } catch {
+            // No reply: the KVM may have moved before it answered.
+            webRTCManager.log.warning(.device, "No reply to the network change (\(error)); it may have taken effect")
+        }
+        if config.mode == .staticIP, let current, config.ipAddress != previousIP {
+            let moved = DeviceAddress(host: config.ipAddress, port: current.port)
+            model.moveToAddress?(moved, current.host == previousIP)
+            if current.host == previousIP { return }
+        }
+        try? await Task.sleep(for: .seconds(2))
+        if let read = try? await client.getNetworkConfig() {
+            model.networkConfig = read
+        }
+    }
+
+    // MARK: - Wi-Fi
+
+    /// How long a join waits before it first reads the KVM's Wi-Fi, how often it reads it again,
+    /// and when it stops.
+    struct WiFiJoinTiming {
+        var settle: Duration
+        var poll: Duration
+        var limit: Duration
+
+        static let standard = WiFiJoinTiming(settle: .seconds(3), poll: .seconds(3), limit: .seconds(45))
+    }
+
+    /// Whether this window reaches the KVM over its Wi-Fi: turning Wi-Fi off, or forgetting the
+    /// joined network, asks first then.
+    func wifiCarriesThisWindow() -> Bool {
+        model.wifi?.carriesWindow(
+            host: connection.connectedDevice?.address.host,
+            ethernetInUse: !model.isEthernetUnused
+        ) ?? false
+    }
+
+    func scanWiFi() async {
+        guard let client = connection.glkvmClient, !model.isScanningWiFi else { return }
+        model.isScanningWiFi = true
+        defer { model.isScanningWiFi = false }
+        do {
+            model.wifiNetworks = try await client.scanWiFi()
+            model.hasScannedWiFi = true
+            model.wifiError = nil
+        } catch {
+            model.wifiError = "Couldn't scan for networks: \(Self.describeWiFiError(error))."
+        }
+    }
+
+    func setWiFiEnabled(_ enabled: Bool) async {
+        guard let client = connection.glkvmClient, !model.isChangingWiFi else { return }
+        model.isChangingWiFi = true
+        defer { model.isChangingWiFi = false }
+        model.wifiError = nil
+        webRTCManager.log.notice(.device, "Turning the KVM's Wi-Fi \(enabled ? "on" : "off")")
+        do {
+            try await client.setWiFiEnabled(enabled)
+        } catch let error where !Self.isNoReply(error) {
+            model.wifiError = "Couldn't turn Wi-Fi \(enabled ? "on" : "off"): \(Self.describeWiFiError(error))."
+            return
+        } catch {
+            webRTCManager.log.warning(.device, "No reply to the Wi-Fi change (\(error)); it may have taken effect")
+        }
+        if !enabled {
+            model.wifiNetworks = []
+            model.hasScannedWiFi = false
+        }
+        try? await Task.sleep(for: wifiJoinTiming.settle)
+        await reloadWiFi(client: client)
+    }
+
+    /// Joins `ssid`, then follows the KVM as an Ethernet change does: reads the address the new
+    /// network gave it, moves the saved KVM there (reconnecting when the window was on the old
+    /// one) or adds it, and offers Search for KVM when the window lost the KVM and can't tell.
+    func joinWiFi(ssid: String, password: String) async {
+        guard let client = connection.glkvmClient, !model.isChangingWiFi else { return }
+        let current = connection.connectedDevice?.address
+        let oldAddress = model.wifi?.connected == true ? model.wifi?.ipAddress : nil
+        model.isChangingWiFi = true
+        model.wifiProgress = "Joining \(ssid)…"
+        model.wifiError = nil
+        model.wifiLostOnJoin = nil
+        defer {
+            model.isChangingWiFi = false
+            model.wifiProgress = nil
+        }
+        webRTCManager.log.notice(.device, "Joining the KVM to the Wi-Fi network \(ssid)")
+        do {
+            try await client.joinWiFi(ssid: ssid, password: password)
+        } catch let error where !Self.isNoReply(error) {
+            model.wifiError = "Couldn't join \(ssid): \(Self.describeWiFiError(error))."
+            return
+        } catch {
+            // No reply: the KVM may have left the network this window reaches it on.
+            webRTCManager.log.warning(.device, "No reply to the Wi-Fi join (\(error)); it may have taken effect")
+        }
+        let newAddress = await waitForJoin(ssid: ssid, client: client)
+        switch WiFiJoinFollowUp.decide(windowHost: current?.host, oldAddress: oldAddress, newAddress: newAddress) {
+        case .none:
+            if newAddress == nil {
+                model.wifiError = "The KVM didn't report joining \(ssid). Check the password, then try again."
+            }
+        case .addAddress(let host):
+            if let current {
+                model.moveToAddress?(DeviceAddress(host: host, port: current.port), false)
+            }
+        case .moveAndReconnect(let host):
+            if let current {
+                model.moveToAddress?(DeviceAddress(host: host, port: current.port), true)
+            }
+        case .offerSearch:
+            webRTCManager.log.notice(.device, "Lost the KVM after it joined \(ssid); its new address is unknown")
+            model.wifiLostOnJoin = ssid
+        }
+        await loadSavedWiFi(client: client)
+    }
+
+    func forgetWiFi(ssid: String) async {
+        guard let client = connection.glkvmClient, !model.isChangingWiFi else { return }
+        model.isChangingWiFi = true
+        defer { model.isChangingWiFi = false }
+        model.wifiError = nil
+        webRTCManager.log.notice(.device, "Forgetting the KVM's Wi-Fi network \(ssid)")
+        do {
+            try await client.forgetWiFi(ssid: ssid)
+        } catch {
+            model.wifiError = "Couldn't forget \(ssid): \(Self.describeWiFiError(error))."
+            return
+        }
+        await reloadWiFi(client: client)
+    }
+
+    /// Reads the KVM's Wi-Fi until it reports `ssid` joined with an address, or the time is up.
+    private func waitForJoin(ssid: String, client: GLKVMClient) async -> String? {
+        let deadline = ContinuousClock.now + wifiJoinTiming.limit
+        try? await Task.sleep(for: wifiJoinTiming.settle)
+        // A closed window cancels the wait; there is no one left to tell where the KVM went.
+        while !Task.isCancelled {
+            if let status = await client.getWiFiStatus() {
+                model.wifi = status
+                if status.connected, status.ssid == ssid, let address = status.ipAddress {
+                    return address
+                }
+            }
+            guard ContinuousClock.now < deadline else { return nil }
+            try? await Task.sleep(for: wifiJoinTiming.poll)
+        }
+        return nil
+    }
+
+    /// The status and saved networks after a change. A status the KVM doesn't answer (the window
+    /// lost it) keeps the last one rather than hiding the Wi-Fi rows.
+    private func reloadWiFi(client: GLKVMClient) async {
+        if let status = await client.getWiFiStatus() {
+            model.wifi = status
+        }
+        await loadSavedWiFi(client: client)
+    }
+
+    private func loadSavedWiFi(client: GLKVMClient) async {
+        do {
+            model.savedWiFiNetworks = try await client.savedWiFiNetworks()
+        } catch {
+            model.savedWiFiNetworks = []
+            model.wifiError = "Couldn't read the saved networks: \(Self.describeWiFiError(error))."
+        }
+    }
+
+    /// A refusal or a reply that says it failed, as against no reply at all (the KVM may have
+    /// moved before it answered).
+    nonisolated static func isNoReply(_ error: Error) -> Bool {
+        !(error is GLKVMClient.ClientError) && !(error is GLKVMClient.WiFiReplyError)
+    }
+
+    nonisolated static func describeWiFiError(_ error: Error) -> String {
+        switch error {
+        case GLKVMClient.WiFiReplyError.unreadable, GLKVMClient.ClientError.decodingFailed:
+            return "the KVM's reply couldn't be read"
+        case GLKVMClient.WiFiReplyError.failed:
+            return "the KVM reported that it failed"
+        case GLKVMClient.ClientError.httpError(let status, let body):
+            return "the KVM refused (HTTP \(status)\(body.map { ": \($0)" } ?? ""))"
+        case let urlError as URLError:
+            return urlError.localizedDescription
+        default:
+            return String(describing: error)
+        }
+    }
+
+    /// Reset to Factory Settings. The KVM restarts with its settings, network, password and certificate
+    /// gone, so the window then disconnects and forgets the device's sign-in and pin.
+    func resetKVM() async {
+        guard let client = connection.glkvmClient else { return }
+        model.isResettingKVM = true
+        defer { model.isResettingKVM = false }
+        webRTCManager.log.notice(.device, "Factory reset requested")
+        do {
+            try await client.resetToFactorySettings()
+        } catch GLKVMClient.ClientError.httpError(let status, let body) {
+            recordError("The KVM refused the reset (HTTP \(status)\(body.map { ": \($0)" } ?? "")).")
+            return
+        } catch {
+            webRTCManager.log.warning(.device, "No reply to the reset (\(error)); it may be resetting")
+        }
+        model.kvmWasReset?()
+    }
+
+    // MARK: - Firmware
+
+    /// Reads the KVM's firmware version and whether GL.iNet offers a newer one.
+    func checkFirmware() async {
+        guard let client = connection.glkvmClient else { return }
+        await checkFirmware(client: client)
+    }
+
+    private func checkFirmware(client: GLKVMClient) async {
+        // Check Again clears what the last update said; an update under way keeps its row.
+        if !model.firmwareUpdate.isBusy {
+            model.firmwareUpdate = .idle
+        }
+        await MainActor.run { model.isCheckingFirmware = true }
+        let status = await client.firmwareStatus()
+        await MainActor.run {
+            connection.firmware = status
+            model.isCheckingFirmware = false
+        }
+    }
+
+    // MARK: - Firmware update
+
+    /// How long the KVM's own upgrading page allows for the install and restart.
+    nonisolated static let firmwareRestartTime: TimeInterval = 180
+    /// How long after the install starts the update stops waiting for the KVM to answer again.
+    nonisolated static let firmwareComeBackLimit: TimeInterval = 600
+    /// How long the update waits for the session to sign in again before leaving it to the operator.
+    nonisolated static let firmwareSignInLimit: TimeInterval = 90
+    /// Download progress replies that may fail in a row before the update gives up.
+    nonisolated static let firmwareProgressFailureLimit = 30
+
+    /// The operator's Update: downloads the newest release on the KVM, installs it keeping the
+    /// KVM's settings, waits for the KVM to restart and reconnects the session. Runs in the model,
+    /// so closing the panel does not stop it.
+    func updateFirmware() {
+        guard !model.firmwareUpdate.isBusy,
+              let client = connection.glkvmClient,
+              let firmware = connection.firmware, firmware.isUpdateAvailable,
+              let target = firmware.latest else { return }
+        let actions = self
+        model.firmwareUpdate = .downloading(fraction: nil)
+        model.firmwareUpdateTask = Task { @MainActor in
+            await actions.runFirmwareUpdate(client: client, target: target, installedBefore: firmware.installed)
+            actions.model.firmwareUpdateTask = nil
+        }
+    }
+
+    /// Stops the download; offered only while downloading, as the install cannot be stopped.
+    func cancelFirmwareDownload() {
+        guard case .downloading = model.firmwareUpdate else { return }
+        model.firmwareUpdateTask?.cancel()
+    }
+
+    private func runFirmwareUpdate(client: GLKVMClient, target: String, installedBefore: String?) async {
+        let log = webRTCManager.log
+        log.notice(.device, "Firmware update to \(target) requested (installed: \(installedBefore ?? "unknown"))")
+
+        // 1. The KVM downloads the release from GL.iNet.
+        model.firmwareUpdate = .downloading(fraction: nil)
+        do {
+            try await downloadFirmware(client: client)
+        } catch {
+            try? await client.cancelFirmwareDownload()
+            if Task.isCancelled {
+                log.notice(.device, "Firmware download cancelled")
+                model.firmwareUpdate = .idle
+            } else {
+                failFirmwareUpdate("The KVM could not download the update: \(Self.describe(error))", log: log)
+            }
+            return
+        }
+        guard !Task.isCancelled else {
+            try? await client.cancelFirmwareDownload()
+            model.firmwareUpdate = .idle
+            return
+        }
+
+        // 2. The KVM checks the file and starts installing it.
+        model.firmwareUpdate = .installing
+        log.notice(.device, "Firmware downloaded; asking the KVM to install it, keeping its settings")
+        do {
+            let reply = try await client.installFirmware(keepingSettings: true)
+            if reply.isSignatureRejected {
+                try? await client.cancelFirmwareDownload()
+                failFirmwareUpdate("The KVM refused the download: its signature is not valid. Nothing was installed.", log: log)
+                return
+            }
+            guard reply.hasStarted else {
+                failFirmwareUpdate("The KVM could not verify the download, so it did not install it.", log: log)
+                return
+            }
+        } catch GLKVMClient.ClientError.httpError(let status, let body) {
+            failFirmwareUpdate("The KVM did not start the update (HTTP \(status)\(body.map { ": \($0)" } ?? "")).", log: log)
+            return
+        } catch {
+            // No reply at all: the KVM may have started restarting before it answered. Waiting
+            // for it, then reading its version, tells whether it did.
+            log.warning(.device, "No reply to the install request (\(Self.describe(error))); waiting for the KVM in case it started")
+        }
+
+        // 3. The KVM installs and restarts. It is back once it has stopped answering and
+        // answers again, or answers after the time its own upgrading page allows.
+        let startedAt = Date()
+        model.firmwareUpdate = .restarting(startedAt: startedAt)
+        log.notice(.device, "Firmware install started; waiting for the KVM to restart")
+        var wentAway = false
+        // Set when the session has signed in again meanwhile, through Search for KVM or Reconnect.
+        var reconnectedMeanwhile = false
+        while true {
+            if let current = connection.glkvmClient, current !== client {
+                reconnectedMeanwhile = true
+                break
+            }
+            let elapsed = Date().timeIntervalSince(startedAt)
+            if elapsed > Self.firmwareComeBackLimit {
+                failFirmwareUpdate(
+                    "The KVM has not answered for \(Int(Self.firmwareComeBackLimit / 60)) minutes since the update started. Check it, then use Reconnect.",
+                    log: log
+                )
+                return
+            }
+            if await client.isAnswering() {
+                if wentAway || elapsed >= Self.firmwareRestartTime { break }
+            } else if !wentAway {
+                wentAway = true
+                log.notice(.device, "The KVM stopped answering after \(Int(elapsed)) s; it is restarting")
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        if reconnectedMeanwhile {
+            log.notice(.device, "The session signed in again after \(Int(Date().timeIntervalSince(startedAt))) s; reading the KVM's version")
+        } else {
+            log.notice(.device, "The KVM answers again after \(Int(Date().timeIntervalSince(startedAt))) s; reconnecting")
+        }
+
+        // 4. A restarted kvmd has forgotten the session's token: the window's Reconnect signs in
+        // again. Its version is read through whichever client the session then holds.
+        model.firmwareUpdate = .reconnecting
+        if !reconnectedMeanwhile {
+            model.reconnectSession?()
+        }
+        let deadline = Date().addingTimeInterval(Self.firmwareSignInLimit)
+        while Date() < deadline {
+            try? await Task.sleep(for: .seconds(3))
+            guard let current = connection.glkvmClient, let status = await current.firmwareStatus(),
+                  status.installed != nil else { continue }
+            connection.firmware = status
+            finishFirmwareUpdate(installed: status.installed, target: target, installedBefore: installedBefore, log: log)
+            return
+        }
+        model.firmwareUpdate = .finished("The KVM is back. Once the session has signed in again, Check Again shows its version.")
+        log.notice(.device, "Firmware update: the KVM is back, but the session has not signed in again yet")
+    }
+
+    /// Starts the download and follows it to the end, as the web interface does: once a second,
+    /// and again two seconds after a reply that failed.
+    private func downloadFirmware(client: GLKVMClient) async throws {
+        let started = try await client.startFirmwareDownload()
+        var total = started.size
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .seconds(1))
+            let progress: GLKVMFirmwareDownload
+            do {
+                progress = try await client.firmwareDownloadProgress()
+                failures = 0
+            } catch {
+                try Task.checkCancellation()
+                failures += 1
+                if failures >= Self.firmwareProgressFailureLimit { throw error }
+                try await Task.sleep(for: .seconds(2))
+                continue
+            }
+            if let reported = progress.totalSize, reported > 0 { total = reported }
+            guard let total, total > 0, let size = progress.size else { continue }
+            model.firmwareUpdate = .downloading(fraction: min(Double(size) / Double(total), 1))
+            if size >= total { return }
+        }
+    }
+
+    private func finishFirmwareUpdate(installed: String?, target: String, installedBefore: String?, log: SessionLog) {
+        let installedVersion = installed.flatMap(FirmwareVersion.init)
+        if let installed, installed == target || (installedVersion != nil && installedVersion == FirmwareVersion(target)) {
+            model.firmwareUpdate = .finished("Updated to \(installed).")
+            log.notice(.device, "Firmware updated to \(installed)")
+        } else if let installed, installed == installedBefore {
+            failFirmwareUpdate("The KVM restarted, but it still runs \(installed): the update did not install.", log: log)
+        } else {
+            let now = installed ?? "an unknown version"
+            model.firmwareUpdate = .finished("The KVM now runs \(now).")
+            log.notice(.device, "Firmware update finished; the KVM runs \(now) (expected \(target))")
+        }
+    }
+
+    private func failFirmwareUpdate(_ message: String, log: SessionLog) {
+        model.firmwareUpdate = .failed(message)
+        log.error(.device, "Firmware update: \(message)")
+    }
+
+    private static func describe(_ error: Error) -> String {
+        switch error {
+        case GLKVMClient.ClientError.httpError(let status, let body):
+            return "HTTP \(status)" + (body.map { ", \($0)" } ?? "")
+        case let urlError as URLError:
+            return urlError.localizedDescription
+        default:
+            return String(describing: error)
         }
     }
 
@@ -232,26 +736,113 @@ extension WebUISettingsActions {
 
         let normalizedCurrent = normalizedEdid(model.currentEdid)
         if normalizedCurrent.isEmpty {
+            model.fittedElsewhere = nil
             model.selectedEdidOption = EDIDCatalog.customOptionID
             model.customEdidDraft = ""
             return
         }
 
         if let matchID = currentEdidCatalogID {
+            model.fittedElsewhere = nil
             model.selectedEdidOption = matchID
             model.customEdidDraft = model.currentEdid
             return
         }
 
+        // One of Overlook's own: the entry it fits on this screen, or "Fitted for another
+        // screen". Never Custom.
+        if let fitted = FittedEDID(hex: model.currentEdid) {
+            let selection = Self.fitSelection(
+                for: fitted,
+                fullScreen: fitThisMac?.fit(.fullScreen),
+                maximized: fitThisMac?.fit(.maximized)
+            )
+            model.fittedElsewhere = selection == FitThisMacTarget.otherScreenOptionID ? fitted : nil
+            model.selectedEdidOption = selection
+            model.customEdidDraft = model.currentEdid
+            return
+        }
+
+        model.fittedElsewhere = nil
         model.selectedEdidOption = EDIDCatalog.customOptionID
         model.customEdidDraft = model.currentEdid
     }
 
-    func applyEdid(_ value: String) async {
-        guard let client = connection.glkvmClient else { return }
+    /// The picker entry for one of Overlook's EDIDs: Full screen or Maximized window when it is
+    /// that entry's size and refresh (Full screen first when both are), otherwise the disabled
+    /// "Fitted for another screen" row.
+    static func fitSelection(for fitted: FittedEDID, fullScreen: FitThisMac.Fit?, maximized: FitThisMac.Fit?) -> String {
+        if let fullScreen, fitted.matches(fullScreen) { return FitThisMacTarget.fullScreen.optionID }
+        if let maximized, fitted.matches(maximized) { return FitThisMacTarget.maximized.optionID }
+        return FitThisMacTarget.otherScreenOptionID
+    }
+
+    /// Shows the right Fit this Mac entry again after the screen or the mode changed, when the
+    /// device's EDID is one of Overlook's. Anything else is left alone, a Custom draft included.
+    func resyncFitSelection() {
+        guard FittedEDID(hex: model.currentEdid) != nil, !model.isApplyingEdid else { return }
+        syncEdidSelectionFromCurrent()
+    }
+
+    /// What choosing an entry in the EDID menu does: a Fit this Mac entry generates and applies
+    /// its EDID, a preset applies its blob, Custom opens the text box.
+    func chooseEdidOption(_ id: String) {
+        if let target = FitThisMacTarget(optionID: id) {
+            // Kept per KVM on this Mac, for the refit offer (`RefitOffer`).
+            if let device = connection.connectedDevice, device.isSaved {
+                fitThisMac?.rememberEntry(target, forDeviceID: device.id)
+            }
+            model.selectedEdidOption = id
+            Task { await applyFit(target) }
+            return
+        }
+        if id == EDIDCatalog.customOptionID {
+            model.selectedEdidOption = id
+            return
+        }
+        guard let edid = EDIDCatalog.resolvedEdid(forID: id) else { return }
+        model.selectedEdidOption = id
+        Task { await applyEdid(edid) }
+    }
+
+    /// The hex Overlook sends for `fit`: the generator's, in the catalog's form.
+    static func edidHex(for fit: FitThisMac.Fit) throws -> String {
+        try EDIDGenerator.make(width: fit.width, height: fit.height, refreshHz: fit.refreshHz).hex
+    }
+
+    /// The refit offer's Refit for this Mac: the entry is shown as chosen and applied, as
+    /// choosing it in the EDID menu does. True when the device took it.
+    func refit(_ target: FitThisMacTarget) async -> Bool {
+        model.selectedEdidOption = target.optionID
+        return await applyFit(target)
+    }
+
+    /// Works out the entry's size for this screen and mode, generates its EDID, and applies it
+    /// the way Custom does (`api/upgrade/edid`, then read back). True when the device took it.
+    @discardableResult
+    func applyFit(_ target: FitThisMacTarget) async -> Bool {
+        fitThisMac?.recompute()
+        guard let fit = fitThisMac?.fit(target) else {
+            recordError("Fit this Mac: no \(target.label.lowercased()) size for this screen")
+            syncEdidSelectionFromCurrent()
+            return false
+        }
+        do {
+            return await applyEdid(try Self.edidHex(for: fit))
+        } catch {
+            recordError("Fit this Mac: could not generate an EDID for \(fit.detail): \(error)")
+            syncEdidSelectionFromCurrent()
+            return false
+        }
+    }
+
+    /// Sends `value` and reads the EDID back. True when both worked.
+    @discardableResult
+    func applyEdid(_ value: String) async -> Bool {
+        guard let client = connection.glkvmClient else { return false }
 
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
 
         model.isApplyingEdid = true
 
@@ -261,9 +852,11 @@ extension WebUISettingsActions {
             model.currentEdid = updated
             syncEdidSelectionFromCurrent()
             model.isApplyingEdid = false
+            return true
         } catch {
             model.isApplyingEdid = false
             recordError("Failed to apply EDID: \(error)")
+            return false
         }
     }
 }
@@ -317,12 +910,12 @@ extension WebUISettingsActions {
 
         let features = streamerFeatures
 
-        let desiredFpsMin = streamerLimits?.desiredFps.min ?? 1
-        let desiredFpsMax = streamerLimits?.desiredFps.max ?? 60
-        let bitrateMin = streamerLimits?.h264Bitrate.min ?? 100
-        let bitrateMax = streamerLimits?.h264Bitrate.max ?? 20000
-        let gopMin = streamerLimits?.h264Gop.min ?? 1
-        let gopMax = streamerLimits?.h264Gop.max ?? 300
+        let desiredFpsMin = streamerLimits?.desiredFps?.min ?? 1
+        let desiredFpsMax = streamerLimits?.desiredFps?.max ?? 60
+        let bitrateMin = streamerLimits?.h264Bitrate?.min ?? 100
+        let bitrateMax = streamerLimits?.h264Bitrate?.max ?? 20000
+        let gopMin = streamerLimits?.h264Gop?.min ?? 1
+        let gopMax = streamerLimits?.h264Gop?.max ?? 300
 
         let clampedFps = clamp(model.streamerDesiredFps, min: desiredFpsMin, max: desiredFpsMax)
         let clampedQuality = clamp(model.streamerQuality, min: 0, max: 100)
@@ -376,12 +969,12 @@ extension WebUISettingsActions {
             }
         }
 
-        let desiredFpsMin = streamerLimits?.desiredFps.min ?? 1
-        let desiredFpsMax = streamerLimits?.desiredFps.max ?? 60
-        let bitrateMin = streamerLimits?.h264Bitrate.min ?? 100
-        let bitrateMax = streamerLimits?.h264Bitrate.max ?? 20000
-        let gopMin = streamerLimits?.h264Gop.min ?? 1
-        let gopMax = streamerLimits?.h264Gop.max ?? 300
+        let desiredFpsMin = streamerLimits?.desiredFps?.min ?? 1
+        let desiredFpsMax = streamerLimits?.desiredFps?.max ?? 60
+        let bitrateMin = streamerLimits?.h264Bitrate?.min ?? 100
+        let bitrateMax = streamerLimits?.h264Bitrate?.max ?? 20000
+        let gopMin = streamerLimits?.h264Gop?.min ?? 1
+        let gopMax = streamerLimits?.h264Gop?.max ?? 300
 
         let parsedFps = Int(model.streamerDesiredFpsText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? model.streamerDesiredFps
         let parsedQuality = Int(model.streamerQualityText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? model.streamerQuality
@@ -442,14 +1035,16 @@ extension WebUISettingsActions {
         return value
     }
 
-    func resetKVM() async {
+    /// Reset Input and Video: restarts the KVM's keyboard and mouse (HID) and its video
+    /// streamer, nothing else. Not a factory reset (`resetKVM`).
+    func resetInputAndVideo() async {
         guard let client = connection.glkvmClient else { return }
         do {
             try await client.resetHid()
             try await client.resetStreamer()
         } catch {
             await MainActor.run {
-                recordError("Failed to reset: \(error)")
+                recordError("Failed to reset input and video: \(error)")
             }
         }
     }

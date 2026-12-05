@@ -12,6 +12,10 @@ import Combine
 final class SessionConnection: ObservableObject {
     @Published var connectedDevice: KVMDevice?
     @Published var glkvmClient: GLKVMClient?
+    /// The connected KVM's firmware and whether GL.iNet offers a newer release; nil until read
+    /// (`WebUISettingsActions.checkFirmware`). The KVM panel shows it, and the gear button and the
+    /// menu-bar icon carry an orange dot while an update is offered.
+    @Published var firmware: FirmwareStatus?
 
     private let catalog: KVMDeviceManager
     /// The session's log, handed to the HTTP client so a certificate pinned while signing in is
@@ -78,7 +82,8 @@ final class SessionConnection: ObservableObject {
         authToken: String? = nil,
         password: String? = nil,
         user: String = "admin",
-        savePassword: Bool = false
+        savePassword: Bool = false,
+        twoFactorCode: String? = nil
     ) async throws -> KVMDevice {
         // Validate device connection
         guard await reach(device) else {
@@ -105,6 +110,11 @@ final class SessionConnection: ObservableObject {
 
         trustStore.clearMismatch(host: finalDevice.host, port: finalDevice.port)
 
+        // A password typed for this attempt wins over a saved one.
+        let typedPassword = (password?.isEmpty == false) ? password : nil
+        // Whether the token was turned down and the session signed in with a password instead.
+        var signedInWithPassword = false
+
         do {
             try await client.authCheck()
         } catch {
@@ -117,17 +127,25 @@ final class SessionConnection: ObservableObject {
                 throw error
             }
 
-            // A password typed for this attempt wins; otherwise fall back to one saved for the
-            // device, so an expired token logs back in without a prompt.
-            let provided = (password?.isEmpty == false) ? password : nil
+            // With two-factor sign-in on, the code goes after the password, and a saved password
+            // alone cannot sign in: the window asks for the code.
+            let twoFactor = await Self.asksForTwoFactorCode(client)
+            let code = Self.validCode(twoFactorCode)
+
+            // Without a typed password fall back to one saved for the device, so an expired token
+            // logs back in without a prompt.
+            let provided = typedPassword
             // A password belongs to the device, so one saved under any of its addresses will do.
             let saved = provided == nil ? catalog.savedPassword(for: finalDevice) : nil
             guard let candidate = provided ?? saved?.password else {
-                throw KVMError.authenticationFailed
+                throw twoFactor ? KVMError.twoFactorRequired : KVMError.authenticationFailed
+            }
+            if twoFactor, code == nil {
+                throw KVMError.twoFactorRequired
             }
 
             do {
-                let token = try await client.authLogin(user: user, password: candidate)
+                let token = try await client.authLogin(user: user, password: twoFactor ? candidate + (code ?? "") : candidate)
                 client.authToken = token
 
                 // Through the catalog's credential store: the login keychain in the app, under
@@ -140,11 +158,17 @@ final class SessionConnection: ObservableObject {
                 updated.authToken = token
                 catalog.updateDevice(updated)
                 finalDevice = updated
+                signedInWithPassword = true
             } catch {
                 // A wrong password is an auth rejection and re-prompts; anything else is a
                 // transport problem and the password may be fine.
                 guard Self.isAuthRejection(error) else {
                     throw error
+                }
+                if twoFactor {
+                    // The code may be what was wrong (it changes every 30 seconds), so a saved
+                    // password is kept, and the prompt asks for both again.
+                    throw KVMError.twoFactorRequired
                 }
                 if let saved {
                     // Stale saved password: drop it so the operator is re-prompted rather than
@@ -155,10 +179,72 @@ final class SessionConnection: ObservableObject {
             }
         }
 
+        // The device took the token, so the sign-in that saves a password never ran.
+        if !signedInWithPassword, let typedPassword, savePassword {
+            finalDevice = try await saveTypedPassword(
+                typedPassword,
+                twoFactorCode: Self.validCode(twoFactorCode),
+                user: user,
+                client: client,
+                device: finalDevice
+            )
+        }
+
         let persisted = catalog.persistDevice(finalDevice)
         connectedDevice = persisted
         glkvmClient = client
         return persisted
+    }
+
+    /// A password typed with Save on, for a device that still takes the saved token: the sign-in
+    /// is skipped, so Save would otherwise do nothing (Manual Connect to a device whose token is
+    /// still good, say). The password is checked by signing in with it. Taken, it is saved and
+    /// the new token replaces the old one (saved with the device, as any sign-in's is). Turned
+    /// down, the connect fails as a wrong password does, so the prompt says so. When the device
+    /// cannot be asked, nothing is saved and the connect goes on with the token it has.
+    private func saveTypedPassword(
+        _ typed: String,
+        twoFactorCode: String?,
+        user: String,
+        client: GLKVMClient,
+        device: KVMDevice
+    ) async throws -> KVMDevice {
+        let twoFactor = await Self.asksForTwoFactorCode(client)
+        if twoFactor, twoFactorCode == nil {
+            // Checking the password would need a code nobody typed: nothing is saved.
+            log?.notice(.device, "Two-factor sign-in is on and no code was typed; not checking or saving the password")
+            return device
+        }
+        let token: String
+        do {
+            token = try await client.authLogin(user: user, password: twoFactor ? typed + (twoFactorCode ?? "") : typed)
+        } catch {
+            guard Self.isAuthRejection(error) else {
+                log?.warning(.device, "Could not check the typed password (\(error.localizedDescription)); not saving it, and connecting with the saved token")
+                return device
+            }
+            throw KVMError.authenticationFailed
+        }
+        client.authToken = token
+        catalog.credentials.setPassword(typed, host: device.host, port: device.port)
+        var updated = device
+        updated.authToken = token
+        catalog.updateDevice(updated)
+        return updated
+    }
+
+    /// Whether the device has two-factor sign-in on. False when it cannot say (older firmware
+    /// without `api/2fa`, or no answer): sign-in then goes on with the password alone, as before.
+    static func asksForTwoFactorCode(_ client: GLKVMClient) async -> Bool {
+        (try? await client.isTwoFactorEnabled()) ?? false
+    }
+
+    /// `code` when it is the 6 digits an authenticator app shows, spaces taken out; else nil.
+    static func validCode(_ code: String?) -> String? {
+        guard let digits = code?.filter({ !$0.isWhitespace }), digits.count == 6, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        return digits
     }
 
     /// True only when the device itself rejected the credentials or token: an HTTP 401/403, or an
@@ -225,5 +311,13 @@ final class SessionConnection: ObservableObject {
     func disconnectFromDevice() {
         connectedDevice = nil
         glkvmClient = nil
+    }
+
+    /// The certificate mismatch recorded for the connected device's address since its pin last
+    /// matched: the device now presents another certificate, and nothing reaches it until the
+    /// operator trusts it. Nil when not connected.
+    func certificateMismatch() -> DeviceTrustStore.Mismatch? {
+        guard let device = connectedDevice else { return nil }
+        return trustStore.pendingMismatch(host: device.host, port: device.port)
     }
 }

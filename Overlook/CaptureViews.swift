@@ -3,6 +3,22 @@ import AppKit
 
 // MARK: - Toolbar controls
 
+/// One size for every icon in the console's controls, in the titlebar toolbar and in the
+/// full-screen bar, so every button comes out the same width and height whatever its symbol —
+/// symbols differ by several points, and a bordered button sizes itself to its label. Wide enough
+/// for the widest symbol (OCR selection's). Anything drawn over an icon, like the log button's
+/// dot, goes in an overlay inside this size and changes nothing.
+enum ConsoleControlMetrics {
+    static let iconSize = CGSize(width: 20, height: 16)
+}
+
+extension View {
+    /// Draws a control's icon at `ConsoleControlMetrics.iconSize`.
+    func consoleControlIcon() -> some View {
+        frame(width: ConsoleControlMetrics.iconSize.width, height: ConsoleControlMetrics.iconSize.height)
+    }
+}
+
 /// Camera button: saves the frame on screen as a PNG. Greyed out unless video is showing, like
 /// Capture › Save Screenshot.
 struct ScreenshotButton: View {
@@ -11,6 +27,7 @@ struct ScreenshotButton: View {
     var body: some View {
         Button(action: { captureManager.saveScreenshot() }) {
             Image(systemName: "camera")
+                .consoleControlIcon()
         }
         .disabled(!captureManager.canSaveScreenshot)
         .help("Save Screenshot (⇧⌘S)")
@@ -27,8 +44,10 @@ struct RecordingButton: View {
             if captureManager.isRecording {
                 Image(systemName: "stop.circle.fill")
                     .foregroundStyle(.red)
+                    .consoleControlIcon()
             } else {
                 Image(systemName: "record.circle")
+                    .consoleControlIcon()
             }
         }
         .disabled(!captureManager.canToggleRecording)
@@ -36,21 +55,40 @@ struct RecordingButton: View {
     }
 }
 
-/// Pop-up next to the record button: video and audio, video only, or audio only. A native pop-up
-/// rather than items inside the record button's menu — a SwiftUI `Menu` in the toolbar showed the
-/// choices but neither applied nor refreshed a selection made inside it.
+/// Menu next to the record button: video and audio, video only, or audio only. Its own control
+/// rather than items inside the record button's menu — a SwiftUI `Menu` attached to the record
+/// button showed the choices but neither applied nor refreshed a selection made inside it.
+///
+/// A menu-style Picker sizes its box for the widest title, but a toolbar draws only its icon, which
+/// left a wide box with an icon in it. A Menu whose label is the current mode's icon is sized to
+/// the icon and its arrow; the Picker inside it, inline, gives the open menu its checkmarked choices.
+/// Time-lapse… follows them, below a separator.
 struct RecordingModePicker: View {
     @EnvironmentObject var captureManager: CaptureManager
 
     var body: some View {
-        Picker("Record", selection: $captureManager.recordingMode) {
-            ForEach(RecordingMode.allCases) { mode in
-                Label(mode.shortTitle, systemImage: mode.systemImage).tag(mode)
+        Menu {
+            Picker("Record", selection: $captureManager.recordingMode) {
+                ForEach(RecordingMode.allCases) { mode in
+                    Label(mode.shortTitle, systemImage: mode.systemImage).tag(mode)
+                }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+
+            Divider()
+
+            Button("Time-lapse…") {
+                captureManager.showTimeLapseSheet()
+            }
+            .disabled(!captureManager.canStartTimeLapse)
+        } label: {
+            Image(systemName: captureManager.recordingMode.systemImage)
+                .consoleControlIcon()
         }
-        .pickerStyle(.menu)
-        .labelsHidden()
+        .menuIndicator(.visible)
         .fixedSize()
+        .accessibilityLabel("Recording keeps \(captureManager.recordingMode.title)")
         .help(captureManager.isRecording
               ? "What the next recording keeps — this one is \(captureManager.activeRecordingMode?.title ?? "in progress")"
               : "What a recording keeps")
@@ -67,6 +105,28 @@ struct RecordingElapsedLabel: View {
             .monospacedDigit()
             .foregroundStyle(.red)
             .accessibilityLabel("Recording for \(clock.elapsedText)")
+    }
+}
+
+/// "42 · 7:00" with a clock, next to the record button while a time-lapse runs: the pictures kept
+/// and the time since it started. Clicking it stops the time-lapse, without asking.
+struct TimeLapseStatusButton: View {
+    @ObservedObject var timeLapse: TimeLapse
+    let onStop: () -> Void
+
+    var body: some View {
+        Button(action: onStop) {
+            HStack(spacing: 4) {
+                Image(systemName: "clock")
+                Text(timeLapse.statusText)
+                    .monospacedDigit()
+            }
+            .font(.callout)
+            .foregroundStyle(.orange)
+        }
+        .buttonStyle(.borderless)
+        .help("Stop Time-lapse")
+        .accessibilityLabel("Time-lapse, \(timeLapse.keptCount) pictures, \(RecordingClock.text(for: timeLapse.elapsed)). Stop Time-lapse")
     }
 }
 
@@ -88,6 +148,7 @@ struct OCRSelectionToggle: View {
     var body: some View {
         Toggle(isOn: $session.isOCRModeEnabled) {
             Image(systemName: OCRToolbarSymbols.selection)
+                .consoleControlIcon()
         }
         .toggleStyle(.button)
         .disabled(!isConnected)
@@ -109,6 +170,7 @@ struct OCRSnippetButton: View {
             set: { _ in session.toggleOCRSnippet() }
         )) {
             Image(systemName: OCRToolbarSymbols.copyTextFromArea)
+                .consoleControlIcon()
         }
         .toggleStyle(.button)
         .disabled(!ocrSnippet.isAvailable && !ocrSnippet.isSelecting)
@@ -131,6 +193,7 @@ struct CaptureRegionToggle: View {
             set: { _ in captureManager.toggleRegionSelection() }
         )) {
             Image(systemName: captureManager.captureRegion == nil ? "rectangle.dashed" : "rectangle.inset.filled")
+                .consoleControlIcon()
         }
         .toggleStyle(.button)
         // Turning a set region off must work even after a disconnect; starting one needs video.
@@ -154,7 +217,8 @@ struct CaptureRegionToggle: View {
 // MARK: - Overlays on the video
 
 /// Top-right capsule while recording: pulsing red dot, elapsed time, what is being recorded.
-/// Also the only indicator in fullscreen, where the toolbar is hidden.
+/// Also the indicator in full screen, where the toolbar is out of sight until the pointer pushes
+/// to the top.
 struct RecordingBadge: View {
     @ObservedObject var clock: RecordingClock
     let mode: RecordingMode
@@ -427,6 +491,188 @@ struct CaptureNoticeView: View {
     }
 }
 
+/// "Time-lapse of Rack 3": how often a picture is taken, whether they are saved as images or a
+/// video (and how fast it plays), when it stops, whether unchanged pictures are skipped, the area
+/// and where it saves. Start hands the choices over; the sheet opens with the last ones started.
+struct TimeLapseSheet: View {
+    let deviceName: String
+    let hasCaptureRegion: Bool
+    let recordingsFolder: URL
+    let screenshotsFolder: URL
+    let onCancel: () -> Void
+    let onStart: (TimeLapseSettings) -> Void
+
+    @State private var settings: TimeLapseSettings
+    /// The two number fields as typed, so the video's length follows each keystroke.
+    @State private var intervalText: String
+    @State private var speedText: String
+
+    init(
+        deviceName: String,
+        settings: TimeLapseSettings,
+        hasCaptureRegion: Bool,
+        recordingsFolder: URL,
+        screenshotsFolder: URL,
+        onCancel: @escaping () -> Void,
+        onStart: @escaping (TimeLapseSettings) -> Void
+    ) {
+        self.deviceName = deviceName
+        self.hasCaptureRegion = hasCaptureRegion
+        self.recordingsFolder = recordingsFolder
+        self.screenshotsFolder = screenshotsFolder
+        self.onCancel = onCancel
+        self.onStart = onStart
+        _settings = State(initialValue: settings)
+        _intervalText = State(initialValue: String(settings.interval))
+        _speedText = State(initialValue: String(settings.speed))
+    }
+
+    /// The typed number when it is a whole number in `range`.
+    private static func number(_ text: String, in range: ClosedRange<Int>) -> Int? {
+        Int(text.trimmingCharacters(in: .whitespaces)).flatMap { range.contains($0) ? $0 : nil }
+    }
+
+    private var interval: Int? { Self.number(intervalText, in: TimeLapseSettings.intervalRange) }
+    private var speed: Int? { Self.number(speedText, in: TimeLapseSettings.speedRange) }
+
+    /// The choices as they would start: nil while a field the choice uses holds no valid number.
+    private var chosen: TimeLapseSettings? {
+        guard let interval else { return nil }
+        var chosen = settings
+        chosen.interval = interval
+        if settings.output == .video {
+            guard let speed else { return nil }
+            chosen.speed = speed
+        }
+        return chosen
+    }
+
+    private var saveLocationText: String {
+        switch settings.output {
+        case .video: return "Saves a video in \(CaptureManager.displayPath(recordingsFolder))."
+        case .images: return "Saves the pictures in a new folder in \(CaptureManager.displayPath(screenshotsFolder))."
+        }
+    }
+
+    private func start() {
+        guard let chosen else { return }
+        onStart(chosen)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Time-lapse of \(deviceName)")
+                .font(.headline)
+
+            HStack(spacing: 6) {
+                Text("One picture every")
+                TextField("10", text: $intervalText)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 60)
+                    .help("1 to 3600 seconds")
+                Text(interval == 1 ? "second" : "seconds")
+            }
+
+            Picker("Save as", selection: $settings.output) {
+                ForEach(TimeLapseOutput.allCases) { output in
+                    Text(output.title).tag(output)
+                }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+
+            if settings.output == .video {
+                HStack(spacing: 6) {
+                    Text("Video speed")
+                    TextField("10", text: $speedText)
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 50)
+                        .help("1 to 60 pictures per second")
+                    Text(speed == 1 ? "picture per second" : "pictures per second")
+                    if let interval, let speed {
+                        Text("(\(TimeLapseSettings.hourText(interval: interval, speed: speed)))")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Picker("Stop", selection: $settings.stop) {
+                ForEach(TimeLapseStop.allCases) { stop in
+                    Text(stop.title).tag(stop)
+                }
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+
+            Toggle("Skip pictures when nothing changed", isOn: $settings.skipsUnchanged)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(hasCaptureRegion ? "Area: the capture region" : "Area: the whole screen")
+                Text(saveLocationText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Start", action: start)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(chosen == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+    }
+}
+
+/// A paste being typed into the target: how far it has got, and Stop.
+struct PasteProgressView: View {
+    let progress: RemotePasteQueue.Progress
+    let onStop: () -> Void
+
+    /// "Pasting 512 of 12,345 characters", counted in whole parts.
+    static func title(for progress: RemotePasteQueue.Progress) -> String {
+        let total = progress.characterCount
+        guard progress.partCount > 1 else {
+            return "Pasting \(total.formatted()) characters"
+        }
+        let done = min(total, progress.partsDone * progress.scalarsPerPart)
+        return "Pasting \(done.formatted()) of \(total.formatted()) characters"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "keyboard")
+                .foregroundStyle(.secondary)
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Self.title(for: progress))
+                    .font(.callout.weight(.medium))
+                if progress.partCount > 1 {
+                    ProgressView(value: Double(progress.partsDone), total: Double(progress.partCount))
+                        .progressViewStyle(.linear)
+                        .frame(width: 180)
+                }
+            }
+            Button("Stop", action: onStop)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+        .frame(maxWidth: 420)
+    }
+}
+
 // MARK: - Capture menu (menu bar of the app)
 
 /// The Capture menu. Its shortcuts work when the window has focus and keys are not being sent to
@@ -457,6 +703,13 @@ struct CaptureCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(!Self.canToggleRecording(captureManager))
+
+            // No key equivalent, like the region items: every chord taken here is one the target
+            // loses. It runs alongside a recording.
+            Button(Self.timeLapseTitle(captureManager)) {
+                captureManager?.toggleTimeLapse()
+            }
+            .disabled(!Self.canToggleTimeLapse(captureManager))
 
             // While keys are being sent to the target, `InputManager` reproduces ⇧⌘T as it does
             // ⇧⌘S and ⇧⌘R. Choosing it again while the box is up cancels.
@@ -510,7 +763,7 @@ struct CaptureCommands: Commands {
         }
     }
 
-    /// Whether each of the three items is enabled, for the key window's objects (nil with no
+    /// Whether each of these items is enabled, for the key window's objects (nil with no
     /// console window key).
     static func canSaveScreenshot(_ captureManager: CaptureManager?) -> Bool {
         captureManager?.canSaveScreenshot ?? false
@@ -518,6 +771,15 @@ struct CaptureCommands: Commands {
 
     static func canToggleRecording(_ captureManager: CaptureManager?) -> Bool {
         captureManager?.canToggleRecording ?? false
+    }
+
+    static func canToggleTimeLapse(_ captureManager: CaptureManager?) -> Bool {
+        captureManager?.canToggleTimeLapse ?? false
+    }
+
+    /// "Stop Time-lapse" while one runs in the key window, "Time-lapse…" otherwise.
+    static func timeLapseTitle(_ captureManager: CaptureManager?) -> String {
+        captureManager?.timeLapse != nil ? "Stop Time-lapse" : "Time-lapse…"
     }
 
     static func canCopyTextFromArea(_ ocrSnippet: OCRSnippet?) -> Bool {
@@ -540,18 +802,22 @@ struct CaptureCommands: Commands {
 
 // MARK: - Edit menu: OCR selection and paste to the target
 
-/// Overlook's two clipboard commands, in the Edit menu below the standard Copy and Paste: ⇧⌘C
-/// toggles OCR selection (copying text off the remote screen) and ⇧⌘V types this Mac's clipboard
-/// on the target. The standard ⌘C and ⌘V stay as they are, so they copy and paste in Overlook's
-/// own text fields while keys are not being sent to the target; while they are, ⌘C and ⌘V go to
-/// the target and `InputManager` reproduces ⇧⌘C and ⇧⌘V.
+/// Overlook's clipboard commands, in the Edit menu below the standard Copy and Paste: ⇧⌘C
+/// toggles OCR selection (copying text off the remote screen), ⇧⌘V types this Mac's clipboard
+/// on the target, and ⌥⇧⌘V types it slowly (`slow=true`, for BIOS and boot screens). The
+/// standard ⌘C and ⌘V stay as they are, so they copy and paste in Overlook's own text fields
+/// while keys are not being sent to the target; while they are, ⌘C and ⌘V go to the target and
+/// `InputManager` reproduces ⇧⌘C, ⇧⌘V and ⌥⇧⌘V.
 ///
-/// Both act on the key window's session and are greyed out while it is not connected.
+/// All act on the key window's session and are greyed out while it is not connected.
 struct RemoteClipboardCommands: Commands {
     @FocusedObject private var session: ConsoleSession?
     @FocusedObject private var connection: SessionConnection?
+    @FocusedObject private var inputManager: InputManager?
 
     private var isConnected: Bool { session != nil && connection?.connectedDevice != nil }
+
+    static let pasteSlowlyTitle = "Paste Slowly to Target"
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -567,7 +833,14 @@ struct RemoteClipboardCommands: Commands {
                 session?.inputManager.pasteClipboardToRemote()
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!isConnected)
+            // A view-only window types nothing on the target.
+            .disabled(!isConnected || inputManager?.isViewOnly == true)
+
+            Button(Self.pasteSlowlyTitle) {
+                session?.inputManager.pasteClipboardToRemote(slowly: true)
+            }
+            .keyboardShortcut("v", modifiers: [.command, .shift, .option])
+            .disabled(!isConnected || inputManager?.isViewOnly == true)
         }
     }
 }

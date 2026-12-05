@@ -7,6 +7,25 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0100016F /* DeviceRepliesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016F /* DeviceRepliesTests.swift */; };
+		0100016E /* CaptureOutputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016E /* CaptureOutputTests.swift */; };
+		1B677FC3605D0847E3A8D523 /* TimeLapseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8022F474CCAE38334225D71F /* TimeLapseTests.swift */; };
+		0100016D /* SessionRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016D /* SessionRecorderTests.swift */; };
+		0100016C /* DeviceTrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016C /* DeviceTrustStoreTests.swift */; };
+		0100016B /* SystemShortcutTapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016B /* SystemShortcutTapTests.swift */; };
+		0100016A /* SystemShortcutTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200016A /* SystemShortcutTap.swift */; };
+		01000169 /* CtrlAltDeleteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000169 /* CtrlAltDeleteTests.swift */; };
+		01000168 /* WindowSizeMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000168 /* WindowSizeMenuTests.swift */; };
+		01000167 /* WindowSizeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000167 /* WindowSizeMenu.swift */; };
+		01000166 /* CleanViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000166 /* CleanViewTests.swift */; };
+		01000165 /* CleanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000165 /* CleanView.swift */; };
+		01000164 /* ViewOnlyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000164 /* ViewOnlyTests.swift */; };
+		01000163 /* ViewModes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000163 /* ViewModes.swift */; };
+		01000162 /* BootKeyTappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000162 /* BootKeyTappingTests.swift */; };
+		01000161 /* BootKeyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000161 /* BootKeyViews.swift */; };
+		01000160 /* BootKeyTapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000160 /* BootKeyTapping.swift */; };
+		0100015F /* TargetSignalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015F /* TargetSignalTests.swift */; };
+		0100015E /* TargetSignal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015E /* TargetSignal.swift */; };
 		01000001 /* OverlookApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000001 /* OverlookApp.swift */; };
 		01000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000002 /* ContentView.swift */; };
 		01000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 02000003 /* Assets.xcassets */; };
@@ -16,7 +35,6 @@
 		01000009 /* KVMDeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000009 /* KVMDeviceManager.swift */; };
 		01000010 /* MenuBarAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000010 /* MenuBarAgent.swift */; };
 		01000011 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000011 /* JSONValue.swift */; };
-		01000014 /* TailscaleManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000014 /* TailscaleManager.swift */; };
 		01000015 /* GLKVMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000015 /* GLKVMClient.swift */; };
 		01000016 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 14000001 /* WebRTC */; };
 		01000017 /* WebUISettingsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000016 /* WebUISettingsPanel.swift */; };
@@ -34,6 +52,22 @@
 		01000024 /* EDIDCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000026 /* EDIDCatalog.swift */; };
 		01000025 /* WebUISettingsPanelModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000027 /* WebUISettingsPanelModel.swift */; };
 		01000130 /* QualityPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000130 /* QualityPreset.swift */; };
+		01000150 /* EDIDGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000150 /* EDIDGenerator.swift */; };
+		01000151 /* FitThisMac.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000151 /* FitThisMac.swift */; };
+		01000152 /* EDIDGeneratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000152 /* EDIDGeneratorTests.swift */; };
+		01000153 /* FitThisMacTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000153 /* FitThisMacTests.swift */; };
+		01000154 /* FitThisMacScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000154 /* FitThisMacScreen.swift */; };
+		01000155 /* EDIDPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000155 /* EDIDPicker.swift */; };
+		01000156 /* FitThisMacUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000156 /* FitThisMacUITests.swift */; };
+		0100015B /* ConsoleWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015B /* ConsoleWindowTests.swift */; };
+		0100015A /* ConsoleWindowState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015A /* ConsoleWindowState.swift */; };
+		0100015C /* FullScreenControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015C /* FullScreenControls.swift */; };
+		0100015D /* FullScreenControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200015D /* FullScreenControlsTests.swift */; };
+		01000158 /* RefitOfferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000158 /* RefitOfferTests.swift */; };
+		01000157 /* RefitOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000157 /* RefitOffer.swift */; };
+		01000171 /* VideoFrameView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000171 /* VideoFrameView.swift */; };
+		01000172 /* KVMStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000172 /* KVMStorage.swift */; };
+		01000173 /* KVMFilesPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000173 /* KVMFilesPanel.swift */; };
 		01000026 /* WebUISettingsSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000028 /* WebUISettingsSections.swift */; };
 		01000027 /* WebUISettingsActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000029 /* WebUISettingsActions.swift */; };
 		01000028 /* DevicePasswordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002A /* DevicePasswordStore.swift */; };
@@ -41,6 +75,7 @@
 		0100002A /* SessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002C /* SessionRecorder.swift */; };
 		0100002B /* CaptureManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002D /* CaptureManager.swift */; };
 		0100002C /* CaptureViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002E /* CaptureViews.swift */; };
+		5EE3E317AABF45324A6C446E /* TimeLapse.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07BD5F79DE59A1A650D6D56 /* TimeLapse.swift */; };
 		0100002D /* ConnectionLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200002F /* ConnectionLog.swift */; };
 		0100002E /* ConnectionLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000030 /* ConnectionLogView.swift */; };
 		0100002F /* ConnectionLogPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000031 /* ConnectionLogPanel.swift */; };
@@ -67,19 +102,32 @@
 		0100010E /* AudioRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200010E /* AudioRoutingTests.swift */; };
 		0100010F /* ConnectionLogTaggingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200010F /* ConnectionLogTaggingTests.swift */; };
 		01000038 /* StatusMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003C /* StatusMenuModel.swift */; };
+		082988558CF354091F4CC150 /* ScreenThumbnails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */; };
+		7BC4B2B7E608372D461AF91B /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6777FE1E52F5F00776D6141D /* AppIntents.swift */; };
 		01000039 /* RemotePaste.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003D /* RemotePaste.swift */; };
+		0A24F196B8C9BC6109DCF982 /* SnippetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A49E8A4D963A0C9CEC1C61 /* SnippetViews.swift */; };
+		B776B213354D2CE101ECE9A6 /* Snippets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 848B78E237549A4CF4DFADE9 /* Snippets.swift */; };
+		3B9053A631406BE05F469FEC /* PowerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBF13979D35527864ED6FB3A /* PowerViews.swift */; };
+		7CF57CDF88258A80D50A67CD /* TargetPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2897D8BCAB472961107ECDD /* TargetPower.swift */; };
+		32EE700228D3AE5BDC8C98CF /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = E60AC796C7B13F2AC917EC22 /* Notifications.swift */; };
 		0100003B /* DeviceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003F /* DeviceViews.swift */; };
 		0100003A /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003E /* DeviceIdentity.swift */; };
 		01000040 /* AppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000040 /* AppEnvironment.swift */; };
 		01000110 /* StatusMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000110 /* StatusMenuTests.swift */; };
+		766A0B3B0E6E785DA3B54405 /* ScreenThumbnailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D763D459670479E0EDDB4812 /* ScreenThumbnailTests.swift */; };
 		01000037 /* WindowDelegateInterposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003B /* WindowDelegateInterposer.swift */; };
 		01000111 /* WindowDelegateInterposerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000111 /* WindowDelegateInterposerTests.swift */; };
 		01000112 /* SessionLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000112 /* SessionLifetimeTests.swift */; };
+		ABDF4F19FBF7DBFB759A9A69 /* NotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B103DF85FB9654B7F48E69B4 /* NotificationTests.swift */; };
 		01000113 /* PeerConnectionRolesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000113 /* PeerConnectionRolesTests.swift */; };
 		01000114 /* SettingsDebounceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000114 /* SettingsDebounceTests.swift */; };
 		01000115 /* SystemConfigWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000115 /* SystemConfigWriteTests.swift */; };
 		01000116 /* RemotePasteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000116 /* RemotePasteTests.swift */; };
+		A1E40BA53DFEEA73393BFFB9 /* SnippetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00CABF3576717CB834D097C /* SnippetTests.swift */; };
+		A4488E31B1C130A8EF437BD2 /* TargetPowerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6001CBD5945DCCB48FA600B /* TargetPowerTests.swift */; };
 		01000117 /* MouseJigglerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000117 /* MouseJigglerTests.swift */; };
+		01000170 /* FirmwareUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000170 /* FirmwareUpdateTests.swift */; };
+		01000174 /* KVMStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000174 /* KVMStorageTests.swift */; };
 		01000118 /* JanusTransactionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000118 /* JanusTransactionTests.swift */; };
 		01000119 /* StreamStatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000119 /* StreamStatsTests.swift */; };
 		0100011A /* HIDSocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200011A /* HIDSocketTests.swift */; };
@@ -102,11 +150,13 @@
 		01000140 /* ShortcutKeyLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000140 /* ShortcutKeyLayout.swift */; };
 		01000045 /* MediaNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000046 /* MediaNetwork.swift */; };
 		01000048 /* SettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000048 /* SettingsWindow.swift */; };
+		A9FDD16703BF74FDA5CFF788 /* SettingsSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A2D5AC1B6C798F5727A7EED /* SettingsSync.swift */; };
 		01000049 /* OCRSnippet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000049 /* OCRSnippet.swift */; };
 		01000047 /* MacPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000047 /* MacPreferences.swift */; };
 		0100012B /* MediaNetworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012B /* MediaNetworkTests.swift */; };
 		0100012E /* WakeDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012E /* WakeDisplayTests.swift */; };
 		0100012D /* SettingsWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012D /* SettingsWindowTests.swift */; };
+		446C159212EECBD06FE5973F /* SettingsSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3EEF3AEC5DE3059164F08F9 /* SettingsSyncTests.swift */; };
 		0100012F /* OCRSnippetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012F /* OCRSnippetTests.swift */; };
 		0100012C /* MacPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200012C /* MacPreferencesTests.swift */; };
 		01000125 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000125 /* DiscoveryTests.swift */; };
@@ -128,6 +178,25 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		0200016F /* DeviceRepliesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceRepliesTests.swift; sourceTree = "<group>"; };
+		0200016E /* CaptureOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureOutputTests.swift; sourceTree = "<group>"; };
+		8022F474CCAE38334225D71F /* TimeLapseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeLapseTests.swift; sourceTree = "<group>"; };
+		0200016D /* SessionRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorderTests.swift; sourceTree = "<group>"; };
+		0200016C /* DeviceTrustStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceTrustStoreTests.swift; sourceTree = "<group>"; };
+		02000163 /* ViewModes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModes.swift; sourceTree = "<group>"; };
+		02000164 /* ViewOnlyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewOnlyTests.swift; sourceTree = "<group>"; };
+		02000165 /* CleanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanView.swift; sourceTree = "<group>"; };
+		02000166 /* CleanViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanViewTests.swift; sourceTree = "<group>"; };
+		02000167 /* WindowSizeMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenu.swift; sourceTree = "<group>"; };
+		02000168 /* WindowSizeMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenuTests.swift; sourceTree = "<group>"; };
+		02000169 /* CtrlAltDeleteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CtrlAltDeleteTests.swift; sourceTree = "<group>"; };
+		0200016A /* SystemShortcutTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcutTap.swift; sourceTree = "<group>"; };
+		0200016B /* SystemShortcutTapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcutTapTests.swift; sourceTree = "<group>"; };
+		02000162 /* BootKeyTappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTappingTests.swift; sourceTree = "<group>"; };
+		02000161 /* BootKeyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyViews.swift; sourceTree = "<group>"; };
+		02000160 /* BootKeyTapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootKeyTapping.swift; sourceTree = "<group>"; };
+		0200015F /* TargetSignalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetSignalTests.swift; sourceTree = "<group>"; };
+		0200015E /* TargetSignal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetSignal.swift; sourceTree = "<group>"; };
 		02000001 /* OverlookApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlookApp.swift; sourceTree = "<group>"; };
 		02000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		02000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -138,7 +207,6 @@
 		02000009 /* KVMDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMDeviceManager.swift; sourceTree = "<group>"; };
 		02000010 /* MenuBarAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarAgent.swift; sourceTree = "<group>"; };
 		02000011 /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
-		02000014 /* TailscaleManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TailscaleManager.swift; sourceTree = "<group>"; };
 		02000015 /* GLKVMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GLKVMClient.swift; sourceTree = "<group>"; };
 		02000016 /* WebUISettingsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsPanel.swift; sourceTree = "<group>"; };
 		02000017 /* OCRViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRViews.swift; sourceTree = "<group>"; };
@@ -158,6 +226,22 @@
 		02000026 /* EDIDCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDCatalog.swift; sourceTree = "<group>"; };
 		02000027 /* WebUISettingsPanelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsPanelModel.swift; sourceTree = "<group>"; };
 		02000130 /* QualityPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QualityPreset.swift; sourceTree = "<group>"; };
+		02000150 /* EDIDGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDGenerator.swift; sourceTree = "<group>"; };
+		02000151 /* FitThisMac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMac.swift; sourceTree = "<group>"; };
+		02000152 /* EDIDGeneratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDGeneratorTests.swift; sourceTree = "<group>"; };
+		02000153 /* FitThisMacTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMacTests.swift; sourceTree = "<group>"; };
+		02000154 /* FitThisMacScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMacScreen.swift; sourceTree = "<group>"; };
+		02000155 /* EDIDPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDIDPicker.swift; sourceTree = "<group>"; };
+		02000156 /* FitThisMacUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitThisMacUITests.swift; sourceTree = "<group>"; };
+		0200015B /* ConsoleWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleWindowTests.swift; sourceTree = "<group>"; };
+		0200015A /* ConsoleWindowState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleWindowState.swift; sourceTree = "<group>"; };
+		0200015C /* FullScreenControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenControls.swift; sourceTree = "<group>"; };
+		0200015D /* FullScreenControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenControlsTests.swift; sourceTree = "<group>"; };
+		02000158 /* RefitOfferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefitOfferTests.swift; sourceTree = "<group>"; };
+		02000157 /* RefitOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefitOffer.swift; sourceTree = "<group>"; };
+		02000171 /* VideoFrameView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFrameView.swift; sourceTree = "<group>"; };
+		02000172 /* KVMStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMStorage.swift; sourceTree = "<group>"; };
+		02000173 /* KVMFilesPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMFilesPanel.swift; sourceTree = "<group>"; };
 		02000028 /* WebUISettingsSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsSections.swift; sourceTree = "<group>"; };
 		02000029 /* WebUISettingsActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsActions.swift; sourceTree = "<group>"; };
 		0200002A /* DevicePasswordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePasswordStore.swift; sourceTree = "<group>"; };
@@ -165,6 +249,7 @@
 		0200002C /* SessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorder.swift; sourceTree = "<group>"; };
 		0200002D /* CaptureManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureManager.swift; sourceTree = "<group>"; };
 		0200002E /* CaptureViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureViews.swift; sourceTree = "<group>"; };
+		B07BD5F79DE59A1A650D6D56 /* TimeLapse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeLapse.swift; sourceTree = "<group>"; };
 		0200002F /* ConnectionLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLog.swift; sourceTree = "<group>"; };
 		02000030 /* ConnectionLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogView.swift; sourceTree = "<group>"; };
 		02000031 /* ConnectionLogPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogPanel.swift; sourceTree = "<group>"; };
@@ -195,19 +280,32 @@
 		0200010E /* AudioRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRoutingTests.swift; sourceTree = "<group>"; };
 		0200010F /* ConnectionLogTaggingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogTaggingTests.swift; sourceTree = "<group>"; };
 		0200003C /* StatusMenuModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModel.swift; sourceTree = "<group>"; };
+		8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenThumbnails.swift; sourceTree = "<group>"; };
+		6777FE1E52F5F00776D6141D /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
 		0200003D /* RemotePaste.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePaste.swift; sourceTree = "<group>"; };
+		51A49E8A4D963A0C9CEC1C61 /* SnippetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetViews.swift; sourceTree = "<group>"; };
+		848B78E237549A4CF4DFADE9 /* Snippets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snippets.swift; sourceTree = "<group>"; };
+		EBF13979D35527864ED6FB3A /* PowerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerViews.swift; sourceTree = "<group>"; };
+		F2897D8BCAB472961107ECDD /* TargetPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetPower.swift; sourceTree = "<group>"; };
+		E60AC796C7B13F2AC917EC22 /* Notifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notifications.swift; sourceTree = "<group>"; };
 		0200003F /* DeviceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceViews.swift; sourceTree = "<group>"; };
 		0200003E /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
 		02000040 /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
 		02000110 /* StatusMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuTests.swift; sourceTree = "<group>"; };
+		D763D459670479E0EDDB4812 /* ScreenThumbnailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenThumbnailTests.swift; sourceTree = "<group>"; };
 		0200003B /* WindowDelegateInterposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowDelegateInterposer.swift; sourceTree = "<group>"; };
 		02000111 /* WindowDelegateInterposerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowDelegateInterposerTests.swift; sourceTree = "<group>"; };
 		02000112 /* SessionLifetimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLifetimeTests.swift; sourceTree = "<group>"; };
+		B103DF85FB9654B7F48E69B4 /* NotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationTests.swift; sourceTree = "<group>"; };
 		02000113 /* PeerConnectionRolesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerConnectionRolesTests.swift; sourceTree = "<group>"; };
 		02000114 /* SettingsDebounceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDebounceTests.swift; sourceTree = "<group>"; };
 		02000115 /* SystemConfigWriteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemConfigWriteTests.swift; sourceTree = "<group>"; };
 		02000116 /* RemotePasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePasteTests.swift; sourceTree = "<group>"; };
+		E00CABF3576717CB834D097C /* SnippetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetTests.swift; sourceTree = "<group>"; };
+		A6001CBD5945DCCB48FA600B /* TargetPowerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetPowerTests.swift; sourceTree = "<group>"; };
 		02000117 /* MouseJigglerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseJigglerTests.swift; sourceTree = "<group>"; };
+		02000170 /* FirmwareUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirmwareUpdateTests.swift; sourceTree = "<group>"; };
+		02000174 /* KVMStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMStorageTests.swift; sourceTree = "<group>"; };
 		02000118 /* JanusTransactionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JanusTransactionTests.swift; sourceTree = "<group>"; };
 		02000119 /* StreamStatsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamStatsTests.swift; sourceTree = "<group>"; };
 		0200011A /* HIDSocketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HIDSocketTests.swift; sourceTree = "<group>"; };
@@ -230,11 +328,13 @@
 		02000140 /* ShortcutKeyLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutKeyLayout.swift; sourceTree = "<group>"; };
 		02000046 /* MediaNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaNetwork.swift; sourceTree = "<group>"; };
 		02000048 /* SettingsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindow.swift; sourceTree = "<group>"; };
+		0A2D5AC1B6C798F5727A7EED /* SettingsSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSync.swift; sourceTree = "<group>"; };
 		02000049 /* OCRSnippet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRSnippet.swift; sourceTree = "<group>"; };
 		02000047 /* MacPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreferences.swift; sourceTree = "<group>"; };
 		0200012B /* MediaNetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaNetworkTests.swift; sourceTree = "<group>"; };
 		0200012E /* WakeDisplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeDisplayTests.swift; sourceTree = "<group>"; };
 		0200012D /* SettingsWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowTests.swift; sourceTree = "<group>"; };
+		D3EEF3AEC5DE3059164F08F9 /* SettingsSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSyncTests.swift; sourceTree = "<group>"; };
 		0200012F /* OCRSnippetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRSnippetTests.swift; sourceTree = "<group>"; };
 		0200012C /* MacPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreferencesTests.swift; sourceTree = "<group>"; };
 		02000125 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
@@ -288,6 +388,23 @@
 				02000024 /* StreamTelemetry.swift */,
 				02000025 /* StreamTelemetryViews.swift */,
 				02000026 /* EDIDCatalog.swift */,
+				02000150 /* EDIDGenerator.swift */,
+				02000151 /* FitThisMac.swift */,
+				02000154 /* FitThisMacScreen.swift */,
+				02000155 /* EDIDPicker.swift */,
+				0200015A /* ConsoleWindowState.swift */,
+				0200015C /* FullScreenControls.swift */,
+				0200015E /* TargetSignal.swift */,
+				02000160 /* BootKeyTapping.swift */,
+				02000161 /* BootKeyViews.swift */,
+				0200016A /* SystemShortcutTap.swift */,
+				02000167 /* WindowSizeMenu.swift */,
+				02000165 /* CleanView.swift */,
+				02000163 /* ViewModes.swift */,
+				02000157 /* RefitOffer.swift */,
+				02000171 /* VideoFrameView.swift */,
+				02000172 /* KVMStorage.swift */,
+				02000173 /* KVMFilesPanel.swift */,
 				02000027 /* WebUISettingsPanelModel.swift */,
 				02000130 /* QualityPreset.swift */,
 				02000028 /* WebUISettingsSections.swift */,
@@ -300,6 +417,7 @@
 				0200002C /* SessionRecorder.swift */,
 				0200002D /* CaptureManager.swift */,
 				0200002E /* CaptureViews.swift */,
+				B07BD5F79DE59A1A650D6D56 /* TimeLapse.swift */,
 				02000032 /* PanelPresentation.swift */,
 				02000031 /* ConnectionLogPanel.swift */,
 				02000030 /* ConnectionLogView.swift */,
@@ -318,7 +436,14 @@
 				02000037 /* InputFocusGate.swift */,
 				0200003B /* WindowDelegateInterposer.swift */,
 				0200003C /* StatusMenuModel.swift */,
+				8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */,
+				6777FE1E52F5F00776D6141D /* AppIntents.swift */,
 				0200003D /* RemotePaste.swift */,
+				51A49E8A4D963A0C9CEC1C61 /* SnippetViews.swift */,
+				848B78E237549A4CF4DFADE9 /* Snippets.swift */,
+				EBF13979D35527864ED6FB3A /* PowerViews.swift */,
+				F2897D8BCAB472961107ECDD /* TargetPower.swift */,
+				E60AC796C7B13F2AC917EC22 /* Notifications.swift */,
 				0200003F /* DeviceViews.swift */,
 				0200003E /* DeviceIdentity.swift */,
 				02000040 /* AppEnvironment.swift */,
@@ -330,6 +455,7 @@
 				02000140 /* ShortcutKeyLayout.swift */,
 				02000046 /* MediaNetwork.swift */,
 				02000048 /* SettingsWindow.swift */,
+				0A2D5AC1B6C798F5727A7EED /* SettingsSync.swift */,
 				02000047 /* MacPreferences.swift */,
 				0200003A /* AudioPreferences.swift */,
 				02000009 /* KVMDeviceManager.swift */,
@@ -337,7 +463,6 @@
 				02000023 /* KeychainTokenStore.swift */,
 				0200002A /* DevicePasswordStore.swift */,
 				02000010 /* MenuBarAgent.swift */,
-				02000014 /* TailscaleManager.swift */,
 				02000011 /* JSONValue.swift */,
 				02000003 /* Assets.xcassets */,
 				02000005 /* Overlook.entitlements */,
@@ -362,11 +487,16 @@
 				0200010B /* InputFocusTests.swift */,
 				0200010A /* SessionConnectTests.swift */,
 				02000112 /* SessionLifetimeTests.swift */,
+				B103DF85FB9654B7F48E69B4 /* NotificationTests.swift */,
 				02000113 /* PeerConnectionRolesTests.swift */,
 				02000114 /* SettingsDebounceTests.swift */,
 				02000115 /* SystemConfigWriteTests.swift */,
 				02000116 /* RemotePasteTests.swift */,
+				E00CABF3576717CB834D097C /* SnippetTests.swift */,
+				A6001CBD5945DCCB48FA600B /* TargetPowerTests.swift */,
 				02000117 /* MouseJigglerTests.swift */,
+				02000170 /* FirmwareUpdateTests.swift */,
+				02000174 /* KVMStorageTests.swift */,
 				02000118 /* JanusTransactionTests.swift */,
 				02000119 /* StreamStatsTests.swift */,
 				0200011A /* HIDSocketTests.swift */,
@@ -389,12 +519,32 @@
 				0200012B /* MediaNetworkTests.swift */,
 				0200012E /* WakeDisplayTests.swift */,
 				0200012D /* SettingsWindowTests.swift */,
+				D3EEF3AEC5DE3059164F08F9 /* SettingsSyncTests.swift */,
 				0200012C /* MacPreferencesTests.swift */,
 				02000123 /* KeyCodeTableTests.swift */,
 				02000122 /* AudioDeviceSetupTests.swift */,
 				02000131 /* QualityPresetTests.swift */,
+				02000152 /* EDIDGeneratorTests.swift */,
+				02000153 /* FitThisMacTests.swift */,
+				02000156 /* FitThisMacUITests.swift */,
+				0200015B /* ConsoleWindowTests.swift */,
+				0200015D /* FullScreenControlsTests.swift */,
+				0200015F /* TargetSignalTests.swift */,
+				02000162 /* BootKeyTappingTests.swift */,
+				0200016B /* SystemShortcutTapTests.swift */,
+				0200016C /* DeviceTrustStoreTests.swift */,
+				0200016D /* SessionRecorderTests.swift */,
+				0200016E /* CaptureOutputTests.swift */,
+				8022F474CCAE38334225D71F /* TimeLapseTests.swift */,
+				0200016F /* DeviceRepliesTests.swift */,
+				02000169 /* CtrlAltDeleteTests.swift */,
+				02000168 /* WindowSizeMenuTests.swift */,
+				02000166 /* CleanViewTests.swift */,
+				02000164 /* ViewOnlyTests.swift */,
+				02000158 /* RefitOfferTests.swift */,
 				02000111 /* WindowDelegateInterposerTests.swift */,
 				02000110 /* StatusMenuTests.swift */,
+				D763D459670479E0EDDB4812 /* ScreenThumbnailTests.swift */,
 				0200010F /* ConnectionLogTaggingTests.swift */,
 				0200010E /* AudioRoutingTests.swift */,
 			);
@@ -535,6 +685,23 @@
 				01000024 /* EDIDCatalog.swift in Sources */,
 				01000025 /* WebUISettingsPanelModel.swift in Sources */,
 				01000130 /* QualityPreset.swift in Sources */,
+				01000150 /* EDIDGenerator.swift in Sources */,
+				01000151 /* FitThisMac.swift in Sources */,
+				01000154 /* FitThisMacScreen.swift in Sources */,
+				01000155 /* EDIDPicker.swift in Sources */,
+				0100015A /* ConsoleWindowState.swift in Sources */,
+				0100015C /* FullScreenControls.swift in Sources */,
+				0100015E /* TargetSignal.swift in Sources */,
+				01000160 /* BootKeyTapping.swift in Sources */,
+				01000161 /* BootKeyViews.swift in Sources */,
+				0100016A /* SystemShortcutTap.swift in Sources */,
+				01000167 /* WindowSizeMenu.swift in Sources */,
+				01000165 /* CleanView.swift in Sources */,
+				01000163 /* ViewModes.swift in Sources */,
+				01000157 /* RefitOffer.swift in Sources */,
+				01000171 /* VideoFrameView.swift in Sources */,
+				01000172 /* KVMStorage.swift in Sources */,
+				01000173 /* KVMFilesPanel.swift in Sources */,
 				01000026 /* WebUISettingsSections.swift in Sources */,
 				01000027 /* WebUISettingsActions.swift in Sources */,
 				01000018 /* OCRViews.swift in Sources */,
@@ -547,6 +714,7 @@
 				0100002A /* SessionRecorder.swift in Sources */,
 				0100002B /* CaptureManager.swift in Sources */,
 				0100002C /* CaptureViews.swift in Sources */,
+				5EE3E317AABF45324A6C446E /* TimeLapse.swift in Sources */,
 				01000030 /* PanelPresentation.swift in Sources */,
 				0100002F /* ConnectionLogPanel.swift in Sources */,
 				0100002E /* ConnectionLogView.swift in Sources */,
@@ -562,7 +730,14 @@
 				01000033 /* InputFocusGate.swift in Sources */,
 				01000037 /* WindowDelegateInterposer.swift in Sources */,
 				01000038 /* StatusMenuModel.swift in Sources */,
+				082988558CF354091F4CC150 /* ScreenThumbnails.swift in Sources */,
+				7BC4B2B7E608372D461AF91B /* AppIntents.swift in Sources */,
 				01000039 /* RemotePaste.swift in Sources */,
+				0A24F196B8C9BC6109DCF982 /* SnippetViews.swift in Sources */,
+				B776B213354D2CE101ECE9A6 /* Snippets.swift in Sources */,
+				3B9053A631406BE05F469FEC /* PowerViews.swift in Sources */,
+				7CF57CDF88258A80D50A67CD /* TargetPower.swift in Sources */,
+				32EE700228D3AE5BDC8C98CF /* Notifications.swift in Sources */,
 				0100003B /* DeviceViews.swift in Sources */,
 				0100003A /* DeviceIdentity.swift in Sources */,
 				01000040 /* AppEnvironment.swift in Sources */,
@@ -573,6 +748,7 @@
 				01000140 /* ShortcutKeyLayout.swift in Sources */,
 				01000045 /* MediaNetwork.swift in Sources */,
 				01000048 /* SettingsWindow.swift in Sources */,
+				A9FDD16703BF74FDA5CFF788 /* SettingsSync.swift in Sources */,
 				01000047 /* MacPreferences.swift in Sources */,
 				01000036 /* AudioPreferences.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
@@ -580,7 +756,6 @@
 				01000021 /* KeychainTokenStore.swift in Sources */,
 				01000028 /* DevicePasswordStore.swift in Sources */,
 				01000010 /* MenuBarAgent.swift in Sources */,
-				01000014 /* TailscaleManager.swift in Sources */,
 				01000011 /* JSONValue.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -603,11 +778,16 @@
 				0100010B /* InputFocusTests.swift in Sources */,
 				0100010A /* SessionConnectTests.swift in Sources */,
 				01000112 /* SessionLifetimeTests.swift in Sources */,
+				ABDF4F19FBF7DBFB759A9A69 /* NotificationTests.swift in Sources */,
 				01000113 /* PeerConnectionRolesTests.swift in Sources */,
 				01000114 /* SettingsDebounceTests.swift in Sources */,
 				01000115 /* SystemConfigWriteTests.swift in Sources */,
 				01000116 /* RemotePasteTests.swift in Sources */,
+				A1E40BA53DFEEA73393BFFB9 /* SnippetTests.swift in Sources */,
+				A4488E31B1C130A8EF437BD2 /* TargetPowerTests.swift in Sources */,
 				01000117 /* MouseJigglerTests.swift in Sources */,
+				01000170 /* FirmwareUpdateTests.swift in Sources */,
+				01000174 /* KVMStorageTests.swift in Sources */,
 				01000118 /* JanusTransactionTests.swift in Sources */,
 				01000119 /* StreamStatsTests.swift in Sources */,
 				0100011A /* HIDSocketTests.swift in Sources */,
@@ -630,12 +810,32 @@
 				0100012B /* MediaNetworkTests.swift in Sources */,
 				0100012E /* WakeDisplayTests.swift in Sources */,
 				0100012D /* SettingsWindowTests.swift in Sources */,
+				446C159212EECBD06FE5973F /* SettingsSyncTests.swift in Sources */,
 				0100012C /* MacPreferencesTests.swift in Sources */,
 				01000123 /* KeyCodeTableTests.swift in Sources */,
 				01000122 /* AudioDeviceSetupTests.swift in Sources */,
 				01000131 /* QualityPresetTests.swift in Sources */,
+				01000152 /* EDIDGeneratorTests.swift in Sources */,
+				01000153 /* FitThisMacTests.swift in Sources */,
+				01000156 /* FitThisMacUITests.swift in Sources */,
+				0100015B /* ConsoleWindowTests.swift in Sources */,
+				0100015D /* FullScreenControlsTests.swift in Sources */,
+				0100015F /* TargetSignalTests.swift in Sources */,
+				01000162 /* BootKeyTappingTests.swift in Sources */,
+				0100016B /* SystemShortcutTapTests.swift in Sources */,
+				0100016C /* DeviceTrustStoreTests.swift in Sources */,
+				0100016D /* SessionRecorderTests.swift in Sources */,
+				0100016E /* CaptureOutputTests.swift in Sources */,
+				1B677FC3605D0847E3A8D523 /* TimeLapseTests.swift in Sources */,
+				0100016F /* DeviceRepliesTests.swift in Sources */,
+				01000169 /* CtrlAltDeleteTests.swift in Sources */,
+				01000168 /* WindowSizeMenuTests.swift in Sources */,
+				01000166 /* CleanViewTests.swift in Sources */,
+				01000164 /* ViewOnlyTests.swift in Sources */,
+				01000158 /* RefitOfferTests.swift in Sources */,
 				01000111 /* WindowDelegateInterposerTests.swift in Sources */,
 				01000110 /* StatusMenuTests.swift in Sources */,
+				766A0B3B0E6E785DA3B54405 /* ScreenThumbnailTests.swift in Sources */,
 				0100010F /* ConnectionLogTaggingTests.swift in Sources */,
 				0100010E /* AudioRoutingTests.swift in Sources */,
 			);
@@ -780,7 +980,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = Overlook/Overlook.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
@@ -814,7 +1013,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = Overlook/Overlook.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;

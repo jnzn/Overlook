@@ -95,12 +95,23 @@ struct ScrollWheelInput: Equatable {
 /// A notched wheel sends one wheel step per whole line the event reports; see `notchedSteps`.
 /// A trackpad or Magic Mouse reports points, many per gesture; sent as they are, every point
 /// became a whole wheel step on the target. Its deltas are summed per axis and sent as one wheel
-/// step per `pointsPerStep` points, keeping what is left over for the next event.
+/// step per `pointsPerStep` points (fewer or more at another Trackpad scroll speed), keeping what
+/// is left over for the next event.
 struct ScrollAccumulator {
-    /// Points of precise scrolling per wheel step. macOS counts a notched wheel's line as about
-    /// ten points (`CGEventSourceGetPixelsPerLine`), and one line already goes out as one wheel
-    /// step, so the same scrolling distance sends the same number of steps from either device.
+    /// Points of precise scrolling per wheel step at Trackpad scroll speed 1×. macOS counts a
+    /// notched wheel's line as about ten points (`CGEventSourceGetPixelsPerLine`), and one line
+    /// already goes out as one wheel step, so at 1× the same scrolling distance sends the same
+    /// number of steps from either device.
     static let pointsPerStep: CGFloat = 10
+
+    /// Points of precise scrolling per wheel step at Trackpad scroll speed `speed` (Settings ›
+    /// Input): `pointsPerStep / speed`, so 2× sends a step every 5 points and 0.5× every 20. A
+    /// speed that is not a positive number counts as 1×.
+    static func stepSize(speed: Double) -> CGFloat {
+        guard speed.isFinite, speed > 0 else { return pointsPerStep }
+        return pointsPerStep / CGFloat(speed)
+    }
+
     /// The most wheel steps one precise event sends on an axis; anything beyond is dropped, so a
     /// fast flick cannot spin the target's wheel far past what the user meant.
     static let maxStepsPerEvent = 5
@@ -112,8 +123,13 @@ struct ScrollAccumulator {
     private(set) var pendingY: CGFloat = 0
     private var lastPreciseTimestamp: TimeInterval?
 
-    /// The wheel deltas to send for `input`, or nil when there is nothing to send.
-    mutating func add(_ input: ScrollWheelInput) -> (deltaX: CGFloat, deltaY: CGFloat)? {
+    /// The wheel deltas to send for `input`, or nil when there is nothing to send. Precise deltas
+    /// go out as one step per `pointsPerStep` points (`stepSize(speed:)`); a notched wheel's
+    /// steps do not depend on it.
+    mutating func add(
+        _ input: ScrollWheelInput,
+        pointsPerStep: CGFloat = ScrollAccumulator.pointsPerStep
+    ) -> (deltaX: CGFloat, deltaY: CGFloat)? {
         guard input.hasPreciseDeltas else {
             reset()
             let steps = Self.notchedSteps(input)
@@ -130,8 +146,8 @@ struct ScrollAccumulator {
         }
         lastPreciseTimestamp = input.timestamp
 
-        let stepsX = Self.take(&pendingX, adding: input.deltaX / Self.pointsPerStep)
-        let stepsY = Self.take(&pendingY, adding: input.deltaY / Self.pointsPerStep)
+        let stepsX = Self.take(&pendingX, adding: input.deltaX / pointsPerStep)
+        let stepsY = Self.take(&pendingY, adding: input.deltaY / pointsPerStep)
 
         // The fingers lifting without momentum, or momentum running out, ends the gesture.
         if !input.phase.isDisjoint(with: [.ended, .cancelled])

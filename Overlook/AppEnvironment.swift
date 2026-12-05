@@ -42,6 +42,12 @@ enum AppEnvironment {
     static func makeCredentialStore() -> DeviceCredentialStore {
         isHostingTests ? InMemoryDeviceCredentials() : KeychainDeviceCredentials()
     }
+
+    /// Where secret snippets keep their text: the login keychain, or under the test host a store
+    /// in memory.
+    static func makeSnippetSecretStore() -> SnippetSecretStore {
+        isHostingTests ? InMemorySnippetSecrets() : KeychainSnippetSecrets()
+    }
 }
 
 /// Tokens and passwords kept in memory only, for the test host's device catalog.

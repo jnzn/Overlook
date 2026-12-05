@@ -9,6 +9,493 @@ struct GLKVMResponse<Result: Decodable>: Decodable {
 
 struct GLKVMEmptyResult: Decodable {}
 
+/// `api/2fa/is_enabled`: whether signing in needs an authenticator code as well.
+struct GLKVMTwoFactorStatus: Decodable {
+    let enabled: Bool
+}
+
+/// `api/upgrade/version`: the firmware this KVM runs.
+struct GLKVMFirmwareVersion: Decodable {
+    let version: String?
+    let model: String?
+}
+
+/// `api/upgrade/compare`: the firmware this KVM runs and the newest release GL.iNet offers for it.
+/// The KVM's web interface reads the same reply for its "New version available" notice. The KVM
+/// asks GL.iNet's server for the newest release, so this fails when the KVM has no internet access.
+struct GLKVMFirmwareVersions: Decodable {
+    let localVersion: String?
+    let localModel: String?
+    let serverVersion: String?
+    let releaseNote: String?
+
+    enum CodingKeys: String, CodingKey {
+        case localVersion = "local_version"
+        case localModel = "local_model"
+        case serverVersion = "server_version"
+        case releaseNote = "release_note"
+    }
+}
+
+/// A GL.iNet firmware version, such as `V1.4.1` or `V1.5.0 beta2`, ordered as the KVM's web
+/// interface orders them: by the three numbers, then a plain version above `release`, `beta` and
+/// `alpha` in that order, then by the number after that word.
+struct FirmwareVersion: Comparable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let suffixRank: Int
+    let suffixNumber: Int
+
+    private static let suffixRanks: [(name: String, rank: Int)] = [("release", 3), ("beta", 2), ("alpha", 1)]
+
+    init?(_ text: String) {
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard (1...2).contains(parts.count), parts[0].first == "V" else { return nil }
+        let numbers = parts[0].dropFirst().split(separator: ".", omittingEmptySubsequences: false)
+        guard numbers.count == 3,
+              let major = Self.number(numbers[0]),
+              let minor = Self.number(numbers[1]),
+              let patch = Self.number(numbers[2]) else { return nil }
+        self.major = major
+        self.minor = minor
+        self.patch = patch
+        guard parts.count == 2 else {
+            suffixRank = 4
+            suffixNumber = 0
+            return
+        }
+        let suffix = parts[1]
+        guard let match = Self.suffixRanks.first(where: { suffix.hasPrefix($0.name) }) else { return nil }
+        let digits = suffix.dropFirst(match.name.count)
+        if digits.isEmpty {
+            suffixNumber = 0
+        } else if let n = Self.number(digits) {
+            suffixNumber = n
+        } else {
+            return nil
+        }
+        suffixRank = match.rank
+    }
+
+    private static func number(_ digits: Substring) -> Int? {
+        guard !digits.isEmpty, digits.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
+        return Int(digits)
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.major, lhs.minor, lhs.patch, lhs.suffixRank, lhs.suffixNumber)
+            < (rhs.major, rhs.minor, rhs.patch, rhs.suffixRank, rhs.suffixNumber)
+    }
+}
+
+/// `api/upgrade/download` and `api/upgrade/download_info`: how much of the firmware the KVM has
+/// downloaded from GL.iNet, and how much there is in all. `download` answers with the total in
+/// `size`.
+struct GLKVMFirmwareDownload: Decodable {
+    let size: Int64?
+    let totalSize: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case size
+        case totalSize = "total_size"
+    }
+}
+
+/// `api/upgrade/start`: whether the KVM began installing the downloaded firmware.
+struct GLKVMFirmwareInstall: Decodable {
+    /// `"Upgrade started"` or `"Upgrade failed"`.
+    let status: String?
+    let firmwareValid: Bool?
+    let signatureValid: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case firmwareValid = "firmware_valid"
+        case signatureValid = "signature_valid"
+    }
+
+    var hasStarted: Bool { status == "Upgrade started" }
+    /// A firmware file whose signature does not check out. The web interface refuses it and
+    /// cancels the download.
+    var isSignatureRejected: Bool { firmwareValid == true && signatureValid == false }
+}
+
+/// The KVM's clock: `api/system/time`. Read leniently: the reply's fields are not documented.
+struct GLKVMSystemTime: Equatable {
+    /// An IANA name, such as `America/Chicago`.
+    var timezoneName: String?
+    /// The KVM's time now, when the reply carries it (seconds or milliseconds since 1970).
+    var date: Date?
+
+    init(timezoneName: String?, date: Date?) {
+        self.timezoneName = timezoneName
+        self.date = date
+    }
+
+    init(_ value: JSONValue) {
+        timezoneName = value["timezone_name"]?.stringValue ?? value["timezone"]?.stringValue
+        let stamp = ["time", "timestamp", "unix_time", "now"].lazy.compactMap { value[$0]?.doubleValue }.first
+        date = stamp.map { Date(timeIntervalSince1970: $0 > 100_000_000_000 ? $0 / 1000 : $0) }
+    }
+}
+
+/// The KVM's Ethernet settings: `api/system/get_network_config`.
+struct GLKVMNetworkConfig: Equatable {
+    enum Mode: String, Equatable { case dhcp, staticIP = "static" }
+
+    var mode: Mode
+    var ipAddress: String
+    var netmask: String
+    var gateway: String
+    var dnsServers: [String]
+
+    init(mode: Mode, ipAddress: String = "", netmask: String = "", gateway: String = "", dnsServers: [String] = []) {
+        self.mode = mode
+        self.ipAddress = ipAddress
+        self.netmask = netmask
+        self.gateway = gateway
+        self.dnsServers = dnsServers
+    }
+
+    /// From the reply's `config` (or the reply itself). DNS servers come as a comma-separated
+    /// string or an array.
+    init(_ value: JSONValue) {
+        let config = value["config"] ?? value
+        mode = config["mode"]?.stringValue.flatMap(Mode.init(rawValue:)) ?? .dhcp
+        ipAddress = config["ip_address"]?.stringValue ?? config["ip"]?.stringValue ?? ""
+        netmask = config["netmask"]?.stringValue ?? ""
+        gateway = config["gateway"]?.stringValue ?? ""
+        let dns = config["dns_servers"] ?? config["dns"]
+        if case .array(let items)? = dns {
+            dnsServers = items.compactMap(\.stringValue)
+        } else {
+            dnsServers = (dns?.stringValue ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+    }
+
+    /// What `api/system/set_network_config` is sent, as the web UI sends it: the mode, and for a
+    /// static address the address fields with the DNS servers joined by a comma.
+    var queryItems: [URLQueryItem] {
+        var items = [URLQueryItem(name: "mode", value: mode.rawValue)]
+        if mode == .staticIP {
+            items += [
+                URLQueryItem(name: "ip_address", value: ipAddress),
+                URLQueryItem(name: "netmask", value: netmask),
+                URLQueryItem(name: "gateway", value: gateway),
+                URLQueryItem(name: "dns_servers", value: dnsServers.filter { !$0.isEmpty }.joined(separator: ",")),
+            ]
+        }
+        return items
+    }
+
+    /// Whether a static setting can be sent: IPv4 address, gateway and first DNS server, a
+    /// contiguous netmask, and a second DNS server that is empty or an address, as the web UI
+    /// checks before sending.
+    var isValidStatic: Bool {
+        guard mode == .staticIP else { return true }
+        let required = [ipAddress, gateway, dnsServers.first ?? ""]
+        return required.allSatisfy { AddressTag.ipv4Octets($0) != nil }
+            && LocalSweep.prefixLength(ofNetmask: netmask) != nil
+            && dnsServers.dropFirst().allSatisfy { $0.isEmpty || AddressTag.ipv4Octets($0) != nil }
+    }
+}
+
+/// The KVM's Wi-Fi, on models that have it: `api/repeater/get_status` (joined to a network as a
+/// client, "repeater" in GL.iNet's API) and `api/ap/status` (its own hotspot).
+struct GLKVMWiFiStatus: Equatable {
+    var clientEnabled: Bool
+    var connected: Bool
+    var ssid: String?
+    /// The address the network gave the KVM (`ip`).
+    var ipAddress: String? = nil
+    /// dBm (`signal`), such as -41.
+    var signal: Int? = nil
+    /// MHz (`freq`), such as 5785.
+    var frequency: Int? = nil
+    var hotspotEnabled: Bool
+    var hotspotSSID: String?
+
+    /// The address, band and signal while connected: "192.168.0.131 · 5 GHz · signal excellent
+    /// (-41 dBm)".
+    var detail: String? {
+        guard connected else { return nil }
+        var parts: [String] = []
+        if let ipAddress { parts.append(ipAddress) }
+        if let frequency { parts.append(frequency >= 5000 ? (frequency >= 5925 ? "6 GHz" : "5 GHz") : "2.4 GHz") }
+        if let signal {
+            parts.append("signal \(Self.signalWord(signal)) (\(signal) dBm)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The hotspot's row: shown, not changed, as turning one on opens another way into the KVM.
+    var hotspotSummary: String {
+        guard hotspotEnabled else { return "Off" }
+        return hotspotSSID.flatMap { $0.isEmpty ? nil : "On · \($0)" } ?? "On"
+    }
+
+    /// Bars out of three for a signal in dBm, as the web UI draws them: above -50, -75 and -99.
+    static func signalBars(_ dBm: Int) -> Int {
+        dBm > -50 ? 3 : dBm > -75 ? 2 : dBm > -99 ? 1 : 0
+    }
+
+    static func signalWord(_ dBm: Int) -> String {
+        ["weak", "fair", "good", "excellent"][signalBars(dBm)]
+    }
+
+    /// Whether this window reaches the KVM over its Wi-Fi, so turning Wi-Fi off (or forgetting
+    /// the joined network) cuts it off: it is connected through the address the network gave the
+    /// KVM, or the KVM has no Ethernet in use and Wi-Fi is its only way in.
+    func carriesWindow(host: String?, ethernetInUse: Bool) -> Bool {
+        guard connected, let host, !host.isEmpty else { return false }
+        if !ethernetInUse { return true }
+        return ipAddress.map { $0.caseInsensitiveCompare(host) == .orderedSame } ?? false
+    }
+}
+
+// MARK: - Wi-Fi setup
+
+/// A network the KVM's Wi-Fi scan found (`api/repeater/scan`): one row per name, at its
+/// strongest, as a network seen on two bands or from two access points is listed once.
+struct GLKVMWiFiNetwork: Equatable, Identifiable {
+    var ssid: String
+    /// dBm, such as -58; nil when the scan didn't say.
+    var signal: Int?
+    /// Needs a password. A scan that doesn't say counts as secured, so a password field is offered.
+    var isSecured: Bool
+
+    var id: String { ssid }
+
+    /// One scanned entry, or nil for one without a name (a hidden network).
+    init?(_ item: JSONValue) {
+        guard let name = (item["ssid"]?.stringValue ?? item.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        ssid = name
+        signal = Self.number(item["signal"]) ?? Self.number(item["rssi"])
+        isSecured = Self.securedFlag(in: item)
+    }
+
+    init(ssid: String, signal: Int?, isSecured: Bool) {
+        self.ssid = ssid
+        self.signal = signal
+        self.isSecured = isSecured
+    }
+
+    /// The scan's result: a list, bare or under `res` (as GL.iNet's routers answer) or `ap_list`.
+    /// Strongest first. Nil when the reply holds no list at all.
+    static func scanList(_ result: JSONValue) -> [GLKVMWiFiNetwork]? {
+        guard let items = listItems(in: result, keys: ["res", "ap_list", "list", "aps"]) else { return nil }
+        var strongest: [String: GLKVMWiFiNetwork] = [:]
+        for network in items.compactMap({ GLKVMWiFiNetwork($0) }) {
+            guard let known = strongest[network.ssid] else {
+                strongest[network.ssid] = network
+                continue
+            }
+            if (network.signal ?? Int.min) > (known.signal ?? Int.min) {
+                strongest[network.ssid] = GLKVMWiFiNetwork(ssid: network.ssid, signal: network.signal, isSecured: known.isSecured || network.isSecured)
+            }
+        }
+        return strongest.values.sorted {
+            ($0.signal ?? Int.min, $1.ssid) > ($1.signal ?? Int.min, $0.ssid)
+        }
+    }
+
+    /// The saved networks' names, from `api/repeater/get_saved_ap_list`'s `{ap_list: [...]}`:
+    /// each a name or an object with an `ssid`. A null list is none saved. Nil when the reply
+    /// holds no list.
+    static func savedNames(_ result: JSONValue) -> [String]? {
+        guard let items = listItems(in: result, keys: ["ap_list", "res", "list"]) else { return nil }
+        var names: [String] = []
+        for item in items {
+            guard let name = (item["ssid"]?.stringValue ?? item.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty, !names.contains(name) else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    private static func listItems(in result: JSONValue, keys: [String]) -> [JSONValue]? {
+        if case .array(let items) = result { return items }
+        for key in keys {
+            switch result[key] {
+            case .array(let items)?: return items
+            case .null?: return []
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private static func number(_ value: JSONValue?) -> Int? {
+        guard let value else { return nil }
+        return value.intValue ?? value.stringValue.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
+    /// `encryption` as a word ("none", "psk2"), a switch, or an object with `enabled`, as
+    /// GL.iNet's routers answer; a scan that says nothing counts as secured.
+    private static func securedFlag(in item: JSONValue) -> Bool {
+        let openWords: Set<String> = ["", "none", "open", "off"]
+        for key in ["encryption", "encrypt", "security"] {
+            switch item[key] {
+            case .bool(let on)?:
+                return on
+            case .string(let word)?:
+                return !openWords.contains(word.trimmingCharacters(in: .whitespaces).lowercased())
+            case .object?:
+                if let enabled = item[key]?["enabled"]?.boolValue { return enabled }
+                if let word = item[key]?["description"]?.stringValue {
+                    return !openWords.contains(word.trimmingCharacters(in: .whitespaces).lowercased())
+                }
+            default:
+                continue
+            }
+        }
+        return true
+    }
+}
+
+/// What the KVM panel does once the KVM has been asked to join a network, so the window follows
+/// the KVM as it does after a new Ethernet address.
+enum WiFiJoinFollowUp: Equatable {
+    /// Nothing moves: the window doesn't use the KVM's Wi-Fi address, or the KVM kept it.
+    case none
+    /// The KVM has a new Wi-Fi address the window isn't using: the saved KVM gains it.
+    case addAddress(String)
+    /// The window was connected through the old Wi-Fi address: the saved KVM moves to the new
+    /// one and the window reconnects there.
+    case moveAndReconnect(String)
+    /// The window was connected through the old Wi-Fi address and the new one couldn't be read:
+    /// Search for KVM is offered.
+    case offerSearch
+
+    /// `windowHost` is the address the window is connected through; `oldAddress` the KVM's Wi-Fi
+    /// address before the join (nil when it wasn't joined); `newAddress` the one it reported on
+    /// the new network, nil when it didn't.
+    static func decide(windowHost: String?, oldAddress: String?, newAddress: String?) -> WiFiJoinFollowUp {
+        func same(_ a: String?, _ b: String?) -> Bool {
+            guard let a, let b else { return false }
+            return a.caseInsensitiveCompare(b) == .orderedSame
+        }
+        let windowWasOnWiFi = same(windowHost, oldAddress)
+        guard let newAddress else { return windowWasOnWiFi ? .offerSearch : .none }
+        if same(newAddress, windowHost) || same(newAddress, oldAddress) && !windowWasOnWiFi { return .none }
+        return windowWasOnWiFi ? .moveAndReconnect(newAddress) : .addAddress(newAddress)
+    }
+}
+
+/// Wi-Fi setup, from kvmd's `api/repeater.py` (github.com/gl-inet/glkvm at 3e8dd23), which hands
+/// each call to the KVM's `repeater` ubus service. Every reply is kvmd's `{ok, result}`.
+///
+/// | Call | Method, path | Sends | Reply `result` |
+/// |---|---|---|---|
+/// | Status | GET `api/repeater/get_status` | — | `enable`, `connected`, `ssid`, `ip`, `signal`, `freq`, … (read from an RM10) |
+/// | Scan | GET `api/repeater/scan` | — | ubus's reply as is; its shape isn't in the source (read leniently: `GLKVMWiFiNetwork.scanList`) |
+/// | Saved | GET `api/repeater/get_saved_ap_list` | — | `{ap_list: [...]}`; the entries' shape isn't in the source |
+/// | Join | POST `api/repeater/connect` | JSON `{ssid, key}` | `{result: "success" \| "failed"}` |
+/// | Forget | POST `api/repeater/remove_saved_ap` | JSON `{ssid}` | `{result: "success" \| "failed"}` |
+/// | On/off | POST `api/repeater/enable?enable=true\|false` | — | `{result: "success" \| "failed"}` |
+/// | Hotspot | GET `api/ap/status` | — | `enable`, `ssid` (status only) |
+///
+/// The source answers 200 with `result: "failed"` when ubus reports an error; that throws
+/// `WiFiReplyError.failed` here. A scan or saved list without a list throws `.unreadable`.
+extension GLKVMClient {
+    enum WiFiReplyError: Error, Equatable {
+        case unreadable
+        case failed
+    }
+
+    /// The networks the KVM can see. On the long timeouts: a scan of both bands takes seconds.
+    func scanWiFi() async throws -> [GLKVMWiFiNetwork] {
+        let result = try await request(
+            method: "GET",
+            path: "api/repeater/scan",
+            responseType: GLKVMResponse<JSONValue>.self,
+            on: printURLSession.session
+        ).result
+        guard let networks = GLKVMWiFiNetwork.scanList(result) else { throw WiFiReplyError.unreadable }
+        return networks
+    }
+
+    func savedWiFiNetworks() async throws -> [String] {
+        guard let names = GLKVMWiFiNetwork.savedNames(try await loggedGET("api/repeater/get_saved_ap_list")) else {
+            throw WiFiReplyError.unreadable
+        }
+        return names
+    }
+
+    /// Turns joining networks on (the KVM rejoins a saved one) or off.
+    func setWiFiEnabled(_ enabled: Bool) async throws {
+        try await wifiCommand("api/repeater/enable", query: [URLQueryItem(name: "enable", value: enabled ? "true" : "false")])
+    }
+
+    /// Joins `ssid`, saving it. The KVM may move to another address, and may stop answering here
+    /// before it replies.
+    func joinWiFi(ssid: String, password: String) async throws {
+        try await wifiCommand("api/repeater/connect", json: ["ssid": ssid, "key": password])
+    }
+
+    func forgetWiFi(ssid: String) async throws {
+        try await wifiCommand("api/repeater/remove_saved_ap", json: ["ssid": ssid])
+    }
+
+    private func wifiCommand(_ path: String, query: [URLQueryItem] = [], json: [String: String]? = nil) async throws {
+        let result = try await request(
+            method: "POST",
+            path: path,
+            query: query,
+            body: try json.map { try JSONEncoder().encode($0) },
+            contentType: json == nil ? nil : "application/json",
+            responseType: GLKVMResponse<JSONValue>.self
+        ).result
+        if result["result"]?.stringValue == "failed" {
+            throw WiFiReplyError.failed
+        }
+    }
+}
+
+/// What the KVM panel shows about a KVM's firmware.
+struct FirmwareStatus: Equatable {
+    /// The version the KVM runs, as it reports it.
+    let installed: String?
+    /// The newest release GL.iNet offers, or nil when the KVM could not find out.
+    let latest: String?
+    let releaseNotes: String?
+    /// The web interface's rule: an update is offered when the installed version is older than
+    /// the newest release. An installed version that cannot be read counts as older, as it does
+    /// there; a newest version that cannot be read offers nothing.
+    let isUpdateAvailable: Bool
+
+    init(_ versions: GLKVMFirmwareVersions) {
+        installed = Self.nonEmpty(versions.localVersion)
+        latest = Self.nonEmpty(versions.serverVersion)
+        releaseNotes = Self.nonEmpty(versions.releaseNote)
+        if let latest, let newest = FirmwareVersion(latest), let installed {
+            isUpdateAvailable = FirmwareVersion(installed).map { $0 < newest } ?? true
+        } else {
+            isUpdateAvailable = false
+        }
+    }
+
+    /// Only the installed version: the KVM could not reach GL.iNet's server.
+    init(installed: String?) {
+        self.installed = Self.nonEmpty(installed)
+        latest = nil
+        releaseNotes = nil
+        isUpdateAvailable = false
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+}
+
+/// Only a kvmd reply's `ok`: whether the device did what was asked.
+struct GLKVMReplyStatus: Decodable {
+    let ok: Bool
+}
+
 struct GLKVMInitStatus: Decodable {
     let countryCode: String
     let isInited: Bool
@@ -224,9 +711,12 @@ struct GLKVMStreamerState: Decodable, Hashable {
             let max: Int
         }
 
-        let desiredFps: MinMax
-        let h264Bitrate: MinMax
-        let h264Gop: MinMax
+        // Each optional: a device without H.264, say, sends limits without its fields, and one
+        // missing limit must not stop the whole state decoding (the HDMI check during a stall
+        // reads it).
+        let desiredFps: MinMax?
+        let h264Bitrate: MinMax?
+        let h264Gop: MinMax?
 
         enum CodingKeys: String, CodingKey {
             case desiredFps = "desired_fps"
@@ -256,6 +746,9 @@ struct GLKVMStreamerState: Decodable, Hashable {
     let features: Features?
     let limits: Limits?
     let params: Params?
+    /// The capture pipeline's own state (ustreamer's `/state`); its `source` is the HDMI input.
+    /// Null while the pipeline is not running. Kept as JSON: only `source` is read (`source`).
+    let streamer: JSONValue?
 }
 
 struct GLKVMMSDPartitionDevice: Decodable, Hashable {
@@ -398,6 +891,11 @@ final class GLKVMClient {
     /// check that.
     let printURLSession: GLKVMURLSession
 
+    /// The URLSession for file transfers to and from the KVM's storage: an ISO takes minutes, so
+    /// the whole transfer may run for hours, but two minutes with nothing moving still ends it.
+    /// Kept apart for the same reason as `printURLSession`.
+    let transferURLSession: GLKVMURLSession
+
     /// Deadlines for the HID sockets made from this client. Tests shorten them.
     var hidSocketTiming = WebSocketClient.Timing.standard
     /// Makes the socket under each HID client made from this one; nil for a URLSession WebSocket
@@ -409,6 +907,23 @@ final class GLKVMClient {
     private let log: SessionLog?
     /// Settings writes take turns; see `updateSystemConfig`.
     private let configWriteGate = AsyncSerialGate()
+
+    /// kvmd's two switches for the mouse jiggler; see `setMouseJiggler`.
+    enum JigglerSwitch: Equatable, Sendable {
+        /// `POST api/hid/set_jiggler_config` with `{"enabled": …}`, reported on newer firmware.
+        case jigglerConfig
+        /// `POST api/hid/set_params?jiggler=`, the only one in the public kvmd source.
+        case setParams
+    }
+    private let jigglerSwitchLock = NSLock()
+    private var knownJigglerSwitch: JigglerSwitch?
+    /// The switch this device took, once one has worked: later switches go straight to it rather
+    /// than paying for a 404 each time. Behind a lock, as switches can come from more than one
+    /// task. Internal so tests can see it.
+    var jigglerSwitch: JigglerSwitch? {
+        get { jigglerSwitchLock.withLock { knownJigglerSwitch } }
+        set { jigglerSwitchLock.withLock { knownJigglerSwitch = newValue } }
+    }
 
     /// `log` is the session's, for certificate pinning and for settings writes.
     /// `sessionConfiguration` is the starting point for this client's URLSession. Tests pass one
@@ -431,7 +946,7 @@ final class GLKVMClient {
         self.authToken = authToken
         self.log = log
 
-        let config = (sessionConfiguration.copy() as? URLSessionConfiguration) ?? .default
+        let config = Self.deviceSessionConfiguration(from: sessionConfiguration)
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
 
@@ -450,6 +965,31 @@ final class GLKVMClient {
         self.printURLSession = GLKVMURLSession(
             URLSession(configuration: printConfig, delegate: DeviceTrustSessionDelegate(trustStore: trustStore, log: log), delegateQueue: nil)
         )
+
+        let transferConfig = (config.copy() as? URLSessionConfiguration) ?? config
+        transferConfig.timeoutIntervalForRequest = Self.transferIdleTimeout
+        transferConfig.timeoutIntervalForResource = Self.transferResourceTimeout
+        self.transferURLSession = GLKVMURLSession(
+            URLSession(configuration: transferConfig, delegate: DeviceTrustSessionDelegate(trustStore: trustStore, log: log), delegateQueue: nil)
+        )
+    }
+
+    /// How long a file transfer may go with nothing moving. The KVM syncs a finished upload to
+    /// its storage before it answers, which takes a while for a large one.
+    static let transferIdleTimeout: TimeInterval = 120
+    static let transferResourceTimeout: TimeInterval = 24 * 3600
+
+    /// `base`, keeping nothing on disk: no URL cache (a device's config and TURN credentials are
+    /// replies) and no cookie store. The token goes in a header set on each request, and a
+    /// login's token is read from the reply's own headers, so neither store is needed.
+    static func deviceSessionConfiguration(from base: URLSessionConfiguration) -> URLSessionConfiguration {
+        let config = (base.copy() as? URLSessionConfiguration) ?? .ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        return config
     }
 
     static let printRequestTimeout: TimeInterval = 120
@@ -525,26 +1065,44 @@ final class GLKVMClient {
         }
 
         guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            var errorMessage: String? = nil
-            if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
-                if case .string(let s) = wrapped.result["error_msg"] {
-                    errorMessage = s
-                } else if case .string(let s) = wrapped.result["message"] {
-                    errorMessage = s
-                }
-            }
-            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage ?? bodyString)
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
+        }
+        // kvmd pairs `ok: false` with an error status, but a refusal is a refusal whatever the
+        // status: thrown as one, as a login does, rather than read as a reply.
+        if let status = try? JSONDecoder().decode(GLKVMReplyStatus.self, from: data), !status.ok {
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
         }
 
         let decoder = JSONDecoder()
         do {
             return try decoder.decode(Response.self, from: data)
         } catch {
-            let preview = String(data: data.prefix(512), encoding: .utf8) ?? "<binary \(data.count)B>"
-            NSLog("[Overlook glkvm] decode failed for %@ (status=%d): %@ | body: %@", url.absoluteString, http.statusCode, "\(error)", preview)
+            // The reply itself stays out of the logs: a device's config or TURN credentials are
+            // replies too. Its path (no query), status, size and what was wrong with it are enough.
+            log?.warning(.device, Self.unreadableReplyLine(path: url.path, status: http.statusCode, byteCount: data.count, error: error))
             throw ClientError.decodingFailed
         }
+    }
+
+    /// The log line for a reply that could not be read: never the reply's text.
+    static func unreadableReplyLine(path: String, status: Int, byteCount: Int, error: Error) -> String {
+        let reason: String
+        switch error {
+        case DecodingError.keyNotFound(let key, _): reason = "no \"\(key.stringValue)\""
+        case DecodingError.typeMismatch(let type, let context): reason = "\(context.codingPath.map(\.stringValue).joined(separator: ".")) is not \(type)"
+        case DecodingError.valueNotFound(_, let context): reason = "\(context.codingPath.map(\.stringValue).joined(separator: ".")) is null"
+        case DecodingError.dataCorrupted: reason = "not JSON"
+        default: reason = "unreadable"
+        }
+        return "Could not read the reply to \(path) (HTTP \(status), \(byteCount) bytes): \(reason)"
+    }
+
+    /// The message in a kvmd error reply (`error_msg`, or `message`), if the body is one.
+    static func errorMessage(in data: Data) -> String? {
+        guard let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) else { return nil }
+        if case .string(let message) = wrapped.result["error_msg"] { return message }
+        if case .string(let message) = wrapped.result["message"] { return message }
+        return nil
     }
 
     func isInited() async throws -> GLKVMInitStatus {
@@ -555,6 +1113,185 @@ final class GLKVMClient {
         )
 
         return response.result
+    }
+
+    /// Whether the device asks for an authenticator code at sign-in (GL.iNet's 2FA). Answered
+    /// before signing in; the device's own login page asks it first. With it on, the code is
+    /// sent after the password in the same field (`passwd` is password + code).
+    func isTwoFactorEnabled() async throws -> Bool {
+        try await request(
+            method: "GET",
+            path: "api/2fa/is_enabled",
+            responseType: GLKVMResponse<GLKVMTwoFactorStatus>.self
+        ).result.enabled
+    }
+
+    func getFirmwareVersion() async throws -> GLKVMFirmwareVersion {
+        try await request(
+            method: "GET",
+            path: "api/upgrade/version",
+            responseType: GLKVMResponse<GLKVMFirmwareVersion>.self
+        ).result
+    }
+
+    func getFirmwareVersions() async throws -> GLKVMFirmwareVersions {
+        try await request(
+            method: "GET",
+            path: "api/upgrade/compare",
+            responseType: GLKVMResponse<GLKVMFirmwareVersions>.self
+        ).result
+    }
+
+    // MARK: - System and network
+
+    /// A GET for the undocumented system and network replies, read as JSON. A failure goes to
+    /// the connection log with the KVM's reason (a KVM on Wi-Fi refuses the Ethernet settings,
+    /// one without a hotspot its status). Replies themselves aren't logged: the Wi-Fi status
+    /// carries the KVM's and its access point's MAC addresses.
+    private func loggedGET(_ path: String) async throws -> JSONValue {
+        do {
+            return try await request(method: "GET", path: path, responseType: GLKVMResponse<JSONValue>.self).result
+        } catch {
+            log?.notice(.device, "KVM reply \(path): failed (\(error))")
+            throw error
+        }
+    }
+
+    func getSystemTime() async throws -> GLKVMSystemTime {
+        GLKVMSystemTime(try await loggedGET("api/system/time"))
+    }
+
+    /// IANA timezone names the KVM accepts, from `{timezones: [...]}` (names, or objects with a
+    /// `name` or `value`).
+    func getTimezoneList() async throws -> [String] {
+        let result = try await request(method: "GET", path: "api/system/timezone/list", responseType: GLKVMResponse<JSONValue>.self).result
+        guard case .array(let items) = result["timezones"] ?? result else { return [] }
+        return items.compactMap { $0.stringValue ?? $0["name"]?.stringValue ?? $0["value"]?.stringValue }
+    }
+
+    func setTimezone(_ name: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/timezone",
+            query: [URLQueryItem(name: "timezone", value: name)],
+            responseType: GLKVMReplyStatus.self
+        )
+    }
+
+    func getHostname() async throws -> String {
+        let result = try await loggedGET("api/system/get_hostname")
+        return result["hostname"]?.stringValue ?? result.stringValue ?? ""
+    }
+
+    func setHostname(_ hostname: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/set_hostname",
+            query: [URLQueryItem(name: "hostname", value: hostname)],
+            responseType: GLKVMReplyStatus.self
+        )
+    }
+
+    /// Throws the KVM's refusal when Ethernet isn't in use: 400, "Ethernet service not found".
+    func getNetworkConfig() async throws -> GLKVMNetworkConfig {
+        GLKVMNetworkConfig(try await loggedGET("api/system/get_network_config"))
+    }
+
+    /// Changes the KVM's Ethernet settings. With a new address the KVM may stop answering here
+    /// before it replies.
+    func setNetworkConfig(_ config: GLKVMNetworkConfig) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/set_network_config",
+            query: config.queryItems,
+            responseType: GLKVMReplyStatus.self
+        )
+    }
+
+    /// The KVM's Wi-Fi, or nil on a model without it (both calls refused or unanswered).
+    func getWiFiStatus() async -> GLKVMWiFiStatus? {
+        async let clientReply = try? loggedGET("api/repeater/get_status")
+        async let hotspotReply = try? loggedGET("api/ap/status")
+        let client = await clientReply
+        let hotspot = await hotspotReply
+        guard client != nil || hotspot != nil else { return nil }
+        return GLKVMWiFiStatus(
+            clientEnabled: client?["enable"]?.boolValue ?? false,
+            connected: client?["connected"]?.boolValue ?? false,
+            ssid: client?["ssid"]?.stringValue,
+            ipAddress: client?["ip"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+            signal: client?["signal"]?.intValue,
+            frequency: client?["freq"]?.intValue,
+            hotspotEnabled: hotspot?["enable"]?.boolValue ?? false,
+            hotspotSSID: hotspot?["ssid"]?.stringValue
+        )
+    }
+
+    /// Erases the KVM's settings, network and password, and restarts it: `api/upgrade/reset_default`.
+    func resetToFactorySettings() async throws {
+        _ = try await request(method: "POST", path: "api/upgrade/reset_default", responseType: GLKVMReplyStatus.self)
+    }
+
+    /// Has the KVM download the newest release from GL.iNet; answers with its total size. The
+    /// download itself carries on in the KVM; `firmwareDownloadProgress` follows it. On the long
+    /// timeouts, as the web interface sets none for it.
+    func startFirmwareDownload() async throws -> GLKVMFirmwareDownload {
+        try await request(
+            method: "POST",
+            path: "api/upgrade/download",
+            responseType: GLKVMResponse<GLKVMFirmwareDownload>.self,
+            on: printURLSession.session
+        ).result
+    }
+
+    func firmwareDownloadProgress() async throws -> GLKVMFirmwareDownload {
+        try await request(
+            method: "GET",
+            path: "api/upgrade/download_info",
+            responseType: GLKVMResponse<GLKVMFirmwareDownload>.self
+        ).result
+    }
+
+    func cancelFirmwareDownload() async throws {
+        _ = try await request(method: "POST", path: "api/upgrade/download_cancel", responseType: GLKVMReplyStatus.self)
+    }
+
+    /// Has the KVM install the firmware it downloaded and restart. `keepingSettings` is the web
+    /// interface's "Keep settings", on unless the operator turns it off. On the long timeouts:
+    /// the KVM checks the file before it answers.
+    func installFirmware(keepingSettings: Bool = true) async throws -> GLKVMFirmwareInstall {
+        try await request(
+            method: "POST",
+            path: "api/upgrade/start",
+            query: [URLQueryItem(name: "save_config", value: keepingSettings ? "true" : "false")],
+            responseType: GLKVMResponse<GLKVMFirmwareInstall>.self,
+            on: printURLSession.session
+        ).result
+    }
+
+    /// Whether kvmd answers at all: `api/auth/check` accepting the token, or turning it down as a
+    /// restarted kvmd does. The KVM's upgrading page waits for the same answer.
+    func isAnswering() async -> Bool {
+        do {
+            try await authCheck()
+            return true
+        } catch ClientError.httpError(let status, _) {
+            return status == 401 || status == 403
+        } catch {
+            return false
+        }
+    }
+
+    /// The firmware the KVM runs and whether GL.iNet offers a newer release, or nil when the KVM
+    /// answers neither. Only the installed version when the KVM cannot reach GL.iNet's server.
+    func firmwareStatus() async -> FirmwareStatus? {
+        if let versions = try? await getFirmwareVersions() {
+            return FirmwareStatus(versions)
+        }
+        if let version = try? await getFirmwareVersion() {
+            return FirmwareStatus(installed: version.version)
+        }
+        return nil
     }
 
     func authCheck() async throws {
@@ -607,8 +1344,7 @@ final class GLKVMClient {
             return token
         }
 
-        let preview = String(data: data.prefix(512), encoding: .utf8) ?? "<binary \(data.count)B>"
-        NSLog("[Overlook glkvm] login succeeded but no auth token was found. body: %@", preview)
+        log?.warning(.device, "Login answered HTTP \(http.statusCode) with no token (\(data.count) bytes)")
         throw ClientError.decodingFailed
     }
 
@@ -716,29 +1452,23 @@ final class GLKVMClient {
         return response.result
     }
 
-    func websocketURL() throws -> URL {
+    /// kvmd's event and HID socket. `stream` is its `stream` query parameter: kvmd runs the video
+    /// streamer only while some client holds this socket with it on (or something else needs a
+    /// frame), so a socket with it off does not keep the video going. kvmd takes it as on when it
+    /// is missing; it is always sent, so what a socket asks for is plain from its URL.
+    func websocketURL(stream: Bool = true) throws -> URL {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw ClientError.invalidURL
         }
         components.scheme = baseURL.scheme == "http" ? "ws" : "wss"
         components.path = "/api/ws"
+        components.queryItems = [URLQueryItem(name: "stream", value: stream ? "1" : "0")]
         guard let url = components.url else {
             throw ClientError.invalidURL
         }
         return url
     }
 
-    func mediaWebsocketURL() throws -> URL {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw ClientError.invalidURL
-        }
-        components.scheme = baseURL.scheme == "http" ? "ws" : "wss"
-        components.path = "/api/media/ws"
-        guard let url = components.url else {
-            throw ClientError.invalidURL
-        }
-        return url
-    }
 }
 
 private func authTokenFromSetCookieHeaders(in response: HTTPURLResponse, for url: URL) -> String? {
@@ -799,16 +1529,12 @@ extension GLKVMClient {
         }
 
         guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            var errorMessage: String? = nil
-            if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
-                if case .string(let s) = wrapped.result["error_msg"] {
-                    errorMessage = s
-                } else if case .string(let s) = wrapped.result["message"] {
-                    errorMessage = s
-                }
-            }
-            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage ?? bodyString)
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
+        }
+        // kvmd pairs `ok: false` with an error status, but a refusal is a refusal whatever the
+        // status: thrown as one, as a login does, rather than read as a reply.
+        if let status = try? JSONDecoder().decode(GLKVMReplyStatus.self, from: data), !status.ok {
+            throw ClientError.httpError(statusCode: http.statusCode, body: Self.errorMessage(in: data) ?? String(data: data, encoding: .utf8))
         }
 
         return data
@@ -877,11 +1603,50 @@ extension GLKVMClient {
         GLKVMJigglerState(hidState: .object(try await getHidState()))
     }
 
-    /// Switches the device's mouse jiggler. `hid/set_params?jiggler=` is the only switch kvmd
-    /// has; the config's `mouse_jiggle` key is the web UI's record of its own toggle and moves
-    /// nothing.
+    /// Switches the device's mouse jiggler. Newer GL.iNet firmware is reported to switch it with
+    /// `hid/set_jiggler_config`; the public kvmd source (1.10.0) has only
+    /// `hid/set_params?jiggler=`. The newer one is tried first, and a 404 or 405 falls back to the
+    /// older one (kvmd routes a request before it checks the token, so either means the route is
+    /// not there). Whichever works is remembered for this client and logged once. Any other
+    /// failure is thrown as it is, and nothing is remembered. The config's `mouse_jiggle` key is
+    /// the web UI's record of its own toggle and moves nothing.
     func setMouseJiggler(_ on: Bool) async throws {
-        try await setHIDParams(["jiggler": on ? "true" : "false"])
+        switch jigglerSwitch {
+        case .jigglerConfig:
+            try await setJigglerConfig(enabled: on)
+        case .setParams:
+            try await setHIDParams(["jiggler": on ? "true" : "false"])
+        case nil:
+            do {
+                try await setJigglerConfig(enabled: on)
+                rememberJigglerSwitch(.jigglerConfig, path: "api/hid/set_jiggler_config")
+            } catch ClientError.httpError(let statusCode, _) where statusCode == 404 || statusCode == 405 {
+                try await setHIDParams(["jiggler": on ? "true" : "false"])
+                rememberJigglerSwitch(.setParams, path: "api/hid/set_params")
+            }
+        }
+    }
+
+    private func setJigglerConfig(enabled: Bool) async throws {
+        let body = try JSONEncoder().encode(["enabled": enabled])
+        _ = try await request(
+            method: "POST",
+            path: "api/hid/set_jiggler_config",
+            body: body,
+            contentType: "application/json",
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
+    }
+
+    private func rememberJigglerSwitch(_ jigglerSwitch: JigglerSwitch, path: String) {
+        let isNew = jigglerSwitchLock.withLock { () -> Bool in
+            guard knownJigglerSwitch == nil else { return false }
+            knownJigglerSwitch = jigglerSwitch
+            return true
+        }
+        if isNew {
+            log?.info(.device, "Mouse jiggler: this device switches it with \(path)")
+        }
     }
 
     func setHidConnected(_ connected: Bool) async throws {
@@ -933,17 +1698,6 @@ extension GLKVMClient {
             contentType: "text/plain; charset=utf-8",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self,
             on: printURLSession.session
-        )
-    }
-
-    func sendHidShortcut(keys: [String]) async throws {
-        _ = try await request(
-            method: "POST",
-            path: "api/hid/events/send_shortcut",
-            query: [URLQueryItem(name: "keys", value: keys.joined(separator: ","))],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
     }
 
@@ -1060,28 +1814,35 @@ extension GLKVMClient {
         return response.result
     }
 
+    /// Plugs the KVM's storage into the target as a USB drive. The KVM unmounts it first and
+    /// syncs, so this goes over `printURLSession` rather than the 15-second one.
     func msdPartitionConnect() async throws {
         _ = try await request(
             method: "GET",
             path: "api/msd/partition_connect",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self,
+            on: printURLSession.session
         )
     }
 
+    /// Unplugs it, and the KVM mounts it again (about a second, then a remount).
     func msdPartitionDisconnect() async throws {
         _ = try await request(
             method: "GET",
             path: "api/msd/partition_disconnect",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self,
+            on: printURLSession.session
         )
     }
 
-    func msdPartitionFormat(path: String) async throws {
+    /// Erases a partition (exFAT). No path erases the KVM's own storage, as the web UI does.
+    func msdPartitionFormat(path: String? = nil) async throws {
         _ = try await request(
             method: "GET",
             path: "api/msd/partition_format",
-            query: [URLQueryItem(name: "path", value: path)],
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            query: path.map { [URLQueryItem(name: "path", value: $0)] } ?? [],
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self,
+            on: printURLSession.session
         )
     }
 
@@ -1116,54 +1877,6 @@ extension GLKVMClient {
         return response.result
     }
 
-    func msdWriteRemote(url: URL, image: String? = nil, prefix: String? = nil, insecure: Bool? = nil, timeout: Double? = nil, removeIncomplete: Bool? = nil) async throws -> [GLKVMMSDWriteResult] {
-        var query: [URLQueryItem] = [URLQueryItem(name: "url", value: url.absoluteString)]
-        if let image {
-            query.append(URLQueryItem(name: "image", value: image))
-        }
-        if let prefix {
-            query.append(URLQueryItem(name: "prefix", value: prefix))
-        }
-        if let insecure {
-            query.append(URLQueryItem(name: "insecure", value: insecure ? "true" : "false"))
-        }
-        if let timeout {
-            query.append(URLQueryItem(name: "timeout", value: String(timeout)))
-        }
-        if let removeIncomplete {
-            query.append(URLQueryItem(name: "remove_incomplete", value: removeIncomplete ? "true" : "false"))
-        }
-
-        let data = try await requestData(
-            method: "POST",
-            path: "api/msd/write_remote",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded"
-        )
-
-        let text = String(decoding: data, as: UTF8.self)
-        let lines = text.split(whereSeparator: \.isNewline)
-        let decoder = JSONDecoder()
-
-        var results: [GLKVMMSDWriteResult] = []
-        results.reserveCapacity(lines.count)
-
-        for line in lines {
-            let lineData = Data(line.utf8)
-            if let wrapped = try? decoder.decode(GLKVMResponse<GLKVMMSDWriteResult>.self, from: lineData) {
-                results.append(wrapped.result)
-                continue
-            }
-            if let unwrapped = try? decoder.decode(GLKVMMSDWriteResult.self, from: lineData) {
-                results.append(unwrapped)
-                continue
-            }
-        }
-
-        return results
-    }
-
     func msdRemove(image: String) async throws {
         _ = try await request(
             method: "POST",
@@ -1181,6 +1894,317 @@ extension GLKVMClient {
             path: "api/msd/reset",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+    }
+}
+
+// MARK: - The KVM's storage (Files panel)
+
+extension GLKVMClient {
+    /// How far a transfer has got: bytes moved so far, and the total when known (0 when not).
+    typealias TransferProgress = @Sendable (_ done: Int64, _ total: Int64) -> Void
+
+    /// `GET api/msd`, read into what the Files panel shows.
+    func getStorageState() async throws -> KVMStorageState {
+        let reply = try await request(
+            method: "GET",
+            path: "api/msd",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+        return KVMStorageState(reply.result)
+    }
+
+    /// `POST api/msd/set_enabled`: turns the storage feature on or off in the KVM's software.
+    func setMsdEnabled(_ enabled: Bool) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/msd/set_enabled",
+            query: [URLQueryItem(name: "enabled", value: enabled ? "true" : "false")],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
+    }
+
+    /// `GET api/system/otg_functions`: which USB functions the KVM presents to the target. Image
+    /// mounting needs the CD-ROM function and sharing the flash one; both are off out of the box.
+    func getUSBFunctions() async throws -> KVMUSBFunctions {
+        let reply = try await request(
+            method: "GET",
+            path: "api/system/otg_functions",
+            query: [URLQueryItem(name: "wait_ready", value: "false")],
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+        return KVMUSBFunctions(reply.result)
+    }
+
+    /// `POST api/system/otg_functions` for one function. The KVM rebuilds its USB device, so the
+    /// target sees the keyboard and mouse go and come back.
+    func setUSBFunction(_ function: KVMUSBFunctions.Function, enabled: Bool) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/system/otg_functions",
+            query: [URLQueryItem(name: function.rawValue, value: enabled ? "true" : "false")],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self,
+            on: printURLSession.session
+        )
+    }
+
+    /// Uploads the file at `fileURL` to the KVM's storage as `image`, streaming it from disk.
+    /// An upload that stops partway is removed rather than left half-written.
+    func msdUpload(fileAt fileURL: URL, as image: String, progress: TransferProgress? = nil) async throws -> GLKVMMSDWriteResult {
+        let url = try makeURL(path: "api/msd/write", queryItems: [
+            URLQueryItem(name: "image", value: image),
+            URLQueryItem(name: "remove_incomplete", value: "true"),
+        ])
+        var request = transferRequest(url, method: "POST")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let session = transferURLSession.session
+        let (data, response): (Data, URLResponse) = try await runTransfer(direction: .upload, progress: progress) { finish in
+            session.uploadTask(with: request, fromFile: fileURL) { data, response, error in
+                if let error {
+                    finish(.failure(error))
+                } else if let response {
+                    finish(.success((data ?? Data(), response)))
+                } else {
+                    finish(.failure(ClientError.decodingFailed))
+                }
+            }
+        }
+        try Self.throwIfRefused(data, response)
+        guard let reply = try? JSONDecoder().decode(GLKVMResponse<GLKVMMSDWriteResult>.self, from: data) else {
+            throw ClientError.decodingFailed
+        }
+        return reply.result
+    }
+
+    /// `POST api/msd/write_remote`: the KVM downloads `url` into its storage as `image` itself,
+    /// and nothing passes through this Mac. Returns the last progress the KVM reported.
+    ///
+    /// kvmd answers a download it starts with a stream (`application/x-ndjson`): one JSON line
+    /// each, ending in CRLF, in the usual envelope, `{"ok": true, "result": {"image": {"name",
+    /// "size", "written"}}}`. The first comes once the file is open (`written` 0), then one at
+    /// most every two seconds as it downloads, and a last one when the file is complete. `size`
+    /// is the server's Content-Length; kvmd refuses a server that sends none. A failure partway
+    /// is a progress line and then `{"ok": false, "result": {"error", "error_msg"}}`, still under
+    /// HTTP 200, which is thrown here as the KVM's refusal with its `error_msg`. A failure before
+    /// the download starts (a bad URL, the server's own refusal, too little space, a name that is
+    /// taken) is an ordinary error reply.
+    ///
+    /// `remove_incomplete` has the KVM delete what it has written when the download stops
+    /// partway. Cancelling the calling task closes the connection, kvmd's next progress line
+    /// then fails to go out, and that ends its download, so a stopped download is removed too.
+    func msdWriteRemote(url: URL, as image: String, insecure: Bool, progress: TransferProgress? = nil) async throws -> GLKVMMSDWriteImageInfo {
+        let address = try writeRemoteURL(url: url, image: image, insecure: insecure)
+        let request = transferRequest(address, method: "POST")
+        let (bytes, response) = try await transferURLSession.session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ClientError.decodingFailed }
+        guard (200...299).contains(http.statusCode) else {
+            var body = Data()
+            for try await byte in bytes {
+                body.append(byte)
+                if body.count >= 64 * 1024 { break }
+            }
+            try Self.throwIfRefused(body, response)
+            throw ClientError.httpError(statusCode: http.statusCode, body: nil)
+        }
+
+        var last: GLKVMMSDWriteImageInfo?
+        for try await line in bytes.lines {
+            switch KVMRemoteWriteReply(line: line) {
+            case .progress(let info)?:
+                last = info
+                progress?(Int64(info.written), Int64(info.size))
+            case .failed(let reason)?:
+                throw ClientError.httpError(statusCode: http.statusCode, body: reason)
+            case nil:
+                continue
+            }
+        }
+        // kvmd reports a failure before it ends the stream, so one that ends short was cut off.
+        guard let last, last.written >= last.size else {
+            throw ClientError.httpError(statusCode: http.statusCode, body: KVMRemoteWriteReply.cutOffMessage)
+        }
+        return last
+    }
+
+    /// The `write_remote` request's address. Its values are encoded in full, `&`, `=`, `+` and
+    /// `?` included, as the source URL often has a query of its own.
+    func writeRemoteURL(url: URL, image: String, insecure: Bool) throws -> URL {
+        let base = try makeURL(path: "api/msd/write_remote")
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw ClientError.invalidURL
+        }
+        let items: [(String, String)] = [
+            ("url", url.absoluteString),
+            ("image", image),
+            ("insecure", insecure ? "true" : "false"),
+            ("remove_incomplete", "true"),
+        ]
+        components.percentEncodedQuery = items
+            .map { name, value in "\(name)=\(value.addingPercentEncoding(withAllowedCharacters: Self.queryValueCharacters) ?? "")" }
+            .joined(separator: "&")
+        guard let built = components.url else { throw ClientError.invalidURL }
+        return built
+    }
+
+    /// What goes unencoded in a query value: RFC 3986's unreserved characters.
+    private static let queryValueCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    /// Downloads `image` from the KVM's storage into `folder`, under its own name, or with a
+    /// number added when that name is taken there. Returns where it was saved.
+    func msdDownload(image: String, into folder: URL, progress: TransferProgress? = nil) async throws -> URL {
+        let url = try makeURL(path: "api/msd/read", queryItems: [URLQueryItem(name: "image", value: image)])
+        let request = transferRequest(url, method: "GET")
+        let session = transferURLSession.session
+        let fileName = KVMFileNames.downloadName(for: image)
+        return try await runTransfer(direction: .download, progress: progress) { finish in
+            session.downloadTask(with: request) { location, response, error in
+                // The file at `location` is gone once this returns, so it is moved here.
+                if let error {
+                    finish(.failure(error))
+                    return
+                }
+                guard let location, let response else {
+                    finish(.failure(ClientError.decodingFailed))
+                    return
+                }
+                do {
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        let body = (try? Data(contentsOf: location)) ?? Data()
+                        try Self.throwIfRefused(body, response)
+                    }
+                    let destination = KVMFileNames.unusedURL(for: fileName, in: folder)
+                    try FileManager.default.moveItem(at: location, to: destination)
+                    finish(.success(destination))
+                } catch {
+                    finish(.failure(error))
+                }
+            }
+        }
+    }
+
+    /// A request for a transfer, signed in as the other requests are.
+    private func transferRequest(_ url: URL, method: String) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let authToken, !authToken.isEmpty {
+            request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
+        }
+        return request
+    }
+
+    /// Throws the KVM's refusal, as `request` does: an error status, or `ok: false`.
+    static func throwIfRefused(_ data: Data, _ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw ClientError.decodingFailed }
+        let refused = !(200...299).contains(http.statusCode)
+            || (try? JSONDecoder().decode(GLKVMReplyStatus.self, from: data)).map { !$0.ok } == true
+        if refused {
+            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage(in: data) ?? String(data: data, encoding: .utf8))
+        }
+    }
+
+    enum TransferDirection {
+        case upload
+        case download
+    }
+
+    /// Runs a task made by `makeTask`, reporting its bytes as they move and cancelling it when the
+    /// calling task is cancelled. A completion-handler task rather than the async calls, which do
+    /// not hand over the task whose byte counts the progress is read from.
+    private func runTransfer<Value: Sendable>(
+        direction: TransferDirection,
+        progress: TransferProgress?,
+        makeTask: (@escaping @Sendable (Result<Value, Error>) -> Void) -> URLSessionTask
+    ) async throws -> Value {
+        let running = RunningTransfer()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
+                let task = makeTask { result in
+                    running.finish()
+                    continuation.resume(with: result)
+                }
+                if let progress {
+                    running.observe(task, direction: direction, report: progress)
+                }
+                running.start(task)
+            }
+        } onCancel: {
+            running.cancel()
+        }
+    }
+}
+
+/// One transfer's task, its progress observations, and whether it was cancelled before it began.
+private final class RunningTransfer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var observations: [NSKeyValueObservation] = []
+    private var isCancelled = false
+    private var lastReport = Date.distantPast
+
+    /// At most this often, plus the last.
+    private static let reportInterval: TimeInterval = 0.2
+
+    func start(_ task: URLSessionTask) {
+        let cancelled = lock.withLock {
+            self.task = task
+            return isCancelled
+        }
+        task.resume()
+        // Cancelled before it began: resumed first, so its completion handler still runs.
+        if cancelled {
+            task.cancel()
+        }
+    }
+
+    func observe(_ task: URLSessionTask, direction: GLKVMClient.TransferDirection, report: @escaping GLKVMClient.TransferProgress) {
+        let send: (URLSessionTask, Bool) -> Void = { [weak self] task, force in
+            guard let self else { return }
+            let now = Date()
+            let due = self.lock.withLock {
+                guard force || now.timeIntervalSince(self.lastReport) >= Self.reportInterval else { return false }
+                self.lastReport = now
+                return true
+            }
+            guard due else { return }
+            switch direction {
+            case .upload:
+                report(task.countOfBytesSent, max(task.countOfBytesExpectedToSend, 0))
+            case .download:
+                report(task.countOfBytesReceived, max(task.countOfBytesExpectedToReceive, 0))
+            }
+        }
+        let observation: NSKeyValueObservation
+        switch direction {
+        case .upload:
+            observation = task.observe(\.countOfBytesSent) { task, _ in
+                send(task, task.countOfBytesSent == task.countOfBytesExpectedToSend)
+            }
+        case .download:
+            observation = task.observe(\.countOfBytesReceived) { task, _ in
+                send(task, task.countOfBytesReceived == task.countOfBytesExpectedToReceive)
+            }
+        }
+        lock.withLock { observations.append(observation) }
+    }
+
+    func finish() {
+        let finished = lock.withLock {
+            let finished = observations
+            observations = []
+            return finished
+        }
+        finished.forEach { $0.invalidate() }
+    }
+
+    func cancel() {
+        let task = lock.withLock {
+            isCancelled = true
+            return self.task
+        }
+        task?.cancel()
     }
 }
 
@@ -1240,6 +2264,78 @@ extension GLKVMClient {
     }
 }
 
+/// Wake-on-LAN (kvmd's `api/wol.py`): the KVM sends the magic packet on its own network, to a
+/// machine on a list it keeps for itself and for GL.iNet's web UI.
+extension GLKVMClient {
+    /// `GET api/wol/list`: the KVM's wake list; empty when it has never had one.
+    func getWakeList() async throws -> [WakeMachine] {
+        let reply = try await request(
+            method: "GET",
+            path: "api/wol/list",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+        return WakeMachine.list(from: reply.result)
+    }
+
+    /// `GET api/wol/scan`: the machines answering an ARP scan of the KVM's networks, named by the
+    /// KVM (`device-` and the MAC's last four digits). On the long-timeout session: the KVM
+    /// answers once every network has been swept.
+    func scanForWakeMachines() async throws -> [WakeMachine] {
+        let reply = try await request(
+            method: "GET",
+            path: "api/wol/scan",
+            responseType: GLKVMResponse<JSONValue>.self,
+            on: printURLSession.session
+        )
+        return WakeMachine.list(from: reply.result)
+    }
+
+    /// `POST api/wol/wake?mac=`: sends the magic packet from every network the KVM is on.
+    func wake(mac: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/wol/wake",
+            query: [URLQueryItem(name: "mac", value: mac)],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+    }
+
+    /// `POST api/wol/add?mac=&ip=&name=`: adds a machine, or replaces the one listed with exactly
+    /// this MAC. An empty name has the KVM make one up.
+    func addWakeMachine(mac: String, ip: String, name: String) async throws {
+        var query = [URLQueryItem(name: "mac", value: mac)]
+        if !ip.isEmpty {
+            query.append(URLQueryItem(name: "ip", value: ip))
+        }
+        if !name.isEmpty {
+            query.append(URLQueryItem(name: "name", value: name))
+        }
+        _ = try await request(
+            method: "POST",
+            path: "api/wol/add",
+            query: query,
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+    }
+
+    /// `POST api/wol/remove?mac=`: removes the machine listed with exactly this MAC. The KVM
+    /// answers 404 when there is none.
+    func removeWakeMachine(mac: String) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/wol/remove",
+            query: [URLQueryItem(name: "mac", value: mac)],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<JSONValue>.self
+        )
+    }
+}
+
 extension GLKVMClient {
     func resetStreamer() async throws {
         _ = try await request(
@@ -1294,8 +2390,9 @@ final class URLSessionHIDSocket: HIDSocket, @unchecked Sendable {
 }
 
 extension GLKVMClient {
+    /// A HID client for `/api/ws`; `stream` as for `websocketURL(stream:)`.
     func makeWebSocketClient(stream: Bool = true) throws -> WebSocketClient {
-        let url = try websocketURL()
+        let url = try websocketURL(stream: stream)
 
         var request = URLRequest(url: url)
         if let authToken, !authToken.isEmpty {
@@ -1381,7 +2478,7 @@ extension GLKVMClient {
         private(set) var isConnected = false
         private(set) var isConnecting = false
         /// True once the device has sent a frame or the socket has taken one: the handshake is done.
-        private var isOpen = false
+        private(set) var isOpen = false
 
         // Frames go out one at a time, in the order they were sent: see `transmit`.
         private var isSending = false
@@ -1447,6 +2544,19 @@ extension GLKVMClient {
 
         func disconnect() {
             close(abort: false)
+        }
+
+        /// Waits until the handshake is done (kvmd sends its state as soon as the socket opens),
+        /// for at most `timeout`. False when the socket closes first, is not connecting at all, or
+        /// the time runs out.
+        func waitUntilOpen(timeout: Duration) async -> Bool {
+            let deadline = ContinuousClock.now + timeout
+            while true {
+                guard socket != nil else { return false }
+                if isOpen { return true }
+                guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
 
         /// Clears the keyboard report and releases every mouse button on the device, so a key or

@@ -128,53 +128,6 @@ struct EDIDCatalogTests {
 
 // MARK: - EDID labels match their data
 
-/// The facts a catalog label is built from, read out of an EDID's base block.
-struct DecodedEDID: Equatable {
-    /// The three-letter PNP manufacturer code from bytes 8–9 (e.g. "AOC").
-    let manufacturer: String
-    /// The monitor name descriptor (tag 0xFC), trimmed, or nil when the EDID has none.
-    let name: String?
-    /// The preferred timing: the first detailed timing descriptor.
-    let width: Int
-    let height: Int
-    let refreshHz: Double
-    let interlaced: Bool
-
-    /// Decodes `bytes` (at least the 128-byte base block), or nil when there is no detailed timing.
-    init?(_ bytes: [UInt8]) {
-        guard bytes.count >= 128 else { return nil }
-        let code = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
-        manufacturer = String([10, 5, 0].map { shift in
-            Character(UnicodeScalar(UInt8((code >> shift) & 0x1f) + 64))
-        })
-
-        var timing: (width: Int, height: Int, refresh: Double, interlaced: Bool)?
-        var name: String?
-        for offset in [54, 72, 90, 108] {
-            let d = Array(bytes[offset..<(offset + 18)]) // swiftlint:disable:this identifier_name
-            let pixelClock = Int(d[0]) | Int(d[1]) << 8 // in 10 kHz units; 0 means a text/other descriptor
-            if pixelClock != 0 {
-                guard timing == nil else { continue }
-                let hActive = Int(d[2]) | Int(d[4] & 0xf0) << 4
-                let hBlank = Int(d[3]) | Int(d[4] & 0x0f) << 8
-                let vActive = Int(d[5]) | Int(d[7] & 0xf0) << 4
-                let vBlank = Int(d[6]) | Int(d[7] & 0x0f) << 8
-                let refresh = Double(pixelClock) * 10_000 / Double((hActive + hBlank) * (vActive + vBlank))
-                timing = (hActive, vActive, refresh, d[17] & 0x80 != 0)
-            } else if d[3] == 0xfc, name == nil {
-                let text = d[5..<18].prefix { $0 != 0x0a }
-                name = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespaces)
-            }
-        }
-        guard let timing else { return nil }
-        self.name = name
-        width = timing.width
-        height = timing.height
-        refreshHz = timing.refresh
-        interlaced = timing.interlaced
-    }
-}
-
 /// Readable vendor names for the PNP codes the catalog uses. Registry names are from the UEFI PNP ID
 /// list (as mirrored in hwdata's pnp.ids); GLI, LTM and AOC are not in that list and are named after the
 /// companies that ship them (GL.iNet's KVM, Lontium's bridge chips, AOC monitors). LTM shows as GLKVM,
@@ -313,11 +266,6 @@ private let frozenResolvedEDIDs: [(id: String, frozen: FrozenEDID?)] = [
 
 private func sha256Hex(_ data: some DataProtocol) -> String {
     SHA256.hash(data: Data(data)).map { String(format: "%02x", $0) }.joined()
-}
-
-/// The bytes of a hex blob in the catalog's format: two-digit hex bytes separated by whitespace.
-private func edidBytes(_ blob: String) -> [UInt8] {
-    blob.split(whereSeparator: { $0.isWhitespace }).compactMap { UInt8($0, radix: 16) }
 }
 
 @Suite("EDID catalog output is frozen")

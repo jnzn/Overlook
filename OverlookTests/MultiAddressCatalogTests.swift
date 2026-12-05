@@ -280,7 +280,9 @@ struct MultiAddressCatalogTests {
         #expect(credentials.tokens[FakeCredentialStore.key(host: "192.168.0.131", port: 443)] == "desk-token")
     }
 
-    @Test func removingAnAddressDeletesNothingStoredForIt() {
+    @Test func removingAnAddressDeletesItsTokenButKeepsItsPin() {
+        // It used to delete nothing; another KVM later at that address, its changed certificate
+        // accepted, then got this device's token and saved password.
         pin(Self.tailnet, "aa")
         let trust = Fixtures.trustStore(scratch)
         let catalog = makeCatalog(trust: trust)
@@ -288,10 +290,32 @@ struct MultiAddressCatalogTests {
 
         catalog.saveEdits(of: desk, nickname: "Desk", addresses: [Self.lan])
 
-        #expect(credentials.deletedTokens.isEmpty)
-        #expect(credentials.tokens[FakeCredentialStore.key(host: "mdesktopkvm", port: 443)] == "desk-token")
+        #expect(credentials.deletedTokens == [FakeCredentialStore.key(host: "mdesktopkvm", port: 443)])
+        #expect(credentials.tokens[FakeCredentialStore.key(host: "mdesktopkvm", port: 443)] == nil)
+        #expect(credentials.tokens[FakeCredentialStore.key(host: "192.168.0.131", port: 443)] == "desk-token")
         #expect(trust.pinnedFingerprint(host: "mdesktopkvm", port: 443) == "aa")
         #expect(catalog.availableDevices.first?.addresses == [Self.lan])
+    }
+
+    @Test func afterAFactoryResetTheSignInAndPinsGoButTheDeviceStays() {
+        pin(Self.lan, "aa")
+        pin(Self.tailnet, "aa")
+        let trust = Fixtures.trustStore(scratch)
+        let catalog = makeCatalog(trust: trust)
+        let desk = saveDesk(in: catalog, token: "desk-token")
+        credentials.passwords[FakeCredentialStore.key(host: Self.lan.host, port: 443)] = "pw"
+
+        catalog.forgetSignInAndCertificate(of: desk)
+
+        #expect(credentials.tokens[FakeCredentialStore.key(host: Self.lan.host, port: 443)] == nil)
+        #expect(credentials.tokens[FakeCredentialStore.key(host: Self.tailnet.host, port: 443)] == nil)
+        #expect(credentials.passwords[FakeCredentialStore.key(host: Self.lan.host, port: 443)] == nil)
+        #expect(trust.pinnedFingerprint(host: Self.lan.host, port: 443) == nil)
+        #expect(trust.pinnedFingerprint(host: Self.tailnet.host, port: 443) == nil)
+        let kept = catalog.availableDevices.first { $0.id == desk.id }
+        #expect(kept?.addresses == [Self.lan, Self.tailnet])
+        #expect(kept?.nickname == "Desk")
+        #expect(kept?.authToken == "")
     }
 
     @Test func forgettingADeviceClearsEveryAddress() {

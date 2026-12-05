@@ -176,11 +176,14 @@ struct DisplayNameTests {
     @Test func theWindowTitleUsesTheNicknameOrTheAddress() {
         let named = Fixtures.device(nickname: "Desk", host: "192.168.0.131")
         let unnamed = Fixtures.device(nickname: nil, host: "192.168.0.131")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: named, selectedDevice: nil, isConnected: true) == "Overlook - Desk / Connected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: unnamed, selectedDevice: nil, isConnected: true) == "Overlook - 192.168.0.131 / Connected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: named.via(Self.tailnet), selectedDevice: nil, isConnected: true) == "Overlook - Desk / Connected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: named, isConnected: false) == "Overlook - Desk / Disconnected")
-        #expect(ContentView.windowTitlePrefix(connectedDevice: nil, selectedDevice: unnamed, isConnected: false) == "Overlook - 192.168.0.131 / Disconnected")
+        func name(_ connected: KVMDevice?, _ selected: KVMDevice?, _ isConnected: Bool) -> String? {
+            ContentView.titleDevice(connectedDevice: connected, selectedDevice: selected, isConnected: isConnected)?.displayName
+        }
+        #expect(name(named, nil, true) == "Desk")
+        #expect(name(unnamed, nil, true) == "192.168.0.131")
+        #expect(name(named.via(Self.tailnet), nil, true) == "Desk")
+        #expect(name(nil, named, false) == "Desk")
+        #expect(name(nil, unnamed, false) == "192.168.0.131")
     }
 
     @Test func theRecordingQuestionNamesTheDeviceTheSameWay() {
