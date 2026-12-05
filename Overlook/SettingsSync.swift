@@ -467,6 +467,10 @@ struct SyncedSetting {
                 guard let on = value.boolValue else { return }
                 input?.sendsSystemShortcuts = on
             },
+            SyncedSetting(key: InputPreferences.Keys.remoteKeyboardShortcuts, type: .string) { value in
+                guard let stored = value.stringValue else { return }
+                input?.remoteKeyboardShortcuts = RemoteKeyboardShortcuts(storedString: stored)
+            },
             SyncedSetting(key: CapturePreferences.Keys.recordingMode, type: .string) { value in
                 guard let mode = value.stringValue.flatMap(RecordingMode.init(rawValue:)) else { return }
                 capture?.recordingMode = mode

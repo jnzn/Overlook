@@ -1059,6 +1059,19 @@ class InputManager: ObservableObject {
                 return
             }
 
+            // The operator's remote keyboard shortcuts (Settings › Input › Keyboard actions), kept
+            // rather than sent. Overlook's own chords come first: a shortcut can't be recorded on
+            // one, but a change of keyboard layout could make one land there.
+            if isKeyDown,
+               let action = inputPreferences.remoteKeyboardShortcuts.action(forKeyCode: keyCode, modifiers: modifiers),
+               Self.interceptedChord(keyCode: keyCode, modifiers: modifiers, layouts: shortcutLayouts) == nil {
+                // Once per physical press, like the chords.
+                guard !event.isARepeat else { return }
+                suppressedKeyUps.insert(keyCode)
+                performRemoteKeyboardAction(action)
+                return
+            }
+
             if isKeyDown, modifiers.contains(.command) {
                 // Overlook's own chords, kept rather than sent; see `InterceptedChord`.
                 // Matched by letter on the current layout; the key itself still goes to the
@@ -1467,6 +1480,7 @@ class InputManager: ObservableObject {
 
     private static let shiftKeys: Set<String> = ["ShiftLeft", "ShiftRight"]
     private static let optionKeys: Set<String> = ["AltLeft", "AltRight"]
+    private static let controlKeys: Set<String> = ["ControlLeft", "ControlRight"]
 
     /// Lets go of `modifiers` (⇧, and ⌥ for ⌥⇧⌘V) on the target where they are held there, and
     /// returns the HID command doing it, or nil when there was nothing to let go. The physical
@@ -1558,6 +1572,43 @@ class InputManager: ObservableObject {
                 self?.sendKey(step)
             }
         }
+    }
+
+    // MARK: - Remote keyboard actions
+
+    /// kVK_Help, the key that sits where a PC keyboard has Insert and goes out as kvmd's "Insert".
+    nonisolated static let insertKeyCode: UInt16 = 114
+
+    /// What one of the operator's remote keyboard shortcuts does (`RemoteKeyboardShortcuts`).
+    /// The shortcut's own modifiers went to the target as they were pressed, so they are let go
+    /// there first, in order with the action on the HID queue: ⌘ as for Overlook's chords, then
+    /// ⇧ ⌥ ⌃. The physical releases still go out later; a key-up for a key already up changes
+    /// nothing on the target. Returns the last step queued, or nil when nothing was sent.
+    @discardableResult
+    func performRemoteKeyboardAction(_ action: RemoteKeyboardAction) -> Task<Void, Never>? {
+        guard !isViewOnly, glkvmClient != nil else { return nil }
+        prepareForLocalCommandShortcut()
+        let released = releaseRemoteModifiers(Self.shiftKeys.union(Self.optionKeys).union(Self.controlKeys))
+        // Insert and Ctrl+Alt+Delete go down and up in one run, with no hold: the operator's
+        // fingers are still on the shortcut, and letting go of ⌃ or ⌥ during a hold would release
+        // them on the target before Delete.
+        let keyCodes: [UInt16]
+        switch action {
+        case .insert:
+            keyCodes = [Self.insertKeyCode]
+        case .ctrlAltDelete:
+            keyCodes = Self.ctrlAltDeleteKeyCodes
+        case .paste:
+            pasteClipboardToRemote(after: released)
+            return released
+        }
+        // Like any key of the operator's own, it ends a boot-key run first.
+        bootKeys.operatorPressedKey()
+        log.notice(.hid, "Sending \(action == .insert ? "Insert" : "Ctrl+Alt+Delete") from a keyboard action")
+        for step in Self.pressAndRelease(keyCodes) {
+            sendKey(step)
+        }
+        return hidCommandTail ?? released
     }
 
     // MARK: - Snippets

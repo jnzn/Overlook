@@ -62,6 +62,7 @@ struct SettingsWindowTests {
         #expect(SettingsTab.input.storedKeys == [
             "overlook.relativeMouseSensitivity", "overlook.relativeMouseUnacceleratedInput",
             "overlook.input.trackpadScrollSpeed", "overlook.input.sendSystemShortcuts",
+            "overlook.input.remoteKeyboardShortcuts",
         ])
         #expect(SettingsTab.snippets.storedKeys == ["overlook.snippets.v1"])
         #expect(SettingsTab.network.storedKeys == ["overlook.network.mediaAddresses"])
@@ -90,6 +91,9 @@ struct SettingsWindowTests {
         input.useUnacceleratedRelativeInput = true
         input.trackpadScrollSpeed = 2.5
         input.sendsSystemShortcuts = true
+        var shortcuts = RemoteKeyboardShortcuts()
+        shortcuts.set(RemoteKeyboardShortcut(keyCode: 34, modifiers: [.control, .option, .command]), for: .insert)
+        input.remoteKeyboardShortcuts = shortcuts
 
         let network = NetworkPreferences(defaults: defaults)
         network.mediaAddresses = .all

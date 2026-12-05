@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import Carbon.HIToolbox
 
 // Overlook › Settings… (⌘,): the settings kept on this Mac, in a standard macOS Settings window
 // with toolbar tabs. The console's Settings panel keeps only what is stored on the KVM itself, and
@@ -72,6 +73,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
                 InputPreferences.Keys.unacceleratedInput,
                 InputPreferences.Keys.trackpadScrollSpeed,
                 InputPreferences.Keys.sendsSystemShortcuts,
+                InputPreferences.Keys.remoteKeyboardShortcuts,
             ]
         case .snippets:
             return [SnippetPreferences.Keys.snippets]
@@ -673,12 +675,119 @@ enum SystemShortcutsSettingsText {
     static let footer = "While keys are going to the target, ⌘Tab, ⌘Space, Mission Control and ⇧⌘3/4/5 go to the target instead of this Mac. Overlook's own shortcuts below still stay here. Power, Touch ID and password fields can't be caught."
 }
 
+/// The text of the "Keyboard actions" section in Settings › Input.
+enum RemoteKeyboardActionsSettingsText {
+    static let header = "Keyboard actions"
+    static let footer = "Shortcuts of your own that work while keys are going to the target, in every window and for every KVM. Click a shortcut to record one with ⌘, ⌃ or ⌥; Escape cancels. None is set until you record it, and Overlook's shortcuts below can't be used."
+    static let none = "None"
+    static let recording = "Press shortcut…"
+}
+
+/// One action's shortcut: a button that records a new one, and one that clears it.
+private struct RemoteKeyboardShortcutRow: View {
+    let action: RemoteKeyboardAction
+    @ObservedObject var preferences: InputPreferences
+
+    @State private var isRecording = false
+    @State private var message: String?
+    @State private var keyMonitor: Any?
+
+    private var shortcut: RemoteKeyboardShortcut? {
+        preferences.remoteKeyboardShortcuts[action]
+    }
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 6) {
+                Button(isRecording ? RemoteKeyboardActionsSettingsText.recording : (shortcut?.displayString ?? RemoteKeyboardActionsSettingsText.none)) {
+                    isRecording ? stopRecording() : startRecording()
+                }
+                .monospaced()
+                .frame(minWidth: 120)
+                .help("Click to record a shortcut")
+                .accessibilityLabel("\(action.title) shortcut")
+                .accessibilityValue(isRecording ? "Recording" : (shortcut?.displayString ?? RemoteKeyboardActionsSettingsText.none))
+
+                Button {
+                    stopRecording()
+                    set(nil)
+                } label: {
+                    Image(systemName: "xmark.circle")
+                }
+                .buttonStyle(.borderless)
+                .disabled(shortcut == nil)
+                .help("Clear the shortcut")
+                .accessibilityLabel("Clear \(action.title) shortcut")
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action.title)
+                if let message {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .onDisappear { stopRecording() }
+    }
+
+    private func set(_ new: RemoteKeyboardShortcut?) {
+        var updated = preferences.remoteKeyboardShortcuts
+        if let new, let error = updated.validationError(for: new, action: action, layouts: SystemShortcutLayouts()) {
+            message = error
+            return
+        }
+        message = nil
+        updated.set(new, for: action)
+        preferences.remoteKeyboardShortcuts = updated
+    }
+
+    private func startRecording() {
+        message = nil
+        isRecording = true
+        // Takes the key before menus and controls see it, so ⌘Q or ⌘W is recorded (and turned
+        // down) rather than acted on.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                record(event)
+            }
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        keyMonitor = nil
+        isRecording = false
+    }
+
+    private func record(_ event: NSEvent) {
+        if event.keyCode == UInt16(kVK_Escape), event.modifierFlags.intersection(InputManager.chordModifiers).isEmpty {
+            stopRecording()
+            return
+        }
+        guard !RemoteKeyboardShortcut.isModifierKey(event.keyCode) else { return }
+        let recorded = RemoteKeyboardShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags)
+        if recorded.modifiers.intersection([.command, .control, .option]).isEmpty {
+            // Keeps recording until a combination with ⌘, ⌃ or ⌥ comes.
+            message = "Use ⌘, ⌃ or ⌥ in the shortcut."
+            return
+        }
+        stopRecording()
+        set(recorded)
+    }
+}
+
 private struct InputSettingsPane: View {
     @ObservedObject var preferences: InputPreferences
     @StateObject private var access = AccessibilityAccessModel()
 
     var body: some View {
-        SettingsPane(tab: .input, fallbackHeight: 770) {
+        SettingsPane(tab: .input, fallbackHeight: 900) {
             Section {
                 LabeledContent("Local sensitivity") {
                     HStack {
@@ -755,6 +864,16 @@ private struct InputSettingsPane: View {
                 Text(SystemShortcutsSettingsText.header)
             } footer: {
                 SettingsCaption(SystemShortcutsSettingsText.footer)
+            }
+
+            Section {
+                ForEach(RemoteKeyboardAction.allCases) { action in
+                    RemoteKeyboardShortcutRow(action: action, preferences: preferences)
+                }
+            } header: {
+                Text(RemoteKeyboardActionsSettingsText.header)
+            } footer: {
+                SettingsCaption(RemoteKeyboardActionsSettingsText.footer)
             }
 
             Section {

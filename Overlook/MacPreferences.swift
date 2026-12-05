@@ -21,6 +21,7 @@ final class InputPreferences: ObservableObject {
         static let unacceleratedInput = "overlook.relativeMouseUnacceleratedInput"
         static let trackpadScrollSpeed = "overlook.input.trackpadScrollSpeed"
         static let sendsSystemShortcuts = "overlook.input.sendSystemShortcuts"
+        static let remoteKeyboardShortcuts = "overlook.input.remoteKeyboardShortcuts"
     }
 
     /// The range and step the Settings slider offers.
@@ -59,6 +60,14 @@ final class InputPreferences: ObservableObject {
         didSet { defaults.set(sendsSystemShortcuts, forKey: Keys.sendsSystemShortcuts) }
     }
 
+    /// The operator's shortcuts for Insert, Ctrl+Alt+Delete and paste while keys are going to
+    /// the target (`RemoteKeyboardShortcuts`). None unless recorded. Read on every key, so a
+    /// change applies at once in every window. Stored as a string, empty for none, so clearing
+    /// them syncs too.
+    @Published var remoteKeyboardShortcuts: RemoteKeyboardShortcuts {
+        didSet { defaults.set(remoteKeyboardShortcuts.storedString, forKey: Keys.remoteKeyboardShortcuts) }
+    }
+
     /// The app's, on this Mac's own defaults (the test host's suite when hosting the tests).
     static let shared = InputPreferences(defaults: AppEnvironment.defaults)
 
@@ -76,6 +85,7 @@ final class InputPreferences: ObservableObject {
         let speed = (defaults.object(forKey: Keys.trackpadScrollSpeed) as? Double) ?? 1.0
         trackpadScrollSpeed = min(max(speed, Self.trackpadScrollSpeedRange.lowerBound), Self.trackpadScrollSpeedRange.upperBound)
         sendsSystemShortcuts = defaults.bool(forKey: Keys.sendsSystemShortcuts)
+        remoteKeyboardShortcuts = RemoteKeyboardShortcuts(storedString: defaults.string(forKey: Keys.remoteKeyboardShortcuts))
     }
 }
 

@@ -50,7 +50,7 @@ struct SystemShortcutTapPolicyTests {
         preferences.sendsSystemShortcuts = true
         #expect(scratch.defaults.bool(forKey: "overlook.input.sendSystemShortcuts"))
         #expect(InputPreferences(defaults: scratch.defaults).sendsSystemShortcuts)
-        #expect(SettingsTab.input.storedKeys.last == InputPreferences.Keys.sendsSystemShortcuts)
+        #expect(SettingsTab.input.storedKeys.contains(InputPreferences.Keys.sendsSystemShortcuts))
     }
 
     @Test func theSettingsText() {

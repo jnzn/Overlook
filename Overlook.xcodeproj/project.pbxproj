@@ -107,6 +107,7 @@
 		01000039 /* RemotePaste.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003D /* RemotePaste.swift */; };
 		0A24F196B8C9BC6109DCF982 /* SnippetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A49E8A4D963A0C9CEC1C61 /* SnippetViews.swift */; };
 		B776B213354D2CE101ECE9A6 /* Snippets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 848B78E237549A4CF4DFADE9 /* Snippets.swift */; };
+		101AC318EDDAEF29187DF25A /* RemoteKeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C898A3B1147021D09A62041C /* RemoteKeyboardShortcuts.swift */; };
 		3B9053A631406BE05F469FEC /* PowerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBF13979D35527864ED6FB3A /* PowerViews.swift */; };
 		7CF57CDF88258A80D50A67CD /* TargetPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2897D8BCAB472961107ECDD /* TargetPower.swift */; };
 		32EE700228D3AE5BDC8C98CF /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = E60AC796C7B13F2AC917EC22 /* Notifications.swift */; };
@@ -124,6 +125,7 @@
 		01000115 /* SystemConfigWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000115 /* SystemConfigWriteTests.swift */; };
 		01000116 /* RemotePasteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000116 /* RemotePasteTests.swift */; };
 		A1E40BA53DFEEA73393BFFB9 /* SnippetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00CABF3576717CB834D097C /* SnippetTests.swift */; };
+		20A4E7B48772AC803EC97759 /* RemoteKeyboardShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EC0B58A30F4303D00D73BC8 /* RemoteKeyboardShortcutsTests.swift */; };
 		A4488E31B1C130A8EF437BD2 /* TargetPowerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6001CBD5945DCCB48FA600B /* TargetPowerTests.swift */; };
 		01000117 /* MouseJigglerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000117 /* MouseJigglerTests.swift */; };
 		01000170 /* FirmwareUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000170 /* FirmwareUpdateTests.swift */; };
@@ -285,6 +287,7 @@
 		0200003D /* RemotePaste.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePaste.swift; sourceTree = "<group>"; };
 		51A49E8A4D963A0C9CEC1C61 /* SnippetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetViews.swift; sourceTree = "<group>"; };
 		848B78E237549A4CF4DFADE9 /* Snippets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snippets.swift; sourceTree = "<group>"; };
+		C898A3B1147021D09A62041C /* RemoteKeyboardShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeyboardShortcuts.swift; sourceTree = "<group>"; };
 		EBF13979D35527864ED6FB3A /* PowerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerViews.swift; sourceTree = "<group>"; };
 		F2897D8BCAB472961107ECDD /* TargetPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetPower.swift; sourceTree = "<group>"; };
 		E60AC796C7B13F2AC917EC22 /* Notifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notifications.swift; sourceTree = "<group>"; };
@@ -302,6 +305,7 @@
 		02000115 /* SystemConfigWriteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemConfigWriteTests.swift; sourceTree = "<group>"; };
 		02000116 /* RemotePasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePasteTests.swift; sourceTree = "<group>"; };
 		E00CABF3576717CB834D097C /* SnippetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetTests.swift; sourceTree = "<group>"; };
+		2EC0B58A30F4303D00D73BC8 /* RemoteKeyboardShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeyboardShortcutsTests.swift; sourceTree = "<group>"; };
 		A6001CBD5945DCCB48FA600B /* TargetPowerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetPowerTests.swift; sourceTree = "<group>"; };
 		02000117 /* MouseJigglerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseJigglerTests.swift; sourceTree = "<group>"; };
 		02000170 /* FirmwareUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirmwareUpdateTests.swift; sourceTree = "<group>"; };
@@ -441,6 +445,7 @@
 				0200003D /* RemotePaste.swift */,
 				51A49E8A4D963A0C9CEC1C61 /* SnippetViews.swift */,
 				848B78E237549A4CF4DFADE9 /* Snippets.swift */,
+				C898A3B1147021D09A62041C /* RemoteKeyboardShortcuts.swift */,
 				EBF13979D35527864ED6FB3A /* PowerViews.swift */,
 				F2897D8BCAB472961107ECDD /* TargetPower.swift */,
 				E60AC796C7B13F2AC917EC22 /* Notifications.swift */,
@@ -493,6 +498,7 @@
 				02000115 /* SystemConfigWriteTests.swift */,
 				02000116 /* RemotePasteTests.swift */,
 				E00CABF3576717CB834D097C /* SnippetTests.swift */,
+				2EC0B58A30F4303D00D73BC8 /* RemoteKeyboardShortcutsTests.swift */,
 				A6001CBD5945DCCB48FA600B /* TargetPowerTests.swift */,
 				02000117 /* MouseJigglerTests.swift */,
 				02000170 /* FirmwareUpdateTests.swift */,
@@ -735,6 +741,7 @@
 				01000039 /* RemotePaste.swift in Sources */,
 				0A24F196B8C9BC6109DCF982 /* SnippetViews.swift in Sources */,
 				B776B213354D2CE101ECE9A6 /* Snippets.swift in Sources */,
+				101AC318EDDAEF29187DF25A /* RemoteKeyboardShortcuts.swift in Sources */,
 				3B9053A631406BE05F469FEC /* PowerViews.swift in Sources */,
 				7CF57CDF88258A80D50A67CD /* TargetPower.swift in Sources */,
 				32EE700228D3AE5BDC8C98CF /* Notifications.swift in Sources */,
@@ -784,6 +791,7 @@
 				01000115 /* SystemConfigWriteTests.swift in Sources */,
 				01000116 /* RemotePasteTests.swift in Sources */,
 				A1E40BA53DFEEA73393BFFB9 /* SnippetTests.swift in Sources */,
+				20A4E7B48772AC803EC97759 /* RemoteKeyboardShortcutsTests.swift in Sources */,
 				A4488E31B1C130A8EF437BD2 /* TargetPowerTests.swift in Sources */,
 				01000117 /* MouseJigglerTests.swift in Sources */,
 				01000170 /* FirmwareUpdateTests.swift in Sources */,
