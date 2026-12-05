@@ -368,7 +368,11 @@ To reach the BIOS or boot menu, click **Tap Del** on that popup (the arrow picks
 
 ### Send Ctrl+Alt+Delete
 
-**Keyboard › Send Ctrl+Alt+Delete** sends Ctrl+Alt+Delete to the target, for a Windows sign-in screen, say: Left Control, Left Alt and Delete (the forward delete key) go down in that order, are held briefly, and come up in reverse order, in line with every other key. It is greyed out unless the window is connected, and while it is view only. It has no shortcut.
+**Keyboard › Send Ctrl+Alt+Delete** sends Ctrl+Alt+Delete to the target, for a Windows sign-in screen, say: Left Control, Left Alt and Delete (the forward delete key) go down in that order, are held briefly, and come up in reverse order, in line with every other key. It is greyed out unless the window is connected, and while it is view only. It has no shortcut of its own; give it one under [Keyboard actions](#keyboard-actions).
+
+### Keyboard actions
+
+**Settings › Input › Keyboard actions** gives a shortcut of your own to **Send Insert** (a Mac keyboard has no Insert key), **Send Ctrl+Alt+Delete** and **Paste the Mac clipboard to the target**. They work while keys are going to the target, in every window and for every KVM, and sync between Macs with the other Input settings. Click an action's shortcut and press the combination, which needs `⌘`, `⌃` or `⌥`; Escape cancels and the ✕ clears it. None is set until you record it, so `⌘V` keeps going to the target unless you give it to paste. Overlook's own shortcuts can't be used. The shortcut's modifiers are let go on the target before the action, so it receives Insert or Ctrl+Alt+Delete alone.
 
 ### Snippets
 

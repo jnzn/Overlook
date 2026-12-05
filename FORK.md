@@ -35,17 +35,36 @@ Upstream commits covered by locnar's own implementation:
 - Send long pastes in sequential chunks (bc539b6): locnar's `RemotePaste`.
 - App icon (7caba1e): locnar's own icon kept.
 
+## Sync of 2026-12-05
+
+`locnar/main` (85b0709, 79 commits) merged with no conflicts. Then
+`upstream/main` (ee64355, 31 commits) was merged with every conflict resolved
+to locnar's side again. Upstream's changes that locnar's own code already
+covers: clean view (⌃⌘C), view only with window dragging, certificate pinning
+on first use, saved device passwords, rebuilding the HID socket after a drop,
+Tailscale through ATS, Return/Escape on connect sheets, and keeping a fitted
+window on screen.
+
+Ported by hand after the merge (one commit on top):
+
+- **Keyboard actions** (upstream PR #14, `RemoteKeyboardShortcuts.swift`):
+  shortcuts of your own for Insert, Ctrl+Alt+Delete and paste. Unlike
+  upstream, no action has a default (upstream sets ⌘V for paste; locnar keeps
+  ⌘V for the target), the shortcuts live in `InputPreferences` and sync, and
+  Overlook's own chords (`InputManager.InterceptedChord`) are reserved.
+
 ## To port from upstream (not in locnar)
 
 Port these only with Xcode available to build and test them.
 
-- [ ] **Window Size menu** (a0d1c0b, upstream PR #18): presets relative to the
-      video size. Upstream's `WindowSizeMenu.swift` assumes one window; locnar
-      has a `ConsoleSession` per window and its own `fitWindowToGuest()`.
+- [x] **Window Size menu** (a0d1c0b, upstream PR #18): locnar added its own
+      (2607634, Window › Window Size, 0.5× to 2× and Fit to Screen).
 - [ ] **Per-device paste keyboard layout** (dd95752, upstream PR #13): a
       Settings picker that overrides the keymap used for ⌘V paste. locnar
-      currently uses the KVM's own configured keymap (`RemotePaste.swift`).
-- [ ] **Paste Failed alert** (part of dd95752): shows the error when a paste fails.
+      still uses the KVM's own configured keymap (`RemotePaste.swift`), which
+      its KVM settings panel can change.
+- [x] **Paste Failed alert** (part of dd95752): locnar reports a failed paste
+      as a macOS notification instead (`Notifications.swift`, typing failed).
 
 ## Build
 
