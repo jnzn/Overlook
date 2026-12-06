@@ -90,12 +90,12 @@ Then on the laptop:
 
 ```sh
 scp macstudio:Desktop/Overlook.zip /tmp/
-rm -rf ~/Applications/Overlook.app
-ditto -x -k /tmp/Overlook.zip ~/Applications/
+rm -rf /Applications/Overlook.app
+ditto -x -k /tmp/Overlook.zip /Applications/
 ```
 
-The notarized upstream v1.0.0 was removed from `/Applications` on 2026-12-05, so
-only the fork is installed. Re-download it from rcawston/Overlook releases if needed.
+The fork is installed in `/Applications`. The notarized upstream v1.0.0 was
+removed on 2026-12-05; re-download it from rcawston/Overlook releases if needed.
 
 ## App icon (2026-12-05)
 
