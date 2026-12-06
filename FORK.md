@@ -94,7 +94,8 @@ rm -rf ~/Applications/Overlook.app
 ditto -x -k /tmp/Overlook.zip ~/Applications/
 ```
 
-The notarized upstream v1.0.0 stays in `/Applications` as a fallback.
+The notarized upstream v1.0.0 was removed from `/Applications` on 2026-12-05, so
+only the fork is installed. Re-download it from rcawston/Overlook releases if needed.
 
 ## App icon (2026-12-05)
 
