@@ -95,3 +95,11 @@ ditto -x -k /tmp/Overlook.zip ~/Applications/
 ```
 
 The notarized upstream v1.0.0 stays in `/Applications` as a fallback.
+
+## App icon (2026-12-05)
+
+The fork has its own icon (a screen with a lens, dark tile, cyan), so it is
+easy to tell from the notarized upstream app in the Dock. The tile was cut out
+of a 1024 px render onto a transparent canvas at the macOS grid (824 px tile,
+100 px margin, soft shadow) and exported at every size in
+`Overlook/Assets.xcassets/AppIcon.appiconset`.
