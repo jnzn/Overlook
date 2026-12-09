@@ -1068,6 +1068,17 @@ struct OnePasswordItemTests {
         #expect(OnePasswordItem(reference: "") == nil)
     }
 
+    @Test func anItemIDAloneIsAnItemInAnyVault() {
+        let item = OnePasswordItem(reference: " abcdefghijklmnopqrstuvwx12 ")
+        #expect(item?.vault == nil)
+        #expect(item?.item == "abcdefghijklmnopqrstuvwx12")
+        #expect(item?.reference == "abcdefghijklmnopqrstuvwx12")
+        #expect(item?.arguments == ["abcdefghijklmnopqrstuvwx12"])
+        #expect(OnePasswordItem(reference: "op://Vault/Item")?.arguments == ["Item", "--vault", "Vault"])
+        #expect(OnePasswordItem(reference: "abcdefghijklmnopqrstuvwx1") == nil)
+        #expect(OnePasswordItem(reference: "abcdefghijklmnopqrstuvwx1-") == nil)
+    }
+
     @Test func aLinkIsKeptPerDeviceAndCanBeTakenOff() {
         let scratch = ScratchDefaults()
         let links = OnePasswordLinks(defaults: scratch.defaults)

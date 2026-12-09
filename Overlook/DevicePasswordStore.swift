@@ -56,19 +56,26 @@ enum DevicePasswordStore {
 
 // MARK: - 1Password
 
-/// A 1Password item a KVM signs in with: `op://<vault>/<item>`, the vault and item by name or id.
-/// Its password field is the KVM's password, and its one-time password, when it has one, the
-/// code a KVM with two-factor sign-in asks for.
+/// A 1Password item a KVM signs in with: `op://<vault>/<item>`, the vault and item by name or id,
+/// or the item's id alone (the 26 letters and digits 1Password shows as its UUID). Its password
+/// field is the KVM's password, and its one-time password, when it has one, the code a KVM with
+/// two-factor sign-in asks for.
 struct OnePasswordItem: Hashable, Sendable {
-    let vault: String
+    /// Nil for an item given by id alone, which `op` finds in any vault.
+    let vault: String?
     let item: String
 
-    static let prompt = "op://Vault/Item"
+    static let prompt = "op://Vault/Item or item UUID"
 
-    /// Reads `op://<vault>/<item>`, spaces around it taken off. Nil for anything else, a field
-    /// after the item included: the item is named, and the fields are the ones above.
+    /// Reads `op://<vault>/<item>` or an item id, spaces around it taken off. Nil for anything
+    /// else, a field after the item included: the item is named, and the fields are the ones above.
     init?(reference: String) {
         let text = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isItemID(text) {
+            vault = nil
+            item = text.lowercased()
+            return
+        }
         guard text.hasPrefix("op://") else { return nil }
         let parts = text.dropFirst("op://".count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }
@@ -79,7 +86,15 @@ struct OnePasswordItem: Hashable, Sendable {
         self.item = item
     }
 
-    var reference: String { "op://\(vault)/\(item)" }
+    var reference: String { vault.map { "op://\($0)/\(item)" } ?? item }
+
+    /// The `op item get` arguments that pick out the item.
+    var arguments: [String] { [item] + (vault.map { ["--vault", $0] } ?? []) }
+
+    /// A 1Password item id: 26 lowercase letters and digits (upper case read too).
+    static func isItemID(_ text: String) -> Bool {
+        text.count == 26 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
 }
 
 /// Which 1Password item each saved KVM signs in with, kept on this Mac and keyed by the KVM's id,
@@ -179,22 +194,11 @@ struct OnePasswordCLI: OnePasswordReading {
         }
         let environment = Self.environment(ProcessInfo.processInfo.environment, serviceAccountToken: Self.savedServiceAccountToken())
         // The password first: through the app, it is the read that waits for the approval prompt.
-        let password: String
-        do {
-            password = try await Self.run(op, ["read", "\(item.reference)/password"], environment: environment)
-        } catch Failure.failed(let message) {
-            // DIAGNOSTIC (temporary): what op saw, with its debug output.
-            let debug = (try? await Self.run(op, ["whoami", "--debug"], environment: environment)) ?? ""
-            var extra = debug
-            if extra.isEmpty {
-                do { _ = try await Self.run(op, ["whoami", "--debug"], environment: environment) } catch Failure.failed(let m) { extra = m } catch {}
-            }
-            throw Failure.failed(message + "\n--- op whoami --debug ---\n" + extra)
-        }
+        let password = try await Self.run(op, ["item", "get"] + item.arguments + ["--fields", "label=password", "--reveal"], environment: environment)
         guard !password.isEmpty else { throw Failure.failed("the item has no password") }
         var code: String?
         if withCode {
-            code = try await Self.run(op, ["item", "get", item.item, "--vault", item.vault, "--otp"], environment: environment)
+            code = try await Self.run(op, ["item", "get"] + item.arguments + ["--otp"], environment: environment)
         }
         return OnePasswordCredentials(password: password, code: code)
     }
@@ -286,7 +290,7 @@ struct OnePasswordCLI: OnePasswordReading {
         if timedOut.value { throw Failure.timedOut }
         guard exitedNormally, exitCode == 0 else {
             let message = (String(data: errorData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure.failed(String(message.prefix(4000)))
+            throw Failure.failed(String(message.prefix(300)))
         }
         return (String(data: outputData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
