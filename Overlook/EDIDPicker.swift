@@ -170,7 +170,7 @@ struct FitThisMacControls: View {
     @Binding var mode: FitThisMac.Mode
 
     static let pointsCaption = "Points: no scaling on the target, 60 Hz."
-    static let pixelsCaption = "Pixels – Sharp: Retina detail at up to 30 Hz. Pixels – Smooth: largest size at 60 Hz. "
+    static let pixelsCaption = "Pixels – Sharp: Retina detail at up to 30 Hz. Pixels – Smooth: largest size at 50 or 60 Hz. "
         + "Pixel sizes need display scaling (about 200%) on the target."
     static let screenCaption = "Sizes are worked out for this window's screen. Choosing one makes the target re-detect its display."
 

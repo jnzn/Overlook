@@ -81,9 +81,11 @@ struct VideoSurfaceView: View {
                 if let videoView = webRTCManager.videoView {
                     VideoViewRepresentable(
                         videoView: videoView,
-                        videoRect: placement == .fit
-                            ? nil
-                            : VideoSelectionGeometry.contentRect(viewSize: geometry.size, videoSize: currentVideoSize(), placement: placement),
+                        // Always the picture's own rect, letterboxed when scaled to fit: the
+                        // drawing layer's aspect gravity is not kept by AppKit (it stretched a
+                        // 16:9 picture over a 16:10 full screen on the Air, 2026-12-08), and the
+                        // pointer is mapped through this same rect.
+                        videoRect: VideoSelectionGeometry.contentRect(viewSize: geometry.size, videoSize: currentVideoSize(), placement: placement),
                         scalingFilter: placement.scalingFilter,
                         // View only: a drag on the video moves the window. OCR mode and the box
                         // tools keep the pointer for themselves, as they do otherwise.

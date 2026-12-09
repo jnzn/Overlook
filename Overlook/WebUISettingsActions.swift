@@ -801,6 +801,8 @@ extension WebUISettingsActions {
             return
         }
         guard let edid = EDIDCatalog.resolvedEdid(forID: id) else { return }
+        let label = EDIDCatalog.options.first(where: { $0.id == id })?.label ?? id
+        webRTCManager.log.notice(.device, "EDID preset chosen: \(label)")
         model.selectedEdidOption = id
         Task { await applyEdid(edid) }
     }
@@ -823,9 +825,17 @@ extension WebUISettingsActions {
     func applyFit(_ target: FitThisMacTarget) async -> Bool {
         fitThisMac?.recompute()
         guard let fit = fitThisMac?.fit(target) else {
+            webRTCManager.log.warning(.device, "Fit this Mac: no \(target.label.lowercased()) size for this screen")
             recordError("Fit this Mac: no \(target.label.lowercased()) size for this screen")
             syncEdidSelectionFromCurrent()
             return false
+        }
+        if let fitThisMac, let areas = fitThisMac.areas {
+            let area = areas.measuredArea(target, mode: fitThisMac.mode)
+            webRTCManager.log.notice(
+                .device,
+                "Fit this Mac chosen: \(target.label), \(fitThisMac.mode.label), area \(area.width)x\(area.height) → \(fit.width)x\(fit.height) at \(fit.refreshHz) Hz (\(String(format: "%.2f", fit.pixelClockMHz)) MHz, \(String(format: "%.1f", fit.timing.hFrequencyKHz)) kHz)"
+            )
         }
         do {
             return await applyEdid(try Self.edidHex(for: fit))
@@ -845,19 +855,60 @@ extension WebUISettingsActions {
         guard !trimmed.isEmpty else { return false }
 
         model.isApplyingEdid = true
+        let log = webRTCManager.log
+        let sent = EDIDPreferredTiming(hex: trimmed)
+        log.notice(.device, "EDID sending to the KVM: \(sent?.summary ?? "preferred timing unreadable")")
+        logVideoState("before the EDID change")
 
         do {
             try await client.setEDID(trimmed)
             let updated = try await client.getEDID()
+            let readBack = EDIDPreferredTiming(hex: updated)
+            if normalizedEdid(updated) == normalizedEdid(trimmed) {
+                log.info(.device, "EDID read back from the KVM matches what was sent")
+            } else {
+                log.warning(.device, "EDID read back from the KVM differs from what was sent: \(readBack?.summary ?? "preferred timing unreadable")")
+            }
             model.currentEdid = updated
             syncEdidSelectionFromCurrent()
             model.isApplyingEdid = false
+            // The target re-reads the EDID and picks a mode on its own time; what the KVM then
+            // captures, and what the Mac decodes, is what tells a good mode from a bad one.
+            let actions = self
+            Task { @MainActor in
+                for delay in [3, 10] {
+                    try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                    actions.logVideoState("\(delay) s after the EDID change")
+                }
+            }
             return true
         } catch {
             model.isApplyingEdid = false
+            log.error(.device, "EDID change failed: \(error)")
             recordError("Failed to apply EDID: \(error)")
             return false
         }
+    }
+
+    /// One line with what the KVM reports of its HDMI input and what this Mac decodes, for
+    /// telling an EDID mode the KVM cannot capture from one it can.
+    func logVideoState(_ when: String) {
+        let snapshot = webRTCManager.telemetry.snapshot
+        let online: String
+        switch snapshot.hdmiOnline {
+        case true?: online = "online"
+        case false?: online = "offline"
+        case nil: online = "unknown"
+        }
+        let resolution = snapshot.hdmiResolution ?? "?"
+        let captured = snapshot.hdmiCapturedFps.map(String.init) ?? "?"
+        let desired = snapshot.hdmiDesiredFps.map(String.init) ?? "?"
+        let decoded = webRTCManager.videoSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"
+        let fps = snapshot.videoFps.map(String.init) ?? "?"
+        webRTCManager.log.notice(
+            .device,
+            "Video \(when): KVM HDMI \(online) at \(resolution), captured \(captured) fps (desired \(desired)); Mac decodes \(decoded) at \(fps) fps"
+        )
     }
 }
 
