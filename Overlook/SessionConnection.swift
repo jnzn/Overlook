@@ -25,6 +25,8 @@ final class SessionConnection: ObservableObject {
     private let reach: (KVMDevice) async -> Bool
     /// The HTTP client a connect signs in with.
     private let makeClient: (KVMDevice, SessionLog?) throws -> GLKVMClient
+    /// Where a sign-in reads the 1Password item a device is linked to.
+    private let onePassword: OnePasswordReading
     private var cancellables = Set<AnyCancellable>()
 
     /// The catalog's certificate pins, as its credential store is the catalog's: the app's
@@ -38,11 +40,13 @@ final class SessionConnection: ObservableObject {
         catalog: KVMDeviceManager,
         log: SessionLog? = nil,
         reach: @escaping (KVMDevice) async -> Bool = { await SessionConnection.isReachable($0) },
-        makeClient: ((KVMDevice, SessionLog?) throws -> GLKVMClient)? = nil
+        makeClient: ((KVMDevice, SessionLog?) throws -> GLKVMClient)? = nil,
+        onePassword: OnePasswordReading = OnePasswordCLI()
     ) {
         self.catalog = catalog
         self.log = log
         self.reach = reach
+        self.onePassword = onePassword
         let trustStore = catalog.trustStore
         self.makeClient = makeClient ?? { try GLKVMClient(device: $0, log: $1, trustStore: trustStore) }
 
@@ -130,11 +134,18 @@ final class SessionConnection: ObservableObject {
             // With two-factor sign-in on, the code goes after the password, and a saved password
             // alone cannot sign in: the window asks for the code.
             let twoFactor = await Self.asksForTwoFactorCode(client)
-            let code = Self.validCode(twoFactorCode)
+
+            // Without a typed password, a device linked to a 1Password item signs in with the
+            // item's password and, with two-factor on, its current code. When the item cannot be
+            // read the connect goes on as if there were no link.
+            let fromOnePassword = typedPassword == nil
+                ? await readOnePassword(for: finalDevice, withCode: twoFactor && Self.validCode(twoFactorCode) == nil)
+                : nil
+            let code = Self.validCode(twoFactorCode) ?? Self.validCode(fromOnePassword?.code)
 
             // Without a typed password fall back to one saved for the device, so an expired token
             // logs back in without a prompt.
-            let provided = typedPassword
+            let provided = typedPassword ?? fromOnePassword?.password
             // A password belongs to the device, so one saved under any of its addresses will do.
             let saved = provided == nil ? catalog.savedPassword(for: finalDevice) : nil
             guard let candidate = provided ?? saved?.password else {
@@ -150,7 +161,7 @@ final class SessionConnection: ObservableObject {
 
                 // Through the catalog's credential store: the login keychain in the app, under
                 // the same service and account as always, and memory under the test host.
-                if provided != nil, savePassword {
+                if typedPassword != nil, savePassword {
                     catalog.credentials.setPassword(candidate, host: finalDevice.host, port: finalDevice.port)
                 }
 
@@ -231,6 +242,20 @@ final class SessionConnection: ObservableObject {
         updated.authToken = token
         catalog.updateDevice(updated)
         return updated
+    }
+
+    /// The password, and the code when `withCode`, from the 1Password item `device` is linked to;
+    /// nil when it has none or the item cannot be read (logged).
+    private func readOnePassword(for device: KVMDevice, withCode: Bool) async -> OnePasswordCredentials? {
+        guard let item = catalog.onePasswordLinks.item(deviceID: device.id) else { return nil }
+        do {
+            let credentials = try await onePassword.credentials(for: item, withCode: withCode)
+            log?.notice(.device, "Signing in with the password\(withCode ? " and code" : "") from 1Password")
+            return credentials
+        } catch {
+            log?.warning(.device, "Could not read the 1Password item: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     /// Whether the device has two-factor sign-in on. False when it cannot say (older firmware
