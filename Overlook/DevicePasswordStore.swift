@@ -53,3 +53,154 @@ enum DevicePasswordStore {
         SecItemDelete(baseQuery(host: host, port: port) as CFDictionary)
     }
 }
+
+// MARK: - 1Password
+
+/// A 1Password item a KVM signs in with: `op://<vault>/<item>`, the vault and item by name or id.
+/// Its password field is the KVM's password, and its one-time password, when it has one, the
+/// code a KVM with two-factor sign-in asks for.
+struct OnePasswordItem: Hashable, Sendable {
+    let vault: String
+    let item: String
+
+    static let prompt = "op://Vault/Item"
+
+    /// Reads `op://<vault>/<item>`, spaces around it taken off. Nil for anything else, a field
+    /// after the item included: the item is named, and the fields are the ones above.
+    init?(reference: String) {
+        let text = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("op://") else { return nil }
+        let parts = text.dropFirst("op://".count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let vault = parts[0].trimmingCharacters(in: .whitespaces)
+        let item = parts[1].trimmingCharacters(in: .whitespaces)
+        guard !vault.isEmpty, !item.isEmpty else { return nil }
+        self.vault = vault
+        self.item = item
+    }
+
+    var reference: String { "op://\(vault)/\(item)" }
+}
+
+/// Which 1Password item each saved KVM signs in with, kept on this Mac and keyed by the KVM's id,
+/// as `SlowTypingPreferences` keeps its choice. Only the reference is kept, never a secret.
+final class OnePasswordLinks {
+    nonisolated static let defaultsKey = "overlook.onepassword_item.v1"
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    private var links: [String: String] {
+        (defaults.dictionary(forKey: Self.defaultsKey) as? [String: String]) ?? [:]
+    }
+
+    func item(deviceID: String) -> OnePasswordItem? {
+        links[deviceID].flatMap(OnePasswordItem.init(reference:))
+    }
+
+    /// Nil takes the link off.
+    func setItem(_ item: OnePasswordItem?, deviceID: String) {
+        var links = links
+        guard links[deviceID] != item?.reference else { return }
+        links[deviceID] = item?.reference
+        defaults.set(links, forKey: Self.defaultsKey)
+    }
+}
+
+/// What a 1Password item gave for one sign-in.
+struct OnePasswordCredentials: Equatable, Sendable {
+    let password: String
+    /// The current one-time code; nil when it was not asked for.
+    let code: String?
+}
+
+/// Where a sign-in reads a 1Password item: the `op` command in the app, a stand-in under a test.
+protocol OnePasswordReading: Sendable {
+    func credentials(for item: OnePasswordItem, withCode: Bool) async throws -> OnePasswordCredentials
+}
+
+/// Reads an item with the 1Password CLI, through the 1Password app's CLI integration: the app
+/// asks the operator to allow Overlook once per launch. Nothing is cached here.
+struct OnePasswordCLI: OnePasswordReading {
+    enum Failure: Error, LocalizedError, Equatable {
+        case notInstalled
+        case failed(String)
+        case timedOut
+
+        var errorDescription: String? {
+            switch self {
+            case .notInstalled: return "The 1Password CLI (op) is not installed"
+            case .failed(let message): return "op: \(message)"
+            case .timedOut: return "op did not answer in time"
+            }
+        }
+    }
+
+    static let searchPaths = ["/opt/homebrew/bin/op", "/usr/local/bin/op", "/usr/bin/op"]
+    /// Long enough for the operator to answer 1Password's approval prompt.
+    static let timeout: TimeInterval = 90
+
+    func credentials(for item: OnePasswordItem, withCode: Bool) async throws -> OnePasswordCredentials {
+        guard let op = Self.searchPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw Failure.notInstalled
+        }
+        // The password first: it is the read that waits for the approval prompt.
+        let password = try await Self.run(op, ["read", "\(item.reference)/password"])
+        guard !password.isEmpty else { throw Failure.failed("the item has no password") }
+        var code: String?
+        if withCode {
+            code = try await Self.run(op, ["item", "get", item.item, "--vault", item.vault, "--otp"])
+        }
+        return OnePasswordCredentials(password: password, code: code)
+    }
+
+    /// Runs `op` with `arguments` and returns its output, trimmed. A service-account token in the
+    /// environment would make `op` sign in as that account instead of through the app, so it is
+    /// taken out.
+    private static func run(_ path: String, _ arguments: [String]) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            var environment = ProcessInfo.processInfo.environment
+            environment.removeValue(forKey: "OP_SERVICE_ACCOUNT_TOKEN")
+            process.environment = environment
+            let output = Pipe()
+            let errors = Pipe()
+            process.standardOutput = output
+            process.standardError = errors
+            process.standardInput = FileHandle.nullDevice
+
+            // Set by the timeout before it stops the process, read once the process has ended.
+            final class Flag: @unchecked Sendable { var value = false }
+            let timedOut = Flag()
+            let timeoutItem = DispatchWorkItem {
+                guard process.isRunning else { return }
+                timedOut.value = true
+                process.terminate()
+            }
+            process.terminationHandler = { process in
+                timeoutItem.cancel()
+                let out = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let err = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                if timedOut.value {
+                    continuation.resume(throwing: Failure.timedOut)
+                } else if process.terminationStatus == 0 {
+                    continuation.resume(returning: out.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    let message = err.trimmingCharacters(in: .whitespacesAndNewlines)
+                    continuation.resume(throwing: Failure.failed(String(message.prefix(200))))
+                }
+            }
+            do {
+                try process.run()
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
+            } catch {
+                continuation.resume(throwing: Failure.failed(error.localizedDescription))
+            }
+        }
+    }
+}

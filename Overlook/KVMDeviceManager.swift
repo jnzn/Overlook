@@ -163,6 +163,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     private let scanLog: ConnectionLogging
     let credentials: DeviceCredentialStore
     let trustStore: DeviceTrustStore
+    /// Which 1Password item each saved device signs in with, kept in `defaults`.
+    let onePasswordLinks: OnePasswordLinks
 
     /// The parameters are for tests, which hand in a scratch defaults suite, an in-memory
     /// credential store and a trust store of their own. The app takes the defaults: `.standard`
@@ -176,6 +178,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     ) {
         self.defaults = defaults
         self.credentials = credentials
+        self.onePasswordLinks = OnePasswordLinks(defaults: defaults)
         self.trustStore = trustStore
         self.discovery = discovery
         self.scanLog = scanLog

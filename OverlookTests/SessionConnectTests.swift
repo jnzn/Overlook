@@ -923,3 +923,174 @@ struct ConnectionTrustStoreTests {
         #expect(stub.requests(to: "/api/auth/check").count == 1)
     }
 }
+
+/// A 1Password item read under a test: what it gives, or the error it throws, and what was asked.
+final class FakeOnePassword: OnePasswordReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private let answer: Result<OnePasswordCredentials, Error>
+    private var _requests: [(item: OnePasswordItem, withCode: Bool)] = []
+
+    init(_ answer: Result<OnePasswordCredentials, Error>) {
+        self.answer = answer
+    }
+
+    var requests: [(item: OnePasswordItem, withCode: Bool)] { lock.withLock { _requests } }
+
+    func credentials(for item: OnePasswordItem, withCode: Bool) async throws -> OnePasswordCredentials {
+        lock.withLock { _requests.append((item, withCode)) }
+        let credentials = try answer.get()
+        return OnePasswordCredentials(password: credentials.password, code: withCode ? credentials.code : nil)
+    }
+}
+
+/// A device linked to a 1Password item signs in with the item when its token is turned down,
+/// and falls back to the saved password and the prompt when the item cannot be read.
+@MainActor
+@Suite("Connect with 1Password")
+struct ConnectOnePasswordTests {
+    let scratch = ScratchDefaults()
+    let credentials = FakeCredentialStore()
+    let catalog: KVMDeviceManager
+    static let item = OnePasswordItem(reference: "op://Test Vault/Test KVM")!
+
+    init() {
+        catalog = Fixtures.catalog(scratch, credentials: credentials)
+    }
+
+    struct Unreadable: Error {}
+
+    func makeConnection(_ onePassword: FakeOnePassword) -> SessionConnection {
+        SessionConnection(
+            catalog: catalog,
+            reach: { _ in true },
+            makeClient: { device, log in
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [StubURLProtocol.self]
+                return try GLKVMClient(
+                    host: device.host,
+                    port: device.port,
+                    authToken: device.authToken.isEmpty ? nil : device.authToken,
+                    log: log,
+                    sessionConfiguration: configuration
+                )
+            },
+            onePassword: onePassword
+        )
+    }
+
+    func linkedDevice(host: String) -> KVMDevice {
+        let device = Fixtures.device(id: "saved-linked", host: host)
+        catalog.onePasswordLinks.setItem(Self.item, deviceID: device.id)
+        return device
+    }
+
+    @Test func aLinkedDeviceSignsInWithTheItemsPasswordAndSavesNothing() async throws {
+        let stub = ConnectPasswordTests.device(acceptingPassword: "from-1password")
+        let onePassword = FakeOnePassword(.success(OnePasswordCredentials(password: "from-1password", code: "111111")))
+
+        let connected = try await makeConnection(onePassword).connectToDevice(linkedDevice(host: stub.host), savePassword: true)
+
+        #expect(connected.authToken == "fresh-token")
+        #expect(onePassword.requests.map(\.item) == [Self.item])
+        #expect(onePassword.requests.map(\.withCode) == [false])
+        #expect(credentials.savedPasswords.isEmpty)
+    }
+
+    @Test func withTwoFactorOnTheItemsCodeGoesAfterItsPassword() async throws {
+        let stub = ConnectPasswordTests.device(twoFactorPassword: "from-1password", code: "123456")
+        let onePassword = FakeOnePassword(.success(OnePasswordCredentials(password: "from-1password", code: "123456")))
+
+        let connected = try await makeConnection(onePassword).connectToDevice(linkedDevice(host: stub.host))
+
+        #expect(connected.authToken == "fresh-token")
+        #expect(onePassword.requests.map(\.withCode) == [true])
+    }
+
+    @Test func aTypedPasswordWinsAndTheItemIsNotRead() async throws {
+        let stub = ConnectPasswordTests.device(acceptingPassword: "typed")
+        let onePassword = FakeOnePassword(.success(OnePasswordCredentials(password: "from-1password", code: nil)))
+
+        _ = try await makeConnection(onePassword).connectToDevice(linkedDevice(host: stub.host), password: "typed")
+
+        #expect(onePassword.requests.isEmpty)
+    }
+
+    @Test func anUnreadableItemFallsBackToTheSavedPassword() async throws {
+        let stub = ConnectPasswordTests.device(acceptingPassword: "saved")
+        credentials.passwords[FakeCredentialStore.key(host: stub.host, port: 443)] = "saved"
+
+        let connected = try await makeConnection(FakeOnePassword(.failure(Unreadable()))).connectToDevice(linkedDevice(host: stub.host))
+
+        #expect(connected.authToken == "fresh-token")
+    }
+
+    @Test func anUnreadableItemWithNothingSavedAsksForThePassword() async {
+        let stub = ConnectPasswordTests.device(acceptingPassword: "right")
+        await #expect(throws: KVMError.authenticationFailed) {
+            try await makeConnection(FakeOnePassword(.failure(Unreadable()))).connectToDevice(linkedDevice(host: stub.host))
+        }
+    }
+
+    @Test func aWrongPasswordInTheItemAsksAndLeavesASavedOneAlone() async {
+        let stub = ConnectPasswordTests.device(acceptingPassword: "right")
+        let key = FakeCredentialStore.key(host: stub.host, port: 443)
+        credentials.passwords[key] = "right"
+
+        await #expect(throws: KVMError.authenticationFailed) {
+            try await makeConnection(FakeOnePassword(.success(OnePasswordCredentials(password: "wrong", code: nil))))
+                .connectToDevice(linkedDevice(host: stub.host))
+        }
+        #expect(credentials.deletedPasswords.isEmpty)
+    }
+
+    @Test func anUnlinkedDeviceNeverReadsAnItem() async {
+        let stub = ConnectPasswordTests.device(acceptingPassword: "right")
+        let onePassword = FakeOnePassword(.success(OnePasswordCredentials(password: "right", code: nil)))
+        await #expect(throws: KVMError.authenticationFailed) {
+            try await makeConnection(onePassword).connectToDevice(Fixtures.device(id: "saved-other", host: stub.host))
+        }
+        #expect(onePassword.requests.isEmpty)
+    }
+}
+
+@MainActor
+@Suite("1Password items")
+struct OnePasswordItemTests {
+    @Test func anItemIsAVaultAndAnItem() {
+        let item = OnePasswordItem(reference: "  op://Private/My KVM  ")
+        #expect(item?.vault == "Private")
+        #expect(item?.item == "My KVM")
+        #expect(item?.reference == "op://Private/My KVM")
+        #expect(OnePasswordItem(reference: "op://Private") == nil)
+        #expect(OnePasswordItem(reference: "op://Private/My KVM/password") == nil)
+        #expect(OnePasswordItem(reference: "op:///My KVM") == nil)
+        #expect(OnePasswordItem(reference: "Private/My KVM") == nil)
+        #expect(OnePasswordItem(reference: "") == nil)
+    }
+
+    @Test func aLinkIsKeptPerDeviceAndCanBeTakenOff() {
+        let scratch = ScratchDefaults()
+        let links = OnePasswordLinks(defaults: scratch.defaults)
+        let item = OnePasswordItem(reference: "op://Vault/Item")!
+        #expect(OnePasswordLinks.defaultsKey == "overlook.onepassword_item.v1")
+        links.setItem(item, deviceID: "saved-a")
+        #expect(links.item(deviceID: "saved-a") == item)
+        #expect(links.item(deviceID: "saved-b") == nil)
+        #expect(scratch.defaults.dictionary(forKey: OnePasswordLinks.defaultsKey) as? [String: String] == ["saved-a": "op://Vault/Item"])
+        links.setItem(nil, deviceID: "saved-a")
+        #expect(links.item(deviceID: "saved-a") == nil)
+    }
+
+    @Test func theEditSheetSavesOnlyAnItemThatReads() {
+        let model = DeviceEditModel(device: Fixtures.device(), onePasswordItem: OnePasswordItem(reference: "op://Vault/Item"))
+        #expect(model.onePasswordReference == "op://Vault/Item")
+        #expect(model.canSave)
+        model.onePasswordReference = "Vault/Item"
+        #expect(model.onePasswordProblem != nil)
+        #expect(!model.canSave)
+        model.onePasswordReference = "  "
+        #expect(model.onePasswordProblem == nil)
+        #expect(model.onePasswordItem == nil)
+        #expect(model.canSave)
+    }
+}

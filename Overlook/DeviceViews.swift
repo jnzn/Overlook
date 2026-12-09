@@ -266,6 +266,9 @@ final class DeviceEditModel: ObservableObject {
     /// "Always type slowly to this KVM": every paste and snippet to it goes with `slow=true`.
     /// Kept on this Mac (`SlowTypingPreferences`), not on the KVM; Save writes it.
     @Published var alwaysTypesSlowly: Bool
+    /// The 1Password item the KVM signs in with, as typed (`op://Vault/Item`); empty for none.
+    /// Kept on this Mac (`OnePasswordLinks`), not on the KVM; Save writes it.
+    @Published var onePasswordReference: String
 
     let device: KVMDevice
     /// The saved device other than this one that has an address, if any.
@@ -273,14 +276,32 @@ final class DeviceEditModel: ObservableObject {
 
     static let namePrompt = "Leave empty to show the address"
     static let typeSlowlyTitle = "Always type slowly to this KVM"
+    static let onePasswordCaption = "When the KVM asks to sign in again, Overlook reads this item's password and one-time code with the 1Password CLI. Kept on this Mac."
 
-    init(device: KVMDevice, alwaysTypesSlowly: Bool = false, owner: @escaping (DeviceAddress) -> KVMDevice? = { _ in nil }) {
+    init(
+        device: KVMDevice,
+        alwaysTypesSlowly: Bool = false,
+        onePasswordItem: OnePasswordItem? = nil,
+        owner: @escaping (DeviceAddress) -> KVMDevice? = { _ in nil }
+    ) {
         self.device = device
         self.owner = owner
         name = device.nickname ?? ""
         addresses = device.addresses
         selection = nil
         self.alwaysTypesSlowly = alwaysTypesSlowly
+        onePasswordReference = onePasswordItem?.reference ?? ""
+    }
+
+    private var onePasswordText: String { onePasswordReference.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The item Save links the KVM to; nil for none (the field empty) or for text that does not read.
+    var onePasswordItem: OnePasswordItem? { OnePasswordItem(reference: onePasswordText) }
+
+    /// Why the 1Password field cannot be saved; nil when it is empty or reads.
+    var onePasswordProblem: String? {
+        guard !onePasswordText.isEmpty, onePasswordItem == nil else { return nil }
+        return "Type the item as \(OnePasswordItem.prompt)."
     }
 
     /// `−` removes the selected address, never the last one.
@@ -289,7 +310,7 @@ final class DeviceEditModel: ObservableObject {
         return addresses.count > 1 && addresses.contains(selection)
     }
 
-    var canSave: Bool { !addresses.isEmpty && !isAddingAddress }
+    var canSave: Bool { !addresses.isEmpty && !isAddingAddress && onePasswordProblem == nil }
 
     /// What Save writes: the nickname (nil shows the address) and the addresses in order.
     var result: (nickname: String?, addresses: [DeviceAddress]) {
@@ -468,6 +489,24 @@ struct DeviceEditSheet: View {
             Toggle(DeviceEditModel.typeSlowlyTitle, isOn: $model.alwaysTypesSlowly)
                 .toggleStyle(.checkbox)
                 .help("Every paste and snippet to this KVM is typed more slowly, for BIOS and boot screens that drop keys typed at full speed. Kept on this Mac.")
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("1Password Item")
+                    .font(.subheadline)
+                TextField("1Password Item", text: $model.onePasswordReference, prompt: Text(OnePasswordItem.prompt))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.body.monospaced())
+                if let problem = model.onePasswordProblem {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else {
+                    Text(DeviceEditModel.onePasswordCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
 
             // Opens Overlook and connects to this KVM, from Shortcuts, a script or a browser.
             if let link = model.link {
