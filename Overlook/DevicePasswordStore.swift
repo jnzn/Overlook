@@ -202,43 +202,92 @@ struct OnePasswordCLI: OnePasswordReading {
     /// Runs `op` with `arguments` in `environment` and returns its output, trimmed.
     private static func run(_ path: String, _ arguments: [String], environment: [String: String]) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.environment = environment
-            let output = Pipe()
-            let errors = Pipe()
-            process.standardOutput = output
-            process.standardError = errors
-            process.standardInput = FileHandle.nullDevice
-
-            // Set by the timeout before it stops the process, read once the process has ended.
-            final class Flag: @unchecked Sendable { var value = false }
-            let timedOut = Flag()
-            let timeoutItem = DispatchWorkItem {
-                guard process.isRunning else { return }
-                timedOut.value = true
-                process.terminate()
-            }
-            process.terminationHandler = { process in
-                timeoutItem.cancel()
-                let out = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                let err = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                if timedOut.value {
-                    continuation.resume(throwing: Failure.timedOut)
-                } else if process.terminationStatus == 0 {
-                    continuation.resume(returning: out.trimmingCharacters(in: .whitespacesAndNewlines))
-                } else {
-                    let message = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                    continuation.resume(throwing: Failure.failed(String(message.prefix(4000))))
-                }
-            }
-            do {
-                try process.run()
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
-            } catch {
-                continuation.resume(throwing: Failure.failed(error.localizedDescription))
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try spawnAndWait(path, arguments, environment: environment) })
             }
         }
+    }
+
+    /// `responsibility_spawnattrs_setdisclaim`, looked up at run time: a private call (Terminal and
+    /// other apps that start tools use it) that makes the started process responsible for itself.
+    /// Without it macOS checks Overlook's permissions for what `op` does, and refuses `op` the
+    /// 1Password app's settings in its group container, so `op` finds no accounts. With it the
+    /// check is on `op`, which 1Password signs. Nil when the call is not there.
+    private typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    private static let disclaim: Disclaim? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { return nil }
+        return unsafeBitCast(symbol, to: Disclaim.self)
+    }()
+
+    /// Starts `op` responsible for itself, with standard input from /dev/null and its output and
+    /// errors read here, and waits for it; stopped after `timeout`.
+    private static func spawnAndWait(_ path: String, _ arguments: [String], environment: [String: String]) throws -> String {
+        var outFDs: [Int32] = [-1, -1]
+        var errFDs: [Int32] = [-1, -1]
+        guard pipe(&outFDs) == 0, pipe(&errFDs) == 0 else { throw Failure.failed("could not make a pipe") }
+
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, outFDs[1], 1)
+        posix_spawn_file_actions_adddup2(&actions, errFDs[1], 2)
+        for fd in outFDs + errFDs { posix_spawn_file_actions_addclose(&actions, fd) }
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        _ = disclaim?(&attributes, 1)
+
+        let argv = ([path] + arguments).map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
+        close(outFDs[1])
+        close(errFDs[1])
+        guard spawned == 0 else {
+            close(outFDs[0])
+            close(errFDs[0])
+            throw Failure.failed(String(cString: strerror(spawned)))
+        }
+
+        // Set by the timeout before it stops op, read once op has ended.
+        final class Flag: @unchecked Sendable { var value = false }
+        let timedOut = Flag()
+        let timeoutItem = DispatchWorkItem {
+            timedOut.value = true
+            kill(pid, SIGTERM)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
+
+        // Both read at once, so neither pipe fills while the other is waited on.
+        let errorHandle = FileHandle(fileDescriptor: errFDs[0], closeOnDealloc: true)
+        var errorData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            errorData = errorHandle.readDataToEndOfFile()
+            group.leave()
+        }
+        let outputData = FileHandle(fileDescriptor: outFDs[0], closeOnDealloc: true).readDataToEndOfFile()
+        group.wait()
+
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+        timeoutItem.cancel()
+
+        let exitedNormally = (status & 0x7f) == 0
+        let exitCode = (status >> 8) & 0xff
+        if timedOut.value { throw Failure.timedOut }
+        guard exitedNormally, exitCode == 0 else {
+            let message = (String(data: errorData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure.failed(String(message.prefix(4000)))
+        }
+        return (String(data: outputData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
