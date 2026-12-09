@@ -122,8 +122,10 @@ protocol OnePasswordReading: Sendable {
     func credentials(for item: OnePasswordItem, withCode: Bool) async throws -> OnePasswordCredentials
 }
 
-/// Reads an item with the 1Password CLI, through the 1Password app's CLI integration: the app
-/// asks the operator to allow Overlook once per launch. Nothing is cached here.
+/// Reads an item with the 1Password CLI. With a service-account token in the login keychain
+/// (`serviceAccountKeychainService`) `op` signs in as that account, and 1Password's app plays no
+/// part; without one it goes through the app's CLI integration, which asks the operator to allow
+/// Overlook once per launch. Nothing read is cached here.
 struct OnePasswordCLI: OnePasswordReading {
     enum Failure: Error, LocalizedError, Equatable {
         case notInstalled
@@ -143,30 +145,66 @@ struct OnePasswordCLI: OnePasswordReading {
     /// Long enough for the operator to answer 1Password's approval prompt.
     static let timeout: TimeInterval = 90
 
+    /// The keychain item (generic password, any account) that holds a service-account token.
+    static let serviceAccountKeychainService = (Bundle.main.bundleIdentifier ?? "Overlook") + ".op-service-account"
+
+    /// The service-account token saved for Overlook, if any.
+    static func savedServiceAccountToken() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceAccountKeychainService,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty
+        else { return nil }
+        return token
+    }
+
+    /// The environment `op` runs with: the app's own, with `token` as the service account, or
+    /// with none so `op` goes through the 1Password app.
+    static func environment(_ base: [String: String], serviceAccountToken token: String?) -> [String: String] {
+        var environment = base
+        environment["OP_SERVICE_ACCOUNT_TOKEN"] = token
+        return environment
+    }
+
     func credentials(for item: OnePasswordItem, withCode: Bool) async throws -> OnePasswordCredentials {
         guard let op = Self.searchPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw Failure.notInstalled
         }
-        // The password first: it is the read that waits for the approval prompt.
-        let password = try await Self.run(op, ["read", "\(item.reference)/password"])
+        let environment = Self.environment(ProcessInfo.processInfo.environment, serviceAccountToken: Self.savedServiceAccountToken())
+        // The password first: through the app, it is the read that waits for the approval prompt.
+        let password: String
+        do {
+            password = try await Self.run(op, ["read", "\(item.reference)/password"], environment: environment)
+        } catch Failure.failed(let message) {
+            // DIAGNOSTIC (temporary): what op saw, with its debug output.
+            let debug = (try? await Self.run(op, ["whoami", "--debug"], environment: environment)) ?? ""
+            var extra = debug
+            if extra.isEmpty {
+                do { _ = try await Self.run(op, ["whoami", "--debug"], environment: environment) } catch Failure.failed(let m) { extra = m } catch {}
+            }
+            throw Failure.failed(message + "\n--- op whoami --debug ---\n" + extra)
+        }
         guard !password.isEmpty else { throw Failure.failed("the item has no password") }
         var code: String?
         if withCode {
-            code = try await Self.run(op, ["item", "get", item.item, "--vault", item.vault, "--otp"])
+            code = try await Self.run(op, ["item", "get", item.item, "--vault", item.vault, "--otp"], environment: environment)
         }
         return OnePasswordCredentials(password: password, code: code)
     }
 
-    /// Runs `op` with `arguments` and returns its output, trimmed. A service-account token in the
-    /// environment would make `op` sign in as that account instead of through the app, so it is
-    /// taken out.
-    private static func run(_ path: String, _ arguments: [String]) async throws -> String {
+    /// Runs `op` with `arguments` in `environment` and returns its output, trimmed.
+    private static func run(_ path: String, _ arguments: [String], environment: [String: String]) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = arguments
-            var environment = ProcessInfo.processInfo.environment
-            environment.removeValue(forKey: "OP_SERVICE_ACCOUNT_TOKEN")
             process.environment = environment
             let output = Pipe()
             let errors = Pipe()
@@ -192,7 +230,7 @@ struct OnePasswordCLI: OnePasswordReading {
                     continuation.resume(returning: out.trimmingCharacters(in: .whitespacesAndNewlines))
                 } else {
                     let message = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                    continuation.resume(throwing: Failure.failed(String(message.prefix(200))))
+                    continuation.resume(throwing: Failure.failed(String(message.prefix(4000))))
                 }
             }
             do {

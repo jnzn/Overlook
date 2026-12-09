@@ -1081,6 +1081,16 @@ struct OnePasswordItemTests {
         #expect(links.item(deviceID: "saved-a") == nil)
     }
 
+    @Test func aSavedServiceAccountTokenIsHandedToOpAndNoneLeavesItToTheApp() {
+        let base = ["HOME": "/Users/someone", "OP_SERVICE_ACCOUNT_TOKEN": "from-the-environment"]
+        let withToken = OnePasswordCLI.environment(base, serviceAccountToken: "saved-token")
+        #expect(withToken["OP_SERVICE_ACCOUNT_TOKEN"] == "saved-token")
+        #expect(withToken["HOME"] == "/Users/someone")
+        let without = OnePasswordCLI.environment(base, serviceAccountToken: nil)
+        #expect(without["OP_SERVICE_ACCOUNT_TOKEN"] == nil)
+        #expect(without["HOME"] == "/Users/someone")
+    }
+
     @Test func theEditSheetSavesOnlyAnItemThatReads() {
         let model = DeviceEditModel(device: Fixtures.device(), onePasswordItem: OnePasswordItem(reference: "op://Vault/Item"))
         #expect(model.onePasswordReference == "op://Vault/Item")
