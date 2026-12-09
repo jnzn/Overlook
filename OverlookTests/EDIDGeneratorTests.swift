@@ -340,3 +340,34 @@ struct EDIDGeneratorTests {
         #expect(try EDIDGenerator.detailedTiming(largest, imageWidthMM: 1016, imageHeightMM: 572).count == 18)
     }
 }
+
+/// The preferred-timing decoder the connection log uses for every EDID change.
+@Suite("EDID preferred timing")
+struct EDIDPreferredTimingTests {
+    @Test func readsGLiNetsOwn2560x1440Preset() throws {
+        let hex = try #require(EDIDCatalog.resolvedEdid(forID: "E2560x1440"))
+        let timing = try #require(EDIDPreferredTiming(hex: hex))
+        #expect(timing.width == 2560)
+        #expect(timing.height == 1440)
+        #expect(timing.pixelClockKHz == 241_500)
+        #expect(!timing.interlaced)
+        #expect(timing.summary.hasPrefix("2560x1440 @ 59.95"))
+    }
+
+    @Test func readsBackWhatTheGeneratorWrites() throws {
+        let generated = try EDIDGenerator.make(width: 2560, height: 1584, refreshHz: 60)
+        let timing = try #require(EDIDPreferredTiming(hex: generated.hex))
+        let expected = CVTReducedBlanking(width: 2560, height: 1584, refreshHz: 60)
+        #expect(timing.width == 2560)
+        #expect(timing.height == 1584)
+        #expect(timing.pixelClockKHz == expected.pixelClockKHz)
+        #expect(timing.hTotal == expected.hTotal)
+        #expect(timing.vTotal == expected.vTotal)
+    }
+
+    @Test func rejectsWhatIsNotAnEDID() {
+        #expect(EDIDPreferredTiming(hex: "") == nil)
+        #expect(EDIDPreferredTiming(hex: "00 11 22") == nil)
+        #expect(EDIDPreferredTiming(bytes: [UInt8](repeating: 0, count: 128)) == nil)
+    }
+}

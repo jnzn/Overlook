@@ -219,6 +219,39 @@ final class ConnectionPreferences: ObservableObject {
     }
 }
 
+// MARK: - Display
+
+/// How console windows use this Mac's display.
+@MainActor
+final class DisplayPreferences: ObservableObject {
+    enum Keys {
+        static let alwaysFullScreen = "overlook.display.alwaysFullScreen"
+        static let nativePixelsInFullScreen = "overlook.display.nativePixelsInFullScreen"
+    }
+
+    /// Every console window goes into macOS full screen as it opens. Off unless turned on.
+    @Published var alwaysFullScreen: Bool {
+        didSet { defaults.set(alwaysFullScreen, forKey: Keys.alwaysFullScreen) }
+    }
+
+    /// While Overlook is in front in full screen, its display runs at exactly twice the panel's
+    /// size in points, so a Pixels – Sharp stream lands on the panel 1:1 (`NativeDisplayMode`).
+    /// Off unless turned on.
+    @Published var nativePixelsInFullScreen: Bool {
+        didSet { defaults.set(nativePixelsInFullScreen, forKey: Keys.nativePixelsInFullScreen) }
+    }
+
+    static let shared = DisplayPreferences(defaults: AppEnvironment.defaults)
+
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        alwaysFullScreen = defaults.bool(forKey: Keys.alwaysFullScreen)
+        nativePixelsInFullScreen = defaults.bool(forKey: Keys.nativePixelsInFullScreen)
+    }
+}
+
 // MARK: - Snippets
 
 /// Keyboard › Type Snippet's snippets: one list for every KVM, in Settings › Snippets' order. The

@@ -145,6 +145,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Hosting the tests, the app adds no status item and leaves Xcode in front.
         guard !AppEnvironment.isHostingTests else { return }
 
+        NativeDisplayModeController.shared.start()
+
         menuBarAgent = MenuBarAgent(
             registry: sessionRegistry,
             showMainWindow: { [weak self] in

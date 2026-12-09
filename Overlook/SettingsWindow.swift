@@ -308,12 +308,13 @@ private struct SettingsCaption: View {
 
 private struct GeneralSettingsPane: View {
     @ObservedObject var connection: ConnectionPreferences
+    @ObservedObject var display: DisplayPreferences = .shared
     let notifications: NotificationPreferences
     let sync: SettingsSync?
     @AppStorage(AppAppearance.key) private var appAppearance: String = AppAppearance.system.rawValue
 
     var body: some View {
-        SettingsPane(tab: .general, fallbackHeight: sync == nil ? 470 : 730) {
+        SettingsPane(tab: .general, fallbackHeight: sync == nil ? 590 : 850) {
             Section {
                 Picker("App appearance", selection: $appAppearance) {
                     ForEach(AppAppearance.allCases) { appearance in
@@ -331,6 +332,15 @@ private struct GeneralSettingsPane: View {
                     .help("After each connect, and each automatic reconnect of the keyboard and mouse link, Overlook presses and releases Shift on the target once. Not sent when Keyboard Control is off on the device.")
             } footer: {
                 SettingsCaption("Sends one Shift key press after each connect. Off by default.")
+            }
+
+            Section {
+                Toggle("Always open in full screen", isOn: $display.alwaysFullScreen)
+                    .help("Each console window goes into macOS full screen as it opens.")
+                Toggle("Native pixels in full screen", isOn: $display.nativePixelsInFullScreen)
+                    .help("While Overlook is in front in full screen, this Mac's display switches to the mode drawn at exactly the panel's own pixels (on a 13-inch MacBook Air: looks like 1280×832). Your own display setting comes back as soon as you leave full screen, switch apps or quit. The screen blanks for a moment on each switch.")
+            } footer: {
+                SettingsCaption("Native pixels pairs with Fit this Mac › Full screen in Pixels – Sharp: one Windows pixel per screen pixel, nothing rescaled.")
             }
 
             NotificationsSettingsSection(preferences: notifications)

@@ -2407,7 +2407,8 @@ class InputManager: ObservableObject {
         }
         if after.hdmiOnline == true,
            let old = before.hdmiResolution, let new = after.hdmiResolution, old != new {
-            self.log.notice(.device, "Target HDMI resolution changed: \(old) → \(new)")
+            let fps = after.hdmiCapturedFps.map { ", captured \($0) fps" } ?? ""
+            self.log.notice(.device, "Target HDMI resolution changed: \(old) → \(new)\(fps)")
         }
     }
 

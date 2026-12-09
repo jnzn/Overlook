@@ -189,6 +189,46 @@ private struct ConsoleWindowAttachment: NSViewRepresentable {
             if window.isKeyWindow {
                 registry.sessionDidBecomeKey(session)
             }
+            enterFullScreenIfAlwaysOn(window)
+        }
+
+        /// Settings › General › Always full screen: the window goes full screen as it opens, once
+        /// it is on screen (a window still being set up does not take the request).
+        ///
+        /// A window macOS reopens already in full screen (quit in full screen, restored at launch)
+        /// went in before Overlook's delegate was there to ask for the auto-hiding menu bar and
+        /// toolbar (`FullScreenPresentation`): the menu bar stays, and the window sits below it.
+        /// Seen on the Air on 2026-12-08: window 1280x803 on a 1280x832 screen, menu bar auto-hide
+        /// not in effect. Such a window leaves full screen and comes back, so the delegate is asked.
+        private func enterFullScreenIfAlwaysOn(_ window: NSWindow) {
+            guard !AppEnvironment.isHostingTests else { return }
+            if window.styleMask.contains(.fullScreen) {
+                reenterFullScreen(window)
+                return
+            }
+            guard DisplayPreferences.shared.alwaysFullScreen else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak window] in
+                guard let window, window.isVisible, !window.styleMask.contains(.fullScreen) else { return }
+                window.collectionBehavior.insert(.fullScreenPrimary)
+                window.toggleFullScreen(nil)
+            }
+        }
+
+        private func reenterFullScreen(_ window: NSWindow) {
+            ConnectionLog.shared.notice(.lifecycle, "Window reopened in full screen without Overlook's auto-hiding menu bar; leaving and entering full screen again")
+            var token: NSObjectProtocol?
+            token = NotificationCenter.default.addObserver(
+                forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main
+            ) { [weak window] _ in
+                if let token { NotificationCenter.default.removeObserver(token) }
+                MainActor.assumeIsolated {
+                    window?.toggleFullScreen(nil)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak window] in
+                guard let window, window.styleMask.contains(.fullScreen) else { return }
+                window.toggleFullScreen(nil)
+            }
         }
 
         private func windowIsClosing() {

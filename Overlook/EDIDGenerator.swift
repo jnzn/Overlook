@@ -436,3 +436,51 @@ extension FitThisMac {
 extension FitThisMac.Fit {
     var detail: String { FitThisMac.detail(width: width, height: height, refreshHz: refreshHz) }
 }
+
+/// The preferred mode any EDID asks the target for: its first detailed timing descriptor (bytes
+/// 54–71), decoded for the connection log, so what a preset or Fit this Mac entry really asks of
+/// the KVM's HDMI input can be read next to what the KVM then reports.
+struct EDIDPreferredTiming: Equatable {
+    let width: Int
+    let height: Int
+    let hBlank: Int
+    let vBlank: Int
+    let pixelClockKHz: Int
+    let interlaced: Bool
+
+    var hTotal: Int { width + hBlank }
+    var vTotal: Int { height + vBlank }
+    var refreshHz: Double { Double(pixelClockKHz) * 1000 / Double(hTotal * vTotal) }
+    var lineRateKHz: Double { Double(pixelClockKHz) / Double(hTotal) }
+
+    /// Reads hex in the catalog's form (any whitespace between bytes).
+    init?(hex: String) {
+        let tokens = hex.split(whereSeparator: { $0.isWhitespace })
+        let bytes = tokens.compactMap { $0.count == 2 ? UInt8($0, radix: 16) : nil }
+        guard bytes.count == tokens.count else { return nil }
+        self.init(bytes: bytes)
+    }
+
+    init?(bytes: [UInt8]) {
+        guard bytes.count >= 128,
+              bytes.prefix(8).elementsEqual([0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]) else { return nil }
+        let d = Array(bytes[54..<72])
+        let clock = Int(d[0]) | Int(d[1]) << 8
+        guard clock > 0 else { return nil }
+        pixelClockKHz = clock * 10
+        width = Int(d[2]) | Int(d[4] >> 4) << 8
+        hBlank = Int(d[3]) | Int(d[4] & 0x0f) << 8
+        height = Int(d[5]) | Int(d[7] >> 4) << 8
+        vBlank = Int(d[6]) | Int(d[7] & 0x0f) << 8
+        interlaced = d[17] & 0x80 != 0
+        guard width > 0, height > 0 else { return nil }
+    }
+
+    /// `2560x1584 @ 59.977 Hz, 265.75 MHz pixel clock, 97.7 kHz line rate (total 2720x1629)`.
+    var summary: String {
+        let hz = String(format: "%.3f", refreshHz)
+        let mhz = String(format: "%.2f", Double(pixelClockKHz) / 1000)
+        let khz = String(format: "%.1f", lineRateKHz)
+        return "\(width)x\(height)\(interlaced ? "i" : "") @ \(hz) Hz, \(mhz) MHz pixel clock, \(khz) kHz line rate (total \(hTotal)x\(vTotal))"
+    }
+}

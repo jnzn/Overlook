@@ -44,6 +44,7 @@
 		0100001C /* StatusBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001B /* StatusBarView.swift */; };
 		0100001D /* CoreAudioDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001C /* CoreAudioDevices.swift */; };
 		01ADC001 /* AudioDeviceSwitching.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02ADC001 /* AudioDeviceSwitching.swift */; };
+		01NDM001 /* NativeDisplayMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02NDM001 /* NativeDisplayMode.swift */; };
 		0100001E /* WebRTCAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001D /* WebRTCAudioDevice.swift */; };
 		0100001F /* WebRTCFactoryBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 02000021 /* WebRTCFactoryBuilder.m */; };
 		01000020 /* DeviceTrustStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000022 /* DeviceTrustStore.swift */; };
@@ -102,6 +103,7 @@
 		01000036 /* AudioPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003A /* AudioPreferences.swift */; };
 		0100010E /* AudioRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200010E /* AudioRoutingTests.swift */; };
 		01ADC002 /* AudioDeviceSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02ADC002 /* AudioDeviceSwitchTests.swift */; };
+		01NDM002 /* NativeDisplayModeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02NDM002 /* NativeDisplayModeTests.swift */; };
 		0100010F /* ConnectionLogTaggingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200010F /* ConnectionLogTaggingTests.swift */; };
 		01000038 /* StatusMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003C /* StatusMenuModel.swift */; };
 		082988558CF354091F4CC150 /* ScreenThumbnails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */; };
@@ -219,6 +221,7 @@
 		0200001B /* StatusBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarView.swift; sourceTree = "<group>"; };
 		0200001C /* CoreAudioDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioDevices.swift; sourceTree = "<group>"; };
 		02ADC001 /* AudioDeviceSwitching.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDeviceSwitching.swift; sourceTree = "<group>"; };
+		02NDM001 /* NativeDisplayMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDisplayMode.swift; sourceTree = "<group>"; };
 		0200001D /* WebRTCAudioDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRTCAudioDevice.swift; sourceTree = "<group>"; };
 		0200001E /* RTCAudioDeviceShim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RTCAudioDeviceShim.h; sourceTree = "<group>"; };
 		0200001F /* Overlook-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Overlook-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -284,6 +287,7 @@
 		0200003A /* AudioPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPreferences.swift; sourceTree = "<group>"; };
 		0200010E /* AudioRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRoutingTests.swift; sourceTree = "<group>"; };
 		02ADC002 /* AudioDeviceSwitchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDeviceSwitchTests.swift; sourceTree = "<group>"; };
+		02NDM002 /* NativeDisplayModeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDisplayModeTests.swift; sourceTree = "<group>"; };
 		0200010F /* ConnectionLogTaggingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLogTaggingTests.swift; sourceTree = "<group>"; };
 		0200003C /* StatusMenuModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModel.swift; sourceTree = "<group>"; };
 		8AB1DCB9DD2F9541DEF86D73 /* ScreenThumbnails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenThumbnails.swift; sourceTree = "<group>"; };
@@ -421,6 +425,7 @@
 				02000006 /* WebRTCManager.swift */,
 				0200001C /* CoreAudioDevices.swift */,
 				02ADC001 /* AudioDeviceSwitching.swift */,
+				02NDM001 /* NativeDisplayMode.swift */,
 				0200001D /* WebRTCAudioDevice.swift */,
 				0200002B /* MediaCaptureHub.swift */,
 				0200002C /* SessionRecorder.swift */,
@@ -559,6 +564,7 @@
 				0200010F /* ConnectionLogTaggingTests.swift */,
 				0200010E /* AudioRoutingTests.swift */,
 				02ADC002 /* AudioDeviceSwitchTests.swift */,
+				02NDM002 /* NativeDisplayModeTests.swift */,
 			);
 			path = OverlookTests;
 			sourceTree = "<group>";
@@ -722,6 +728,7 @@
 				01000006 /* WebRTCManager.swift in Sources */,
 				0100001D /* CoreAudioDevices.swift in Sources */,
 				01ADC001 /* AudioDeviceSwitching.swift in Sources */,
+				01NDM001 /* NativeDisplayMode.swift in Sources */,
 				0100001E /* WebRTCAudioDevice.swift in Sources */,
 				01000029 /* MediaCaptureHub.swift in Sources */,
 				0100002A /* SessionRecorder.swift in Sources */,
@@ -854,6 +861,7 @@
 				0100010F /* ConnectionLogTaggingTests.swift in Sources */,
 				0100010E /* AudioRoutingTests.swift in Sources */,
 				01ADC002 /* AudioDeviceSwitchTests.swift in Sources */,
+				01NDM002 /* NativeDisplayModeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
