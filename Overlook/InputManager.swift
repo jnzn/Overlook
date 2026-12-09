@@ -268,6 +268,10 @@ class InputManager: ObservableObject {
     private var pendingCommandKeyCode: UInt16?
     private var activeCommandKeyCode: UInt16?
     private var commandKeySentToRemote: Bool = false
+    /// Whether the ⌘ being held back was used here (one of Overlook's ⌘ chords or a remote keyboard
+    /// action) or with a click: its release then sends nothing. A ⌘ pressed and let go on its own
+    /// is a tap of the target's Windows/Super key, which opens the Start menu on Windows.
+    private var pendingCommandWasUsed: Bool = false
     private var suppressedKeyUps: Set<UInt16> = []
 
     /// Keys pressed on the target and not yet released, by kvmd key name. Released when capture
@@ -688,6 +692,8 @@ class InputManager: ObservableObject {
         if isDown {
             // ⌃⌥-click is the target's: letting go of ⌃⌥ after it does not release the pointer.
             pointerRelease.otherInputPressed()
+            // ⌘-click: letting go of ⌘ afterwards is not a tap of it.
+            if pendingCommandKeyCode != nil { pendingCommandWasUsed = true }
         }
 
         if isRelativeMouseMode {
@@ -1172,7 +1178,20 @@ class InputManager: ObservableObject {
                     pendingCommandKeyCode = keyCode
                     activeCommandKeyCode = nil
                     commandKeySentToRemote = false
+                    pendingCommandWasUsed = false
                     return
+                }
+
+                // ⌘ alone, pressed and let go with nothing else: one tap of it on the target.
+                if !commandKeySentToRemote, !pendingCommandWasUsed,
+                   let pending = pendingCommandKeyCode,
+                   let ws = glkvmWebSocketClient,
+                   let metaKey = glkvmKeyForMacKeyCode(pending) {
+                    bootKeys.operatorPressedKey()
+                    enqueueHIDCommand(label: "command tap") {
+                        try await ws.sendHidKey(key: metaKey, state: true)
+                        try await ws.sendHidKey(key: metaKey, state: false)
+                    }
                 }
 
                 if commandKeySentToRemote {
@@ -1372,6 +1391,7 @@ class InputManager: ObservableObject {
         pendingCommandKeyCode = activeCommandKeyCode ?? pendingCommandKeyCode
         activeCommandKeyCode = nil
         commandKeySentToRemote = false
+        pendingCommandWasUsed = true
     }
 
     private func clearPendingCommandKey() {
