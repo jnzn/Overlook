@@ -86,12 +86,13 @@ struct CVTReducedBlanking: Equatable {
 /// preferred mode is exactly the size and refresh asked for, so the KVM's target renders that size.
 ///
 /// Base block:
-/// - Manufacturer "OVL", a code not in the PNP ID registry, so no real vendor is claimed.
-/// - Product code `(width / 16) << 8 | (height / 16)`; serial number `width << 20 | height << 8 | refresh`.
-///   Each mode is a different monitor to the target, so it does not reuse settings saved for another.
+/// - The one `MonitorIdentity` every EDID Overlook sends carries (SAM, one product code, one
+///   serial, the name "SAMSUNG"), whatever its size: the target sees the same Samsung monitor at
+///   every resolution. Until 2026-12-17 the code was "OVL", the name "OVL WxH", and the product
+///   code and serial followed the size; `FittedEDID` still recognises those.
 /// - EDID 1.3, the version HDMI requires alongside its vendor-specific block (GL.iNet's own
 ///   presets are 1.3 too).
-/// - Made in week 48 of 2026. Digital input (1.3 has no colour-depth or interface bits). Screen
+/// - Digital input (1.3 has no colour-depth or interface bits). Screen
 ///   size worked out at a nominal 96 DPI (a 0×0 size can upset software that works out a DPI from it).
 /// - Features: RGB colour display, sRGB default colour space, first detailed timing preferred,
 ///   no GTF. sRGB chromaticity; gamma 2.2.
@@ -100,7 +101,7 @@ struct CVTReducedBlanking: Equatable {
 ///   timings 1920×1200, 1920×1080, 1680×1050, 1600×900, 1440×900, 1280×1024, 1280×800 and
 ///   1280×720 at 60 Hz.
 /// - Descriptors: the preferred mode (CVT-RB), range limits covering every listed mode, the name
-///   "OVL WxH", and a dummy descriptor.
+///   "SAMSUNG", and a dummy descriptor.
 ///
 /// CTA-861 extension (revision 3): underscan and basic audio flags; a video data block with the
 /// CTA modes 1080p60, 720p60 and 640×480p60 where they fit; LPCM 2-channel audio at 32/44.1/48 kHz
@@ -126,9 +127,8 @@ enum EDIDGenerator {
     static let minHeight = 480
     static let maxWidth = 3840
     static let maxHeight = 2160
-    static let manufacturerID = "OVL"
-    static let manufactureWeek = 48
-    static let manufactureYear = 2026
+    /// The manufacturer code Overlook's EDIDs carried before they said SAM.
+    static let legacyManufacturerID = "OVL"
     static let nominalDPI = 96
 
     /// A generated EDID.
@@ -220,16 +220,7 @@ enum EDIDGenerator {
     private static func baseBlock(timing: CVTReducedBlanking, dtd: [UInt8], fallbacks: [Fallback]) -> [UInt8] {
         var block: [UInt8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]
 
-        let letters = manufacturerID.unicodeScalars.map { UInt16($0.value - 64) }
-        let manufacturer = letters[0] << 10 | letters[1] << 5 | letters[2]
-        block += [UInt8(manufacturer >> 8), UInt8(manufacturer & 0xff)]
-
-        let product = UInt16(timing.width / 16) << 8 | UInt16(timing.height / 16)
-        block += [UInt8(product & 0xff), UInt8(product >> 8)]
-        let serial = UInt32(timing.width) << 20 | UInt32(timing.height) << 8 | UInt32(timing.requestedRefreshHz)
-        block += [0, 8, 16, 24].map { UInt8((serial >> $0) & 0xff) }
-
-        block += [UInt8(manufactureWeek), UInt8(manufactureYear - 1990)]
+        block += MonitorIdentity.vendorAndProductBytes
         block += [0x01, 0x03] // EDID 1.3
         block += [0x80] // digital input
         block += [UInt8(centimetres(timing.width)), UInt8(centimetres(timing.height))]
@@ -254,7 +245,7 @@ enum EDIDGenerator {
 
         block += dtd
         block += rangeLimits(timing: timing, fallbacks: fallbacks)
-        block += textDescriptor(tag: 0xfc, text: "\(manufacturerID) \(timing.width)x\(timing.height)")
+        block += textDescriptor(tag: 0xfc, text: MonitorIdentity.name)
         block += [0x00, 0x00, 0x00, 0x10] + [UInt8](repeating: 0, count: 14) // dummy descriptor
         block += [1] // one extension block
         block.append(checksum(block))
@@ -291,9 +282,15 @@ enum EDIDGenerator {
                 0x00, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20]
     }
 
+    /// A three-letter PNP ID packed as EDID bytes 8–9 hold it (big-endian, five bits a letter).
+    static func pnpCode(_ id: String) -> UInt16 {
+        let letters = id.unicodeScalars.map { UInt16($0.value - 64) }
+        return letters[0] << 10 | letters[1] << 5 | letters[2]
+    }
+
     /// A text descriptor: up to 13 ASCII characters, ended by a line feed and padded with
     /// spaces when shorter.
-    private static func textDescriptor(tag: UInt8, text: String) -> [UInt8] {
+    static func textDescriptor(tag: UInt8, text: String) -> [UInt8] {
         var body = Array(text.utf8.prefix(13))
         if body.count < 13 {
             body.append(0x0a)
@@ -357,7 +354,7 @@ enum EDIDGenerator {
 
     // MARK: - Helpers
 
-    private static func checksum(_ bytes: [UInt8]) -> UInt8 {
+    static func checksum(_ bytes: [UInt8]) -> UInt8 {
         0 &- bytes.reduce(UInt8(0), &+)
     }
 
@@ -373,8 +370,12 @@ enum EDIDGenerator {
     }
 }
 
-/// One of Overlook's own EDIDs, as read back from the device: manufacturer OVL, and the size and
-/// refresh of its preferred timing. Nil for any other EDID (a catalog preset, a pasted one).
+/// One of Overlook's own EDIDs, as read back from the device, and the size and refresh of its
+/// preferred timing. Nil for any other EDID (a catalog preset, a pasted one, a real monitor's).
+///
+/// Every EDID Overlook sends carries `MonitorIdentity`, the catalog presets included, so an EDID
+/// is a fitted one when it carries that identity and is not one of the presets. One made before
+/// 2026-12-17 says OVL, which no real vendor uses, and is taken on that alone.
 struct FittedEDID: Equatable {
     let width: Int
     let height: Int
@@ -398,9 +399,8 @@ struct FittedEDID: Equatable {
     init?(bytes: [UInt8]) {
         guard bytes.count >= 128,
               bytes.prefix(8).elementsEqual([0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]) else { return nil }
-        let letters = EDIDGenerator.manufacturerID.unicodeScalars.map { UInt16($0.value - 64) }
-        let ours = letters[0] << 10 | letters[1] << 5 | letters[2]
-        guard UInt16(bytes[8]) << 8 | UInt16(bytes[9]) == ours else { return nil }
+        let isLegacy = UInt16(bytes[8]) << 8 | UInt16(bytes[9]) == EDIDGenerator.pnpCode(EDIDGenerator.legacyManufacturerID)
+        guard isLegacy || (MonitorIdentity.isCarried(by: bytes) && !EDIDCatalog.isPreset(bytes)) else { return nil }
 
         let dtd = Array(bytes[54..<72])
         let clockKHz = (Int(dtd[0]) | Int(dtd[1]) << 8) * 10
@@ -482,5 +482,81 @@ struct EDIDPreferredTiming: Equatable {
         let mhz = String(format: "%.2f", Double(pixelClockKHz) / 1000)
         let khz = String(format: "%.1f", lineRateKHz)
         return "\(width)x\(height)\(interlaced ? "i" : "") @ \(hz) Hz, \(mhz) MHz pixel clock, \(khz) kHz line rate (total \(hTotal)x\(vTotal))"
+    }
+}
+
+/// The one monitor the KVM's HDMI input shows the target, whichever EDID is applied: Overlook's
+/// generated ones and every catalog preset. Each EDID keeps its own timings; only who made the
+/// monitor, which model and unit it is, and its name change. One identity means the target sees
+/// a single Samsung monitor change resolution, rather than a new monitor for each EDID.
+///
+/// The target files per-monitor settings (scaling, colour profile, arrangement) under this
+/// identity, so they now carry across resolutions instead of being kept per resolution.
+enum MonitorIdentity {
+    /// Samsung's PNP ID.
+    static let manufacturerID = "SAM"
+    static let productCode: UInt16 = 0x7262
+    static let serialNumber: UInt32 = 0x3053_4E48
+    /// The serial-number text descriptor (0xff), where an EDID has one.
+    static let serialText = "HNTX500123"
+    /// The monitor name descriptor (0xfc): what the target calls the display and its HDMI audio.
+    static let name = "SAMSUNG"
+    static let manufactureWeek = 48
+    static let manufactureYear = 2026
+
+    /// Bytes 8–17 of a base block: manufacturer, product code, serial, week and year.
+    static var vendorAndProductBytes: [UInt8] {
+        let manufacturer = EDIDGenerator.pnpCode(manufacturerID)
+        return [UInt8(manufacturer >> 8), UInt8(manufacturer & 0xff),
+                UInt8(productCode & 0xff), UInt8(productCode >> 8)]
+            + [0, 8, 16, 24].map { UInt8((serialNumber >> $0) & 0xff) }
+            + [UInt8(manufactureWeek), UInt8(manufactureYear - 1990)]
+    }
+
+    /// Whether `bytes` (an EDID) says this manufacturer, product code and serial.
+    static func isCarried(by bytes: [UInt8]) -> Bool {
+        bytes.count >= 128 && Array(bytes[8..<16]) == Array(vendorAndProductBytes[0..<8])
+    }
+
+    /// `bytes` with this identity in place of its own: bytes 8–17, the name descriptor (one is
+    /// added in place of a vendor-text, empty or dummy descriptor when there is none), and any
+    /// serial-number text. Timings, range limits and extension blocks are left as they are, and
+    /// the base block's checksum is worked out again. Anything not an EDID comes back unchanged.
+    static func applied(to bytes: [UInt8]) -> [UInt8] {
+        guard bytes.count >= 128,
+              bytes.prefix(8).elementsEqual([0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]) else { return bytes }
+        var out = bytes
+        out.replaceSubrange(8..<18, with: vendorAndProductBytes)
+
+        let descriptors = stride(from: 54, to: 126, by: 18).filter { out[$0] == 0 && out[$0 + 1] == 0 }
+        let tag = { (offset: Int) in out[offset + 3] }
+        let nameSlot = descriptors.first { tag($0) == 0xfc }
+            ?? descriptors.first { tag($0) == 0xfe }
+            ?? descriptors.first { tag($0) == 0x10 }
+        if let nameSlot {
+            out.replaceSubrange(nameSlot..<nameSlot + 18, with: EDIDGenerator.textDescriptor(tag: 0xfc, text: name))
+        }
+        for offset in descriptors where offset != nameSlot {
+            switch tag(offset) {
+            case 0xfc, 0xfe:
+                // A second name or a vendor's own text (a panel part number): left blank.
+                out.replaceSubrange(offset..<offset + 18, with: [0, 0, 0, 0x10] + [UInt8](repeating: 0, count: 14))
+            case 0xff:
+                out.replaceSubrange(offset..<offset + 18, with: EDIDGenerator.textDescriptor(tag: 0xff, text: serialText))
+            default:
+                break
+            }
+        }
+        out[127] = EDIDGenerator.checksum(Array(out[0..<127]))
+        return out
+    }
+
+    /// `hex` (any whitespace between bytes) with this identity applied, in `EDIDGenerator.hexString`
+    /// form; unchanged when it is not whole hex bytes of an EDID.
+    static func applied(toHex hex: String) -> String {
+        let tokens = hex.split(whereSeparator: { $0.isWhitespace })
+        let bytes = tokens.compactMap { $0.count == 2 ? UInt8($0, radix: 16) : nil }
+        guard bytes.count == tokens.count, bytes.count >= 128 else { return hex }
+        return EDIDGenerator.hexString(applied(to: bytes))
     }
 }

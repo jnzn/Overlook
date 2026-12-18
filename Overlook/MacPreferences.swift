@@ -227,6 +227,7 @@ final class DisplayPreferences: ObservableObject {
     enum Keys {
         static let alwaysFullScreen = "overlook.display.alwaysFullScreen"
         static let nativePixelsInFullScreen = "overlook.display.nativePixelsInFullScreen"
+        static let offersRefit = "overlook.display.offersRefit"
     }
 
     /// Every console window goes into macOS full screen as it opens. Off unless turned on.
@@ -241,6 +242,12 @@ final class DisplayPreferences: ObservableObject {
         didSet { defaults.set(nativePixelsInFullScreen, forKey: Keys.nativePixelsInFullScreen) }
     }
 
+    /// After a connect, a KVM whose EDID Overlook fitted for another screen gets the "Fitted for
+    /// another screen" offer to refit it for this Mac (`RefitOffer`). Off unless turned on.
+    @Published var offersRefit: Bool {
+        didSet { defaults.set(offersRefit, forKey: Keys.offersRefit) }
+    }
+
     static let shared = DisplayPreferences(defaults: AppEnvironment.defaults)
 
     let defaults: UserDefaults
@@ -249,6 +256,7 @@ final class DisplayPreferences: ObservableObject {
         self.defaults = defaults
         alwaysFullScreen = defaults.bool(forKey: Keys.alwaysFullScreen)
         nativePixelsInFullScreen = defaults.bool(forKey: Keys.nativePixelsInFullScreen)
+        offersRefit = defaults.bool(forKey: Keys.offersRefit)
     }
 }
 

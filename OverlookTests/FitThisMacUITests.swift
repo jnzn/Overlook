@@ -143,6 +143,27 @@ struct FittedEDIDTests {
         #expect(FittedEDID(hex: "") == nil)
         #expect(FittedEDID(hex: "00 ff ff") == nil)
     }
+
+    /// A Samsung EDID with another product code or serial is a real Samsung's, not one of ours.
+    @Test func aSamsungEDIDWithAnotherProductCodeOrSerialIsNotOurs() throws {
+        var bytes = try EDIDGenerator.make(width: 1728, height: 1072, refreshHz: 60).bytes
+        #expect(FittedEDID(bytes: bytes) != nil)
+        bytes[10] ^= 0x01
+        #expect(FittedEDID(bytes: bytes) == nil)
+        bytes[10] ^= 0x01
+        bytes[12] ^= 0x01
+        #expect(FittedEDID(bytes: bytes) == nil)
+    }
+
+    /// One Overlook applied before its EDIDs said SAM is still recognised by the OVL code alone.
+    @Test func anOVLEDIDFromBeforeIsStillOurs() throws {
+        var bytes = try EDIDGenerator.make(width: 2816, height: 1760, refreshHz: 60).bytes
+        let ovl = EDIDGenerator.pnpCode("OVL")
+        bytes[8] = UInt8(ovl >> 8)
+        bytes[9] = UInt8(ovl & 0xff)
+        bytes[10] = 0 // an older one's product code followed its size
+        #expect(FittedEDID(bytes: bytes) == FittedEDID(width: 2816, height: 1760, refreshHz: 60))
+    }
 }
 
 // MARK: - The picker
@@ -237,7 +258,7 @@ struct FitThisMacPickerTests {
 
     @Test func anyOtherEDIDShowsCustom() throws {
         let (fixture, actions, _) = try makeActions()
-        let edited = hex(1728, 1072, 60).replacingOccurrences(of: "3e cc", with: "10 ac") // another vendor
+        let edited = hex(1728, 1072, 60).replacingOccurrences(of: "4c 2d", with: "10 ac") // another vendor
         fixture.model.currentEdid = edited
         actions.syncEdidSelectionFromCurrent()
         #expect(fixture.model.selectedEdidOption == EDIDCatalog.customOptionID)

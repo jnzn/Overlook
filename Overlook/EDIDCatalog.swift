@@ -21,14 +21,42 @@ struct EDIDOption: Hashable, Identifiable {
 /// HDMI chip inside the GLKVM) is shown as GLKVM, since those entries are GL.iNet's own presets. A test
 /// decodes every blob and checks its label, so the two cannot drift apart.
 ///
-/// Each entry's `edid` is exactly what is pushed to the device. There used to be a separate
-/// per-id override table that won over the entry's own blob; its six blobs are folded into the
-/// entries here (only 3840x2160 differed, and its built-in copy was a malformed 211-byte blob).
+/// `sourceOptions` hold the presets as GL.iNet ships them, labelled `WxH/Vendor/RefreshHz` from their
+/// own bytes. `options`, what the picker lists and what is pushed to the device, are the same
+/// presets with `MonitorIdentity` in place of each vendor's (2026-12-17): every preset is the same
+/// Samsung monitor, at its own timings, labelled `WxH/RefreshHz (Vendor timings)`.
+///
+/// There used to be a separate per-id override table that won over the entry's own blob; its six
+/// blobs are folded into the entries here (only 3840x2160 differed, and its built-in copy was a
+/// malformed 211-byte blob).
 enum EDIDCatalog {
     /// Tag of the synthetic "paste your own" entry.
     static let customOptionID = "CUSTOMIZE"
 
-    static let options: [EDIDOption] = [
+    /// The presets with `MonitorIdentity` applied, then Custom.
+    static let options: [EDIDOption] = sourceOptions.map { option in
+        guard let edid = option.edid else { return option }
+        return EDIDOption(id: option.id, label: identityLabel(option.label), edid: MonitorIdentity.applied(toHex: edid))
+    }
+
+    /// "2560x1440/ViewSonic/59.95Hz" → "2560x1440/59.95Hz (ViewSonic timings)".
+    static func identityLabel(_ sourceLabel: String) -> String {
+        let parts = sourceLabel.split(separator: "/")
+        guard parts.count == 3 else { return sourceLabel }
+        return "\(parts[0])/\(parts[2]) (\(parts[1]) timings)"
+    }
+
+    /// Whether `bytes` are one of `options`' EDIDs.
+    static func isPreset(_ bytes: [UInt8]) -> Bool {
+        presetBytes.contains(bytes)
+    }
+
+    private static let presetBytes: Set<[UInt8]> = Set(options.compactMap { option in
+        option.edid.map { $0.split(whereSeparator: { $0.isWhitespace }).compactMap { UInt8($0, radix: 16) } }
+    })
+
+    /// The presets as GL.iNet ships them.
+    static let sourceOptions: [EDIDOption] = [
         EDIDOption(
             id: "E2560x1440",
             label: "2560x1440/GLKVM/59.95Hz",

@@ -174,7 +174,7 @@ struct EDIDLabelTests {
     ]
 
     @Test func everyBlobDecodesToTheRecordedFacts() throws {
-        let withBlobs = EDIDCatalog.options.filter { $0.edid != nil }
+        let withBlobs = EDIDCatalog.sourceOptions.filter { $0.edid != nil }
         #expect(Set(withBlobs.map(\.id)) == Set(decoded.keys))
         for option in withBlobs {
             let edid = try #require(DecodedEDID(edidBytes(option.edid ?? "")), "\(option.id) has no detailed timing")
@@ -190,7 +190,7 @@ struct EDIDLabelTests {
     /// Every label is `WxH/Vendor/RefreshHz` from the entry's own EDID: the preferred timing's size
     /// and refresh, and the vendor named for the manufacturer code.
     @Test func everyLabelMatchesItsEDID() throws {
-        for option in EDIDCatalog.options {
+        for option in EDIDCatalog.sourceOptions {
             guard let blob = option.edid else {
                 #expect(option.label == "Custom", "\(option.id)")
                 continue
@@ -200,6 +200,37 @@ struct EDIDLabelTests {
             let expected = "\(edid.width)x\(edid.height)/\(vendor)/\(edidRefreshText(edid.refreshHz))Hz"
             #expect(option.label == expected, "\(option.id)")
         }
+    }
+
+    /// What is pushed is each preset with `MonitorIdentity` in place of its vendor's: the same
+    /// size and refresh, said by SAM and named SAMSUNG, labelled with the source vendor's timings.
+    @Test func everyPresetIsTheSameSamsungAtItsOwnTiming() throws {
+        #expect(EDIDCatalog.options.map(\.id) == EDIDCatalog.sourceOptions.map(\.id))
+        for (option, source) in zip(EDIDCatalog.options, EDIDCatalog.sourceOptions) {
+            guard let blob = option.edid, let sourceBlob = source.edid else {
+                #expect(option.edid == nil && source.edid == nil, "\(option.id)")
+                continue
+            }
+            let edid = try #require(DecodedEDID(edidBytes(blob)), "\(option.id)")
+            let original = try #require(DecodedEDID(edidBytes(sourceBlob)), "\(option.id)")
+            #expect(edid.manufacturer == "SAM", "\(option.id)")
+            #expect(edid.name == "SAMSUNG", "\(option.id)")
+            #expect(edid.width == original.width && edid.height == original.height, "\(option.id)")
+            #expect(edid.pixelClockKHz == original.pixelClockKHz, "\(option.id)")
+            #expect(edid.hTotal == original.hTotal && edid.vTotal == original.vTotal, "\(option.id)")
+            let bytes = edidBytes(blob)
+            let sourceBytes = edidBytes(sourceBlob)
+            #expect(MonitorIdentity.isCarried(by: bytes), "\(option.id)")
+            #expect(Array(bytes[8..<18]) == MonitorIdentity.vendorAndProductBytes, "\(option.id)")
+            #expect(bytes[18..<54] == sourceBytes[18..<54], "\(option.id): only the identity changes before the descriptors")
+            #expect(bytes.dropFirst(128) == sourceBytes.dropFirst(128), "\(option.id): extension blocks are left alone")
+            #expect(option.label == EDIDCatalog.identityLabel(source.label), "\(option.id)")
+        }
+    }
+
+    @Test func identityLabelsMoveTheVendorToTheTimings() {
+        #expect(EDIDCatalog.identityLabel("2560x1440/ViewSonic/59.95Hz") == "2560x1440/59.95Hz (ViewSonic timings)")
+        #expect(EDIDCatalog.identityLabel("Custom") == "Custom")
     }
 
     @Test func labelsAreUnique() {
@@ -276,7 +307,8 @@ struct EDIDFrozenOutputTests {
 
     @Test func everyEntryResolvesToItsFrozenBlob() {
         for (id, frozen) in frozenResolvedEDIDs {
-            let resolved = EDIDCatalog.resolvedEdid(forID: id)
+            // The presets as GL.iNet ships them; what is pushed adds `MonitorIdentity` to these.
+            let resolved = EDIDCatalog.sourceOptions.first { $0.id == id }?.edid
             guard let frozen else {
                 #expect(resolved == nil, "\(id) should have no blob")
                 continue

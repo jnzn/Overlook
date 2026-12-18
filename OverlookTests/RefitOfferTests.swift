@@ -136,7 +136,7 @@ struct RefitOfferWhenTests {
     @Test func aGLiNetPresetOrACustomEDIDIsNotOffered() async throws {
         let preset = try #require(EDIDCatalog.resolvedEdid(forID: "E2560x1440"))
         // An EDID of another vendor's with an Overlook-sized timing: Custom.
-        let custom = fourteenFullScreen.replacingOccurrences(of: "3e cc", with: "10 ac")
+        let custom = fourteenFullScreen.replacingOccurrences(of: "4c 2d", with: "10 ac")
         #expect(custom != fourteenFullScreen)
         for edid in [preset, custom, ""] {
             let fixture = try OfferFixture(edid: edid)
@@ -350,6 +350,11 @@ struct RefitOfferWindowTests {
 
     /// Two windows; one connects to a KVM fitted for another screen. Only that window offers, once.
     @Test func onlyTheWindowThatConnectedOffersOncePerConnect() async throws {
+        // The offer is off unless turned on in Settings › Display.
+        let display = DisplayPreferences.shared
+        let wasOffering = display.offersRefit
+        display.offersRefit = true
+        defer { display.offersRefit = wasOffering }
         let scratch = ScratchDefaults()
         let catalog = Fixtures.catalog(scratch)
         // An EDID of another size: whatever this Mac's screen is, it matches neither entry.

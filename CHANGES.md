@@ -117,6 +117,9 @@ Fixes and improvements in this fork over [rcawston/Overlook](https://github.com/
 - **Quality presets**: Overlook's presets didn't match the web UI's (Insane instead of Lossless, and different values), and a missing or unreadable quality showed as Medium. They now match, an unknown quality shows Custom, and on the 4K EDID every preset halves the GOP as the web UI does.
 - **EDID labels**: the picker's names didn't match the EDID data: "Samsung" 1920×1200 is Epson, and refresh rates were rounded (59.95 shown as 60). Labels are now read from each EDID, and GL.iNet's own presets are named GLKVM.
 - **EDID data**: the 2560×1664 AOC entry was missing a byte, so the device received it shifted by one from the serial number on.
+- **One monitor identity**: every EDID, Overlook's generated ones and each preset, carries the same Samsung identity (SAM, one product code and serial, named SAMSUNG), so the target sees one monitor change resolution instead of a new vendor per preset. Preset timings are untouched; labels read `WxH/RefreshHz (Vendor timings)`.
+- **Connection profiles**: one profile for LAN addresses and one for Tailscale (EDID, quality preset, zero delay). After each connect Overlook reads the KVM and changes only what differs, so a setting changed from the phone app or web UI is put back. Defaults: LAN is Fit this Mac › Full screen at 50 Hz, pixel for pixel, Lossless, zero delay; Tailscale is 1920×1080 at 60 Hz, Medium. Settings › Display.
+- **Refit offer**: the "Fitted for another screen" banner after connecting is off by default (Settings › Display).
 
 ## Devices and discovery
 

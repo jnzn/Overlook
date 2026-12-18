@@ -97,6 +97,16 @@ enum FitThisMac {
         }
     }
 
+    /// The mode for an area at exactly `refreshHz` (60, 50 or 30): the largest size with the
+    /// area's shape the KVM captures at that rate. Nil when nothing fits, or the rate is not one
+    /// of `refreshRates`. Connection profiles use it to hold a rate (`ProfileEDID.fitThisMac`).
+    static func fit(width: Int, height: Int, refreshHz: Int) -> Fit? {
+        guard refreshRates.contains(refreshHz) else { return nil }
+        return candidateSizes(width: width, height: height)
+            .first { fits($0, at: refreshHz) }
+            .map { make($0, rate: refreshHz, area: (width, height)) }
+    }
+
     /// The border that centres `width` × `height` in the area; the odd one goes right and down.
     static func border(width: Int, height: Int, areaWidth: Int, areaHeight: Int) -> Border {
         let spareX = areaWidth - width

@@ -289,7 +289,7 @@ private struct SettingsPane<Content: View>: View {
 }
 
 /// Grey explanatory text under a control.
-private struct SettingsCaption: View {
+struct SettingsCaption: View {
     let text: String
 
     init(_ text: String) {
@@ -339,9 +339,13 @@ private struct GeneralSettingsPane: View {
                     .help("Each console window goes into macOS full screen as it opens.")
                 Toggle("Native pixels in full screen", isOn: $display.nativePixelsInFullScreen)
                     .help("While Overlook is in front in full screen, this Mac's display switches to the mode drawn at exactly the panel's own pixels (on a 13-inch MacBook Air: looks like 1280×832). Your own display setting comes back as soon as you leave full screen, switch apps or quit. The screen blanks for a moment on each switch.")
+                Toggle("Offer to refit the EDID for this Mac", isOn: $display.offersRefit)
+                    .help("After connecting to a KVM whose EDID Overlook fitted for another screen, show \"Fitted for another screen\" with a Refit for this Mac button.")
             } footer: {
                 SettingsCaption("Native pixels pairs with Fit this Mac › Full screen in Pixels – Sharp: one Windows pixel per screen pixel, nothing rescaled.")
             }
+
+            ConnectionProfilesSettingsSection(preferences: ConnectionProfilePreferences.shared)
 
             NotificationsSettingsSection(preferences: notifications)
             if let sync {

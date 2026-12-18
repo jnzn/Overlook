@@ -39,14 +39,14 @@ struct GoldenEDID: Sendable, CustomTestStringConvertible {
 
 private let goldenEDIDs: [GoldenEDID] = [
     GoldenEDID(width: 1728, height: 1072, refreshHz: 60, hex: """
-    00 ff ff ff ff ff ff 00 3e cc 43 6c 3c 30 04 6c
+    00 ff ff ff ff ff ff 00 4c 2d 62 72 48 4e 53 30
     30 24 01 03 80 2e 1c 78 0e ee 91 a3 54 4c 99 26
     0f 50 54 21 08 00 b3 00 a9 c0 95 00 81 80 81 00
     81 c0 01 01 01 01 bb 30 c0 a0 60 30 1f 40 30 20
     3a 00 c9 1c 11 00 00 1a 00 00 00 fd 00 3b 3d 1f
-    43 0f 00 0a 20 20 20 20 20 20 00 00 00 fc 00 4f
-    56 4c 20 31 37 32 38 78 31 30 37 32 00 00 00 10
-    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 3e
+    43 0f 00 0a 20 20 20 20 20 20 00 00 00 fc 00 53
+    41 4d 53 55 4e 47 0a 20 20 20 20 20 00 00 00 10
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 ca
     02 03 18 c1 42 04 01 23 09 07 07 83 01 00 00 65
     03 0c 00 10 00 e2 00 4a bb 30 c0 a0 60 30 1f 40
     30 20 3a 00 c9 1c 11 00 00 1a 00 00 00 00 00 00
@@ -57,14 +57,14 @@ private let goldenEDIDs: [GoldenEDID] = [
     00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 99
     """),
     GoldenEDID(width: 2704, height: 1680, refreshHz: 60, hex: """
-    00 ff ff ff ff ff ff 00 3e cc 69 a9 3c 90 06 a9
+    00 ff ff ff ff ff ff 00 4c 2d 62 72 48 4e 53 30
     30 24 01 03 80 48 2c 78 0e ee 91 a3 54 4c 99 26
     0f 50 54 21 08 00 d1 00 d1 c0 b3 00 a9 c0 95 00
     81 80 81 00 81 c0 eb 73 90 a0 a0 90 30 60 30 20
     3a 00 cb bd 21 00 00 1a 00 00 00 fd 00 3b 3d 1f
-    68 1e 00 0a 20 20 20 20 20 20 00 00 00 fc 00 4f
-    56 4c 20 32 37 30 34 78 31 36 38 30 00 00 00 10
-    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 b9
+    68 1e 00 0a 20 20 20 20 20 20 00 00 00 fc 00 53
+    41 4d 53 55 4e 47 0a 20 20 20 20 20 00 00 00 10
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 47
     02 03 19 c1 43 10 04 01 23 09 07 07 83 01 00 00
     65 03 0c 00 10 00 e2 00 4a eb 73 90 a0 a0 90 30
     60 30 20 3a 00 cb bd 21 00 00 1a 00 00 00 00 00
@@ -75,14 +75,14 @@ private let goldenEDIDs: [GoldenEDID] = [
     00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 c0
     """),
     GoldenEDID(width: 3456, height: 2160, refreshHz: 30, hex: """
-    00 ff ff ff ff ff ff 00 3e cc 87 d8 1e 70 08 d8
+    00 ff ff ff ff ff ff 00 4c 2d 62 72 48 4e 53 30
     30 24 01 03 80 5b 39 78 0e ee 91 a3 54 4c 99 26
     0f 50 54 21 08 00 d1 00 d1 c0 b3 00 a9 c0 95 00
     81 80 81 00 81 c0 c6 5c 80 a0 d0 70 1f 80 30 20
     36 00 92 3c 32 00 00 1a 00 00 00 fd 00 1d 3d 1f
-    4b 18 00 0a 20 20 20 20 20 20 00 00 00 fc 00 4f
-    56 4c 20 33 34 35 36 78 32 31 36 30 00 00 00 10
-    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 75
+    4b 18 00 0a 20 20 20 20 20 20 00 00 00 fc 00 53
+    41 4d 53 55 4e 47 0a 20 20 20 20 20 00 00 00 10
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 42
     02 03 19 c1 43 10 04 01 23 09 07 07 83 01 00 00
     65 03 0c 00 10 00 e2 00 4a c6 5c 80 a0 d0 70 1f
     80 30 20 36 00 92 3c 32 00 00 1a 00 00 00 00 00
@@ -93,14 +93,14 @@ private let goldenEDIDs: [GoldenEDID] = [
     00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 9a
     """),
     GoldenEDID(width: 2816, height: 1760, refreshHz: 60, hex: """
-    00 ff ff ff ff ff ff 00 3e cc 6e b0 3c e0 06 b0
+    00 ff ff ff ff ff ff 00 4c 2d 62 72 48 4e 53 30
     30 24 01 03 80 4b 2f 78 0e ee 91 a3 54 4c 99 26
     0f 50 54 21 08 00 d1 00 d1 c0 b3 00 a9 c0 95 00
     81 80 81 00 81 c0 2c 7e 00 a0 b0 e0 32 60 30 20
     36 00 e9 d2 21 00 00 1a 00 00 00 fd 00 3b 3d 1f
-    6d 21 00 0a 20 20 20 20 20 20 00 00 00 fc 00 4f
-    56 4c 20 32 38 31 36 78 31 37 36 30 00 00 00 10
-    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 f8
+    6d 21 00 0a 20 20 20 20 20 20 00 00 00 fc 00 53
+    41 4d 53 55 4e 47 0a 20 20 20 20 20 00 00 00 10
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 ec
     02 03 19 c1 43 10 04 01 23 09 07 07 83 01 00 00
     65 03 0c 00 10 00 e2 00 4a 2c 7e 00 a0 b0 e0 32
     60 30 20 36 00 e9 d2 21 00 00 1a 00 00 00 00 00
@@ -184,8 +184,8 @@ struct EDIDGeneratorTests {
             #expect(decoded.pixelClockKHz == output.timing.pixelClockKHz, "\(mode)")
             #expect(decoded.hTotal == output.timing.hTotal && decoded.vTotal == output.timing.vTotal, "\(mode)")
             #expect(!decoded.interlaced, "\(mode)")
-            #expect(decoded.manufacturer == "OVL", "\(mode)")
-            #expect(decoded.name == "OVL \(mode.width)x\(mode.height)", "\(mode)")
+            #expect(decoded.manufacturer == "SAM", "\(mode)")
+            #expect(decoded.name == "SAMSUNG", "\(mode)")
         }
     }
 
@@ -240,17 +240,15 @@ struct EDIDGeneratorTests {
         #expect(output.bytes[20] == 0x80) // digital input, no 1.4-only bits
     }
 
-    @Test func differentModesAreDifferentMonitors() throws {
+    /// Every mode is the same monitor to the target (`MonitorIdentity`): one manufacturer,
+    /// product code and serial, whatever the size or refresh.
+    @Test func everyModeIsTheSameMonitor() throws {
         var identities: Set<[UInt8]> = []
-        var productCodes: Set<[UInt8]> = []
-        let sizes = Set(sampleModes.map { "\($0.width)x\($0.height)" })
         for mode in sampleModes {
             let bytes = try make(mode.width, mode.height, mode.refreshHz).bytes
-            identities.insert(Array(bytes[8..<16]))
-            productCodes.insert(Array(bytes[10..<12]))
+            identities.insert(Array(bytes[8..<18]))
         }
-        #expect(identities.count == sampleModes.count) // product code + serial differ per mode
-        #expect(productCodes.count == sizes.count) // the product code alone differs per size
+        #expect(identities == [MonitorIdentity.vendorAndProductBytes])
     }
 
     @Test func theRangeLimitsCoverThePreferredMode() throws {

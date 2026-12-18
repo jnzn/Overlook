@@ -38,6 +38,8 @@ struct ContentView: View {
     @State private var linkPrompt: DeviceLinkPrompt?
 
     @State private var didAutoOpenConnections = false
+    /// The last connect whose connection profile was applied; each is applied once.
+    @State private var profiledConnect = 0
     /// Since when the video has been lost while the session is signed in; nil otherwise. The
     /// overlay offers Search for KVM once it has been lost for `KVMSearchState.offerAfter`.
     @State private var streamLostSince: Date?
@@ -424,6 +426,7 @@ struct ContentView: View {
 
             // The menu-bar agent can connect a session before its window appears.
             checkRefitOffer()
+            applyConnectionProfile()
         }
         .onChange(of: panels.openPanel) { _, _ in
             updateInputCaptureForUIOverlays()
@@ -461,6 +464,7 @@ struct ContentView: View {
         // window's screen are known.
         .onChange(of: session.connectCount) { _, _ in
             checkRefitOffer()
+            applyConnectionProfile()
         }
         // A reconnect met a changed certificate and the session ended: ask, as a connect does.
         // Trusting connects again; Cancel leaves the window disconnected.
@@ -478,6 +482,7 @@ struct ContentView: View {
         }
         .onChange(of: fitThisMac.areas) { _, _ in
             checkRefitOffer()
+            applyConnectionProfile()
         }
         // The KVM's firmware is checked on connect, and every 12 hours while the session stays
         // open, so the gear button and the menu-bar icon show an update without the panel open.
@@ -969,6 +974,7 @@ struct ContentView: View {
 
     /// Reads the device's EDID for the refit offer after a connect not yet looked at.
     private func checkRefitOffer() {
+        guard DisplayPreferences.shared.offersRefit else { return }
         let connect = session.connectCount
         guard connect > refitOffer.checkedConnect,
               let device = connection.connectedDevice,
@@ -977,6 +983,26 @@ struct ContentView: View {
         let fitThisMac = fitThisMac
         Task { @MainActor in
             await model.check(connect: connect, device: device, client: client, fitThisMac: fitThisMac)
+        }
+    }
+
+    /// Puts the KVM back to the connection profile for the network this connect went over (LAN
+    /// or Tailscale), once per connect. A Fit this Mac EDID waits until this window's screen is
+    /// known; the window calls again then.
+    private func applyConnectionProfile() {
+        let connect = session.connectCount
+        guard connect > profiledConnect,
+              let device = connection.connectedDevice,
+              connection.glkvmClient != nil,
+              let active = ConnectionProfilePreferences.shared.activeProfile(for: device.address) else { return }
+        if case .fitThisMac = active.profile.edid {
+            fitThisMac.recompute()
+            guard fitThisMac.areas != nil else { return }
+        }
+        profiledConnect = connect
+        let actions = settingsActions
+        Task { @MainActor in
+            await actions.applyConnectionProfile(active.profile, tag: active.tag)
         }
     }
 
