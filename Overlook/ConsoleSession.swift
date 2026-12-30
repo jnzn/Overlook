@@ -150,6 +150,7 @@ final class ConsoleSession: ObservableObject {
         files.follow(connection.$glkvmClient.eraseToAnyPublisher())
         power = TargetPowerModel(defaults: defaults) { [weak connection] in connection?.glkvmClient }
         power.follow(connection.$glkvmClient.eraseToAnyPublisher())
+        inputManager.onFingerbotState = { [weak power] exists in power?.setHasFingerbot(exists) }
         // The newest decoded frame at full resolution, as a screenshot saves it — not the scaled,
         // throttled frames OCR mode keeps, which are only there while OCR mode is on.
         ocrSnippet = OCRSnippet(ocrManager: self.ocrManager, captureManager: captureManager) { [weak webRTCManager] in

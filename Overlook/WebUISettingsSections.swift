@@ -397,15 +397,15 @@ struct RemoteSettingsSection: View {
                     Text("Absolute").tag(true)
                 }
 
-                Stepper(
-                    "Fingerbot strength: \(actions.bindingIntValue(get: { $0.fingerbotStrength }, defaultValue: 0))",
-                    value: actions.bindingInt(
-                        get: { $0.fingerbotStrength },
-                        set: { $0.fingerbotStrength = $1 },
-                        defaultValue: 0
-                    ),
-                    in: 0...100
-                )
+                Picker("Fingerbot strength", selection: actions.bindingInt(
+                    get: { FingerbotPress.Strength(configValue: $0.fingerbotStrength).rawValue },
+                    set: { $0.fingerbotStrength = $1 },
+                    defaultValue: FingerbotPress.Strength.firm.rawValue
+                )) {
+                    ForEach(FingerbotPress.Strength.allCases, id: \.rawValue) { strength in
+                        Text(strength.title).tag(strength.rawValue)
+                    }
+                }
             }
             .padding(.top, 6)
         }

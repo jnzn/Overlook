@@ -447,6 +447,8 @@ class WebRTCManager: NSObject, ObservableObject {
 
     private let streamStallThresholdSeconds: CFTimeInterval = 3.0
     private let initialFrameTimeoutSeconds: CFTimeInterval = 5.0
+    /// The first health tick of a connect whose video has not come up; nil otherwise.
+    private var connectingSince: CFTimeInterval?
     
     private var signalingSession: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
@@ -2009,10 +2011,17 @@ class WebRTCManager: NSObject, ObservableObject {
         // Every write here is compare-before-write: this ticks once a second for the life of a
         // connection, and an unchanged value must not publish.
         if isConnected == false {
-            setIsStreamStalled(false)
             setLastVideoFrameAgeSeconds(nil)
+            // Waiting for a target that was off when this connect started, or has gone off since.
+            if signalWatch.isSignalLost {
+                watchTargetSignal(now: now, framesFlowing: false)
+                return
+            }
+            setIsStreamStalled(false)
+            checkSignalWhileConnecting(now: now)
             return
         }
+        connectingSince = nil
 
         let age = lastFrame.map { now - $0 }
         setLastVideoFrameAgeSeconds(age.map { max(0, Int($0.rounded())) })
@@ -2090,6 +2099,45 @@ class WebRTCManager: NSObject, ObservableObject {
         default:
             reconnectStalledStream()
         }
+    }
+
+    /// A connect whose video has not come up. With the target off Janus has nothing to send, so ICE
+    /// never connects and no stall is ever seen: after the time a first frame gets, an offline
+    /// source is No Signal rather than "Connecting…" for good. Any other answer leaves the connect
+    /// alone, and an unknown one is asked about again on the next tick.
+    private func checkSignalWhileConnecting(now: CFTimeInterval) {
+        guard isConnecting else {
+            connectingSince = nil
+            return
+        }
+        let since = connectingSince ?? now
+        connectingSince = since
+        guard now - since > initialFrameTimeoutSeconds else { return }
+
+        switch telemetry.snapshot.hdmiOnline {
+        case true?:
+            return
+        case false?:
+            waitForSignalWhileConnecting(reportedBy: "the KVM's last push")
+        case nil:
+            guard targetSourceQueryTask == nil, let reader = readTargetSource else { return }
+            let generation = connectionGeneration
+            targetSourceQueryTask = Task { @MainActor [weak self] in
+                let result = await TargetSourceQuery.read(reader)
+                guard let self, !Task.isCancelled, generation == self.connectionGeneration else { return }
+                self.targetSourceQueryTask = nil
+                // The video may have come up while the device was being asked.
+                guard result.online == false, self.isConnecting, !self.isConnected else { return }
+                self.waitForSignalWhileConnecting(reportedBy: "api/streamer")
+            }
+        }
+    }
+
+    private func waitForSignalWhileConnecting(reportedBy origin: String) {
+        guard signalWatch.stallDetected(pushedOnline: false) == .waitForSignal else { return }
+        connectingSince = nil
+        isConnecting = false
+        enterNoSignal(reportedBy: origin)
     }
 
     /// The device's answer to a stall's question about the HDMI input.
@@ -2755,6 +2803,7 @@ class WebRTCManager: NSObject, ObservableObject {
         // A stall's question about the HDMI input belongs to this connection; the next one asks
         // its own.
         signalWatch.reset()
+        connectingSince = nil
         targetSourceQueryTask?.cancel()
         targetSourceQueryTask = nil
         isTargetSignalLost = false

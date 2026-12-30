@@ -503,3 +503,79 @@ struct TargetPowerATXModelTests {
         #expect(model.pendingConfirmation == nil)
     }
 }
+
+// MARK: - Fingerbot
+
+@Suite("Fingerbot")
+@MainActor
+struct FingerbotTests {
+    private nonisolated static func config(_ keys: String) -> StubDevice.Response {
+        reply(#"{"ok": true, "result": {"config": {"# + keys + #"}}}"#)
+    }
+
+    @Test func thePressFollowsTheKVMsOwnSettings() {
+        #expect(FingerbotPress(config: ["fingerbot_strength": .int(1), "fingerbot_press_time": .int(1500)])
+            == FingerbotPress(milliseconds: 1500, strength: .light))
+        // What the web UI uses when the KVM holds nothing, or something kvmd would refuse.
+        let usual = FingerbotPress(milliseconds: 500, strength: .firm)
+        #expect(FingerbotPress(config: [:]) == usual)
+        #expect(FingerbotPress(config: ["fingerbot_strength": .int(50), "fingerbot_press_time": .int(0)]) == usual)
+    }
+
+    @Test func aPressIsAPostWithTimeAndStrength() async throws {
+        let harness = try PowerHarness { request in
+            request.path == "/api/system/get_config"
+                ? Self.config(#""fingerbot_strength": 1, "fingerbot_press_time": 700"#)
+                : reply(#"{"ok": true, "result": {"result": "success"}}"#)
+        }
+        await harness.model.pressFingerbot()
+
+        let presses = harness.stub.requests(to: "/api/fingerbot/click")
+        #expect(presses.map(\.method) == ["POST"])
+        #expect(presses.map(\.query) == [["press_time": "700", "angle_enum": "1"]])
+        #expect(!harness.model.isPressingFingerbot)
+    }
+
+    @Test func aRefusedPressIsReportedAndNotRepeated() async throws {
+        let harness = try PowerHarness { request in
+            request.path == "/api/system/get_config" ? Self.config("") : reply(#"{"ok": false}"#, status: 502)
+        }
+        var notices: [(String, Bool)] = []
+        harness.model.notify = { title, _, isError in notices.append((title, isError)) }
+        await harness.model.pressFingerbot()
+
+        #expect(harness.stub.requests(to: "/api/fingerbot/click").count == 1)
+        #expect(notices.map(\.0) == ["The Fingerbot didn't press"])
+        #expect(notices.map(\.1) == [true])
+    }
+
+    @Test func theMenuItemNeedsTheDongleAndControl() {
+        func menu(connected: Bool = true, fingerbot: Bool = true, viewOnly: Bool = false) -> PowerMenuModel {
+            PowerMenuModel(isConnected: connected, machines: [], defaultID: nil, isViewOnly: viewOnly, hasFingerbot: fingerbot)
+        }
+        #expect(menu().showsFingerbot)
+        #expect(menu().isSendEnabled)
+        #expect(!menu(fingerbot: false).showsFingerbot)
+        #expect(!menu(connected: false).showsFingerbot)
+        #expect(!menu(viewOnly: true).isSendEnabled)
+    }
+
+    @Test func theKVMSaysWhetherItsDongleIsThere() throws {
+        let scratch = ScratchDefaults()
+        let input = InputManager(defaults: scratch.defaults, log: SessionLog(destination: .inMemory()))
+        var reports: [Bool] = []
+        input.onFingerbotState = { reports.append($0) }
+        input.handleDeviceEvent(GLKVMWebSocketEvent(eventType: "fingerbot", event: .object(["exist": .bool(true)])))
+        input.handleDeviceEvent(GLKVMWebSocketEvent(eventType: "fingerbot", event: .object(["exist": .bool(false)])))
+        #expect(reports == [true, false])
+    }
+
+    @Test func aNewConnectionForgetsTheFingerbot() throws {
+        let harness = try PowerHarness()
+        harness.model.setHasFingerbot(true)
+        harness.model.isConfirmingFingerbot = true
+        harness.model.reset()
+        #expect(!harness.model.hasFingerbot)
+        #expect(!harness.model.isConfirmingFingerbot)
+    }
+}

@@ -234,6 +234,44 @@ struct PowerConfirmation: Equatable {
     let isDestructive: Bool
 }
 
+// MARK: - Fingerbot
+
+/// One press of the Fingerbot, as the KVM's own settings have it (its web page's Fingerbot panel).
+struct FingerbotPress: Equatable {
+    /// kvmd's `angle_enum`: how far the arm goes down.
+    enum Strength: Int, CaseIterable {
+        case light = 1
+        case firm = 2
+
+        var title: String { self == .light ? "Lightly" : "Firmly" }
+
+        /// The strength the KVM's config holds; firm, the web page's default, for anything else.
+        init(configValue: Int?) {
+            self = configValue.flatMap(Strength.init(rawValue:)) ?? .firm
+        }
+    }
+
+    /// What kvmd accepts.
+    static let allowedMilliseconds = 100...60_000
+    static let defaultMilliseconds = 500
+
+    var milliseconds: Int
+    var strength: Strength
+
+    init(milliseconds: Int = defaultMilliseconds, strength: Strength = .firm) {
+        self.milliseconds = milliseconds
+        self.strength = strength
+    }
+
+    init(config: GLKVMJSONObject) {
+        let time = config["fingerbot_press_time"]?.intValue
+        self.init(
+            milliseconds: time.flatMap { Self.allowedMilliseconds.contains($0) ? $0 : nil } ?? Self.defaultMilliseconds,
+            strength: Strength(configValue: config["fingerbot_strength"]?.intValue)
+        )
+    }
+}
+
 // MARK: - The menu
 
 /// What the Power menu shows for the key window's session.
@@ -241,6 +279,7 @@ struct PowerMenuModel: Equatable {
     static let menuTitle = "Power"
     static let wakeTargetTitle = "Wake Target"
     static let editWakeListTitle = "Edit Wake List…"
+    static let fingerbotTitle = "Press Power Button"
 
     let isConnected: Bool
     /// The wake list, by name.
@@ -253,7 +292,18 @@ struct PowerMenuModel: Equatable {
     /// View only: nothing reaches the target, a wake packet or a power button included.
     let isViewOnly: Bool
 
-    init(isConnected: Bool, machines: [WakeMachine], defaultID: String?, atx: ATXState? = nil, isViewOnly: Bool = false) {
+    /// The KVM has its Fingerbot dongle: Press Power Button… is there.
+    let showsFingerbot: Bool
+
+    init(
+        isConnected: Bool,
+        machines: [WakeMachine],
+        defaultID: String?,
+        atx: ATXState? = nil,
+        isViewOnly: Bool = false,
+        hasFingerbot: Bool = false
+    ) {
+        self.showsFingerbot = isConnected && hasFingerbot
         self.isConnected = isConnected
         self.isViewOnly = isViewOnly
         self.machines = isConnected ? machines : []
@@ -314,6 +364,12 @@ final class TargetPowerModel: ObservableObject {
     /// Force Off… or Reset…, waiting for the operator to confirm.
     @Published var pendingConfirmation: TargetPowerAction?
 
+    /// The KVM has its Fingerbot dongle. The Fingerbot itself may still be out of reach.
+    @Published private(set) var hasFingerbot = false
+    @Published private(set) var isPressingFingerbot = false
+    /// Press Power Button…, waiting for the operator to confirm.
+    @Published var isConfirmingFingerbot = false
+
     /// How often the ATX state is read while connected.
     static let atxPollInterval: Duration = .seconds(3)
 
@@ -372,6 +428,9 @@ final class TargetPowerModel: ObservableObject {
         atxWatch = nil
         atx = nil
         pendingConfirmation = nil
+        hasFingerbot = false
+        isPressingFingerbot = false
+        isConfirmingFingerbot = false
         machines = []
         scanResults = []
         isScanning = false
@@ -484,6 +543,34 @@ final class TargetPowerModel: ObservableObject {
                 notify?("\(action.name) failed", Self.describe(error), true)
             }
             await readATX(ifStillOn: watched)
+        }
+    }
+
+    // MARK: Fingerbot
+
+    func setHasFingerbot(_ value: Bool) {
+        guard hasFingerbot != value else { return }
+        hasFingerbot = value
+    }
+
+    /// Presses the target's power button once, for the time and strength set on the KVM. Never
+    /// sent twice: a second press could switch the target off again.
+    func pressFingerbot() async {
+        guard !isPressingFingerbot, let client = client() else { return }
+        isPressingFingerbot = true
+        defer {
+            if self.client() === client {
+                isPressingFingerbot = false
+            }
+        }
+        do {
+            let press = FingerbotPress(config: (try? await client.getSystemConfigObject()) ?? [:])
+            // The settings read can outlast the connection.
+            guard self.client() === client else { return }
+            try await client.pressFingerbot(press)
+            notify?("Power button pressed", nil, false)
+        } catch {
+            notify?("The Fingerbot didn't press", Self.describe(error), true)
         }
     }
 

@@ -19,7 +19,8 @@ struct PowerCommands: Commands {
             machines: power?.machines ?? [],
             defaultID: power?.defaultID,
             atx: power?.atx,
-            isViewOnly: inputManager?.isViewOnly ?? false
+            isViewOnly: inputManager?.isViewOnly ?? false,
+            hasFingerbot: power?.hasFingerbot ?? false
         )
     }
 
@@ -49,6 +50,15 @@ struct PowerCommands: Commands {
                 }
             }
             .disabled(!menu.isWakeEnabled)
+
+            if menu.showsFingerbot {
+                Divider()
+
+                Button(PowerMenuModel.fingerbotTitle + "…") {
+                    power?.isConfirmingFingerbot = true
+                }
+                .disabled(!menu.isSendEnabled || power?.isPressingFingerbot == true)
+            }
 
             if menu.showsATX {
                 Divider()
@@ -99,6 +109,30 @@ struct PowerPresentations: ViewModifier {
             } message: { confirmation in
                 Text(confirmation.message)
             }
+            .alert("Press the power button on \(kvmName)'s target?", isPresented: $power.isConfirmingFingerbot) {
+                Button("Cancel", role: .cancel) {}
+                Button("Press") {
+                    Task { await power.pressFingerbot() }
+                }
+            } message: {
+                Text("The Fingerbot presses it once. A target that is already on may shut down or sleep.")
+            }
+    }
+}
+
+/// The No Signal overlay's Press Power Button, while the KVM has its Fingerbot dongle. It asks
+/// first, like the menu item: a target without a picture may still be on.
+struct FingerbotButton: View {
+    @ObservedObject var power: TargetPowerModel
+    let isViewOnly: Bool
+
+    var body: some View {
+        if power.hasFingerbot {
+            Button(power.isPressingFingerbot ? "Pressing…" : PowerMenuModel.fingerbotTitle) {
+                power.isConfirmingFingerbot = true
+            }
+            .disabled(isViewOnly || power.isPressingFingerbot)
+        }
     }
 }
 

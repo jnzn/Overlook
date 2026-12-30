@@ -2264,6 +2264,25 @@ extension GLKVMClient {
     }
 }
 
+/// The Fingerbot (kvmd's `api/fingerbot.py`): a Bluetooth button pusher stuck on the target's power
+/// button, reached through a dongle in the KVM.
+extension GLKVMClient {
+    /// `POST api/fingerbot/click`, as the KVM's web page sends it. Answers once the arm has moved.
+    func pressFingerbot(_ press: FingerbotPress) async throws {
+        _ = try await request(
+            method: "POST",
+            path: "api/fingerbot/click",
+            query: [
+                URLQueryItem(name: "press_time", value: String(press.milliseconds)),
+                URLQueryItem(name: "angle_enum", value: String(press.strength.rawValue)),
+            ],
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
+    }
+}
+
 /// Wake-on-LAN (kvmd's `api/wol.py`): the KVM sends the magic packet on its own network, to a
 /// machine on a list it keeps for itself and for GL.iNet's web UI.
 extension GLKVMClient {

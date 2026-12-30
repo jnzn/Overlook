@@ -356,3 +356,69 @@ struct TargetSignalStallTests {
         #expect(!manager.isTargetSignalLost)
     }
 }
+
+/// Connecting to a KVM whose target is off: Janus has no video to send, so ICE never connects and
+/// there is never a stall to notice.
+@MainActor
+@Suite("Connecting to a target without signal")
+struct ConnectWithoutSignalTests {
+    let scratch = ScratchDefaults()
+    let manager: WebRTCManager
+
+    init() {
+        manager = WebRTCManager(
+            audioPreferences: AudioPreferences(defaults: scratch.defaults),
+            log: SessionLog(destination: .inMemory())
+        )
+        manager.isConnecting = true
+        manager.streamHealthTick(now: 10, lastFrame: nil)
+    }
+
+    @Test func aPushedOfflineSourceSaysNoSignalAfterTheGrace() {
+        manager.telemetry.update { $0.hdmiOnline = false }
+        manager.streamHealthTick(now: 12, lastFrame: nil)
+        #expect(manager.isConnecting)
+        #expect(!manager.isTargetSignalLost)
+
+        manager.streamHealthTick(now: 16, lastFrame: nil)
+        #expect(manager.isTargetSignalLost)
+        #expect(!manager.isConnecting)
+    }
+
+    @Test func anUnknownSourceIsAskedAbout() async {
+        manager.readTargetSource = { TargetSourceState(online: false) }
+        manager.streamHealthTick(now: 16, lastFrame: nil)
+        await manager.targetSourceQueryTask?.value
+        #expect(manager.isTargetSignalLost)
+        #expect(!manager.isConnecting)
+    }
+
+    @Test func anOnlineOrUnreadableSourceKeepsConnecting() async {
+        manager.readTargetSource = { throw TargetSourceReadError.noClient }
+        manager.streamHealthTick(now: 16, lastFrame: nil)
+        await manager.targetSourceQueryTask?.value
+        #expect(manager.isConnecting)
+
+        manager.telemetry.update { $0.hdmiOnline = true }
+        manager.streamHealthTick(now: 17, lastFrame: nil)
+        #expect(manager.isConnecting)
+        #expect(!manager.isTargetSignalLost)
+    }
+
+    @Test func theTargetStartingBringsTheVideoUp() {
+        var reconnects: [String] = []
+        manager.startStallReconnect = { reconnects.append($0); return true }
+        manager.telemetry.update { $0.hdmiOnline = false }
+        manager.streamHealthTick(now: 16, lastFrame: nil)
+        for second in 17..<100 {
+            manager.streamHealthTick(now: CFTimeInterval(second), lastFrame: nil)
+        }
+        #expect(manager.isTargetSignalLost)
+        #expect(reconnects.isEmpty)
+
+        manager.noteTargetSourceReport(online: true, origin: "test", now: 100)
+        manager.streamHealthTick(now: 103, lastFrame: nil)
+        #expect(reconnects == ["Target signal returned; restarting video"])
+        #expect(!manager.isTargetSignalLost)
+    }
+}

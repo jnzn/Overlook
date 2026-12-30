@@ -2318,6 +2318,9 @@ class InputManager: ObservableObject {
         displayWakeTask = nil
     }
 
+    /// Whether the KVM has its Fingerbot dongle, as it reports it: once on connect, then on change.
+    var onFingerbotState: ((Bool) -> Void)?
+
     /// Events kvmd pushes over the HID socket. Besides the pong that answers our ping, the ones
     /// used here are the full/partial state of the `hid` and `streamer` subsystems, which arrive
     /// once on connect and then whenever something in them changes.
@@ -2335,6 +2338,10 @@ class InputManager: ObservableObject {
             applyDeviceHIDState(event.event)
         case "streamer":
             applyDeviceStreamerState(event.event)
+        case "fingerbot":
+            if let exists = event.event?["exist"]?.boolValue {
+                onFingerbotState?(exists)
+            }
         default:
             break
         }

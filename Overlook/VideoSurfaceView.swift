@@ -16,6 +16,7 @@ struct VideoSurfaceView: View {
     @EnvironmentObject var ocrSnippet: OCRSnippet
     @EnvironmentObject var fitThisMac: FitThisMacModel
     @EnvironmentObject var bootKeys: BootKeyTapper
+    @EnvironmentObject var power: TargetPowerModel
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
@@ -69,7 +70,7 @@ struct VideoSurfaceView: View {
 
     /// The overlay while the target has no signal (`WebRTCManager.isTargetSignalLost`).
     static let noSignalTitle = "No Signal from Target"
-    static let noSignalDetail = "The KVM is connected. Waiting for the target's video — it may be rebooting or asleep."
+    static let noSignalDetail = "The KVM is connected. Waiting for the target's video — it may be off, rebooting or asleep."
 
     var body: some View {
         GeometryReader { geometry in
@@ -282,6 +283,7 @@ struct VideoSurfaceView: View {
                         // One line each: the card grows to fit the buttons rather than wrap them.
                         HStack(spacing: 8) {
                             if isNoSignal {
+                                FingerbotButton(power: power, isViewOnly: inputManager.isViewOnly)
                                 BootKeySplitButton(tapper: bootKeys)
                             }
 

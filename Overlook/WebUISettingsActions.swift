@@ -1226,8 +1226,4 @@ extension WebUISettingsActions {
             }
         )
     }
-
-    func bindingIntValue(get: @escaping (GLKVMSystemConfig) -> Int, defaultValue: Int) -> Int {
-        model.config.map(get) ?? defaultValue
-    }
 }
