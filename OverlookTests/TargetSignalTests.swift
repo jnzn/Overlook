@@ -108,6 +108,20 @@ struct TargetSourceReadTests {
         #expect(state.source == TargetSourceState(online: false, resolution: "1920x1080"))
     }
 
+    /// GL.iNet keeps `online` true with the target off (seen on an RM1PE, 2026-12-30).
+    @Test(arguments: [
+        (#""hdmi": {"signal": false}, "source": {"online": true}"#, false),
+        (#""source": {"online": true, "real_resolution": "no_signal"}"#, false),
+        (#""source": {"online": true, "real_resolution": "no_cable"}"#, false),
+        (#""hdmi": {"signal": true}, "source": {"online": true, "real_resolution": "1920x1080"}"#, true),
+        (#""source": {"online": true}"#, true),
+    ])
+    func noHDMISignalIsOfflineWhateverOnlineSays(keys: String, online: Bool) throws {
+        let json = #"{"ok": true, "result": {"streamer": {"# + keys + "}}}"
+        let state = try JSONDecoder().decode(GLKVMResponse<GLKVMStreamerState>.self, from: Data(json.utf8)).result
+        #expect(state.source.online == online)
+    }
+
     @Test func aStoppedPipelineIsUnknown() throws {
         let json = #"{"ok": true, "result": {"streamer": null}}"#
         let state = try JSONDecoder().decode(GLKVMResponse<GLKVMStreamerState>.self, from: Data(json.utf8)).result
@@ -184,6 +198,32 @@ struct StreamerEventTests {
         #expect(snapshot.hdmiOnline == false)
         input.handleDeviceEvent(source(["online": .bool(true)]))
         #expect(snapshot.hdmiOnline == true)
+    }
+
+    @Test func theSignalComesAndGoesInEventsOfItsOwn() {
+        input.handleDeviceEvent(source(["online": .bool(true)]))
+        #expect(snapshot.hdmiOnline == true)
+        input.handleDeviceEvent(streamer(.object(["hdmi": .object(["signal": .bool(false)])])))
+        #expect(snapshot.hdmiOnline == false)
+        input.handleDeviceEvent(source(["online": .bool(true)]))
+        #expect(snapshot.hdmiOnline == false)
+        input.handleDeviceEvent(streamer(.object(["hdmi": .object(["signal": .bool(true)])])))
+        #expect(snapshot.hdmiOnline == true)
+    }
+
+    /// The connect of 2026-12-30: ICE up, `online` true, the target off and no frame ever.
+    @Test func aTargetThatIsOffIsNoSignalAndNotAReconnect() {
+        manager.isConnected = true
+        manager.connectedIceTime = 0
+        var reconnects: [String] = []
+        manager.startStallReconnect = { reconnects.append($0); return true }
+        input.handleDeviceEvent(streamer(.object([
+            "hdmi": .object(["signal": .bool(false)]),
+            "source": .object(["online": .bool(true), "real_resolution": .string("no_signal")]),
+        ])))
+        manager.streamHealthTick(now: 6, lastFrame: nil)
+        #expect(manager.isTargetSignalLost)
+        #expect(reconnects.isEmpty)
     }
 
     @Test func aStoppedPipelineClearsTheState() {

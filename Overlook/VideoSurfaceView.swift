@@ -282,8 +282,10 @@ struct VideoSurfaceView: View {
 
                         // One line each: the card grows to fit the buttons rather than wrap them.
                         HStack(spacing: 8) {
+                            // Whatever the video is doing: starting the target can be what it waits for.
+                            FingerbotButton(power: power, isViewOnly: inputManager.isViewOnly)
+
                             if isNoSignal {
-                                FingerbotButton(power: power, isViewOnly: inputManager.isViewOnly)
                                 BootKeySplitButton(tapper: bootKeys)
                             }
 

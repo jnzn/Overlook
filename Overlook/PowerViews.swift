@@ -120,7 +120,7 @@ struct PowerPresentations: ViewModifier {
     }
 }
 
-/// The No Signal overlay's Press Power Button, while the KVM has its Fingerbot dongle. It asks
+/// The video overlay's Press Power Button, while the KVM has its Fingerbot dongle. It asks
 /// first, like the menu item: a target without a picture may still be on.
 struct FingerbotButton: View {
     @ObservedObject var power: TargetPowerModel

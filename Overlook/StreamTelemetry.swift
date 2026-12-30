@@ -35,6 +35,10 @@ struct StreamTelemetry: Equatable {
     var hidUSBConnected: Bool?
 
     var hdmiOnline: Bool?
+    /// What `hdmiOnline` is made of, as last pushed: `source.online`, and whether the KVM sees an
+    /// HDMI signal (`TargetSourceState.hdmiSignal`).
+    var hdmiSourceOnline: Bool?
+    var hdmiSignal: Bool?
     var hdmiResolution: String?
     var hdmiCapturedFps: Int?
     var hdmiDesiredFps: Int?
@@ -115,6 +119,8 @@ struct StreamTelemetry: Equatable {
         hidQueueDepth = 0
         hidUSBConnected = nil
         hdmiOnline = nil
+        hdmiSourceOnline = nil
+        hdmiSignal = nil
         hdmiResolution = nil
         hdmiCapturedFps = nil
         hdmiDesiredFps = nil

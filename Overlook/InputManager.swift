@@ -2340,6 +2340,7 @@ class InputManager: ObservableObject {
             applyDeviceStreamerState(event.event)
         case "fingerbot":
             if let exists = event.event?["exist"]?.boolValue {
+                log.notice(.device, exists ? "Fingerbot dongle found" : "No Fingerbot dongle on the KVM")
                 onFingerbotState?(exists)
             }
         default:
@@ -2391,15 +2392,25 @@ class InputManager: ObservableObject {
         telemetry.update { snapshot in
             if streamer.isNull {
                 snapshot.hdmiOnline = nil
+                snapshot.hdmiSourceOnline = nil
+                snapshot.hdmiSignal = nil
                 snapshot.hdmiResolution = nil
                 snapshot.hdmiCapturedFps = nil
                 snapshot.hdmiDesiredFps = nil
                 return
             }
-            guard let source = streamer["source"], !source.isNull else { return }
-            if let online = source["online"]?.boolValue {
-                snapshot.hdmiOnline = online
+            // The two halves of "online" can come in separate events.
+            if let signal = TargetSourceState.hdmiSignal(streamer: streamer) {
+                snapshot.hdmiSignal = signal
             }
+            if let online = streamer["source"]?["online"]?.boolValue {
+                snapshot.hdmiSourceOnline = online
+            }
+            snapshot.hdmiOnline = TargetSourceState.online(
+                sourceOnline: snapshot.hdmiSourceOnline,
+                signal: snapshot.hdmiSignal
+            )
+            guard let source = streamer["source"], !source.isNull else { return }
             if let resolution = source["resolution"] {
                 snapshot.hdmiResolution = TargetSourceState.resolution(resolution)
             }

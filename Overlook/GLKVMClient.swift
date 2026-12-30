@@ -2269,6 +2269,7 @@ extension GLKVMClient {
 extension GLKVMClient {
     /// `POST api/fingerbot/click`, as the KVM's web page sends it. Answers once the arm has moved.
     func pressFingerbot(_ press: FingerbotPress) async throws {
+        log?.notice(.device, "Pressing the Fingerbot (\(press.milliseconds) ms, \(press.strength.title.lowercased()))")
         _ = try await request(
             method: "POST",
             path: "api/fingerbot/click",

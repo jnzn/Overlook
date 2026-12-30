@@ -150,6 +150,21 @@ extension TargetSourceState {
         resolution = Self.resolution(source["resolution"])
     }
 
+    /// Whether the target sends an HDMI signal, from the pipeline's state (`streamer`). GL.iNet's
+    /// `source.online` stays true with the target off or unplugged; `hdmi.signal` and
+    /// `source.real_resolution` ("no_signal", "no_cable", or a size) say so, and are what its web
+    /// page goes by. Nil when the state has neither.
+    static func hdmiSignal(streamer: JSONValue) -> Bool? {
+        let realResolution = streamer["source"]?["real_resolution"]?.stringValue
+        if realResolution == "no_signal" || realResolution == "no_cable" { return false }
+        return streamer["hdmi"]?["signal"]?.boolValue ?? realResolution.map { _ in true }
+    }
+
+    /// `source.online`, unless the KVM says there is no HDMI signal.
+    static func online(sourceOnline: Bool?, signal: Bool?) -> Bool? {
+        signal == false ? false : sourceOnline
+    }
+
     /// "WIDTHxHEIGHT" for a `resolution` object with a positive width and height; nil otherwise.
     static func resolution(_ value: JSONValue?) -> String? {
         guard let width = value?["width"]?.intValue,
@@ -163,8 +178,13 @@ extension GLKVMStreamerState {
     /// The HDMI input as `api/streamer` reports it. Unknown (both nil) when the capture pipeline
     /// is not running (`streamer: null`) or the answer has no `source`.
     var source: TargetSourceState {
-        guard let source = streamer?["source"], !source.isNull else { return TargetSourceState() }
-        return TargetSourceState(source: source)
+        guard let streamer, let source = streamer["source"], !source.isNull else { return TargetSourceState() }
+        var state = TargetSourceState(source: source)
+        state.online = TargetSourceState.online(
+            sourceOnline: state.online,
+            signal: TargetSourceState.hdmiSignal(streamer: streamer)
+        )
+        return state
     }
 }
 

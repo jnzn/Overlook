@@ -107,10 +107,12 @@ of a 1024 px render onto a transparent canvas at the macOS grid (824 px tile,
 
 ## Fingerbot and No Signal on connect (2026-12-30)
 
-- **Power › Press Power Button…** and the same button on the No Signal overlay
+- **Power › Press Power Button…** and the same button on the video's overlay (Connecting, Connection Lost, No Signal)
   press GL.iNet's Fingerbot (`POST api/fingerbot/click`), with the press time
   and strength set in the KVM's web page. Shown while the KVM reports its
   Fingerbot dongle; asks first; off in view only.
 - Connecting to a KVM whose target is off now says No Signal after 5 seconds.
   It stayed on "Connecting…" because the check ran only once ICE had connected.
 - Settings › Fingerbot strength is Lightly or Firmly, the two values kvmd takes.
+- No Signal goes by `streamer.hdmi.signal` and `source.real_resolution`, as the
+  KVM's web page does: `source.online` stays true with the target off.
