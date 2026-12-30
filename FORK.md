@@ -116,3 +116,13 @@ of a 1024 px render onto a transparent canvas at the macOS grid (824 px tile,
 - Settings › Fingerbot strength is Lightly or Firmly, the two values kvmd takes.
 - No Signal goes by `streamer.hdmi.signal` and `source.real_resolution`, as the
   KVM's web page does: `source.online` stays true with the target off.
+
+## From locnar (2026-12-30)
+
+Cherry-picked: the sound button (92749ec), no video after a Disconnect during a
+connect (0f0291c), and Send Alt+Tab, Windows Key, Caps Lock and the KVM's
+shortcuts (56d1f5a). Not taken: 18d1b9c, ca5c903 and a8ee2fb, which come from
+this fork, and c3bb58e, whose install script wants an Apple developer Team.
+
+A 1Password sign-in waits 10 seconds for `op`, not 90, before Overlook asks for
+the password itself.

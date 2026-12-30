@@ -157,8 +157,10 @@ struct OnePasswordCLI: OnePasswordReading {
     }
 
     static let searchPaths = ["/opt/homebrew/bin/op", "/usr/local/bin/op", "/usr/bin/op"]
-    /// Long enough for the operator to answer 1Password's approval prompt.
-    static let timeout: TimeInterval = 90
+    /// How long each `op` call gets. Long enough to approve 1Password's prompt when it is seen, and
+    /// short enough that a prompt that is missed, or an `op` that hangs, soon gives way to
+    /// Overlook's own password prompt.
+    static let timeout: TimeInterval = 10
 
     /// The keychain item (generic password, any account) that holds a service-account token.
     static let serviceAccountKeychainService = (Bundle.main.bundleIdentifier ?? "Overlook") + ".op-service-account"
